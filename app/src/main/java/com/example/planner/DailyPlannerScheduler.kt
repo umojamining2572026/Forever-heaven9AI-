@@ -13,10 +13,12 @@ object DailyPlannerScheduler {
     const val ACTION_EVENING_CHECKIN = "com.example.action.EVENING_CHECKIN"
     const val ACTION_MORNING_KICKOFF = "com.example.action.MORNING_KICKOFF"
     const val ACTION_RUN_DAILY_ACTION = "com.example.action.RUN_DAILY_ACTION"
+    const val ACTION_LEARNING_REMINDER = "com.example.action.LEARNING_REMINDER"
     const val EXTRA_DAILY_ACTION_ID = "extra_daily_action_id"
 
     private const val REQ_EVENING = 7101
     private const val REQ_MORNING = 7102
+    private const val REQ_LEARNING = 7103
 
     fun syncDailySchedules(context: Context, prefs: PlannerPreferences) {
         if (prefs.eveningEnabled) {
@@ -40,6 +42,15 @@ object DailyPlannerScheduler {
     fun scheduleMorningKickoff(context: Context, hour: Int, minute: Int) {
         val triggerMs = computeNextOccurrenceMs(hour, minute)
         scheduleWakeup(context, ACTION_MORNING_KICKOFF, REQ_MORNING, triggerMs)
+    }
+
+    fun scheduleLearningReminder(context: Context, hour: Int, minute: Int) {
+        val triggerMs = computeNextOccurrenceMs(hour, minute)
+        scheduleWakeup(context, ACTION_LEARNING_REMINDER, REQ_LEARNING, triggerMs)
+    }
+
+    fun cancelLearningReminder(context: Context) {
+        cancelAlarm(context, ACTION_LEARNING_REMINDER, REQ_LEARNING)
     }
 
     fun scheduleAction(context: Context, action: DailyAction) {

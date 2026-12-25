@@ -26,14 +26,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Speed
-import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -47,11 +50,13 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,13 +67,20 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.ai.GeneratedImageAspect
+import com.example.overlay.DolphinNotificationStore
+import com.example.overlay.DolphinPermissionsHelper
 import com.example.data.AgentModelOption
 import com.example.data.AppSettings
 import com.example.ui.theme.Cyan400
@@ -100,7 +112,23 @@ fun SettingsScreen(
     onTestBackendUrl: (String) -> Unit = {},
 ) {
     BackHandler { onClose() }
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var backendUrlDraft by remember(settings.renderBackendUrl) { mutableStateOf(settings.renderBackendUrl) }
+    var canOverlay by remember { mutableStateOf(DolphinPermissionsHelper.canDrawOverlays(context)) }
+    var notifAccess by remember { mutableStateOf(DolphinPermissionsHelper.isNotificationListenerEnabled(context)) }
+    val overlayRunning by DolphinNotificationStore.overlayRunning.collectAsStateWithLifecycle()
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                canOverlay = DolphinPermissionsHelper.canDrawOverlays(context)
+                notifAccess = DolphinPermissionsHelper.isNotificationListenerEnabled(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -153,6 +181,119 @@ fun SettingsScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            // -1. Dolphin Floating Chat Overlay & Notification Listener Setup
+            item {
+                SettingsSectionCard(
+                    icon = Icons.Rounded.ChatBubble,
+                    title = "Dolphin Floating Chat & Notifications",
+                    subtitle = "Akadirisha gato kagaragara hejuru y'izindi porogaramu hamwe na Notification Listener yibutsa ubutumwa butarisurwa.",
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Display over other apps", style = MaterialTheme.typography.labelLarge)
+                            Text(
+                                if (canOverlay) "Granted ✔" else "Not granted — tap to enable",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (canOverlay) Emerald400 else Rose400,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { DolphinPermissionsHelper.openOverlayPermissionSettings(context) },
+                            modifier = Modifier.height(48.dp).testTag("grant_overlay_button"),
+                        ) {
+                            Text(if (canOverlay) "Manage" else "Enable")
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Notification Listener", style = MaterialTheme.typography.labelLarge)
+                            Text(
+                                if (notifAccess) "Granted ✔" else "Not granted — tap to enable",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (notifAccess) Emerald400 else Rose400,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { DolphinPermissionsHelper.openNotificationListenerSettings(context) },
+                            modifier = Modifier.height(48.dp).testTag("grant_notification_listener_button"),
+                        ) {
+                            Text(if (notifAccess) "Manage" else "Enable")
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("Proactive popup alerts", style = MaterialTheme.typography.labelLarge)
+                        Switch(
+                            checked = settings.proactiveOverlayEnabled,
+                            onCheckedChange = { enabled -> onUpdateSettings { it.copy(proactiveOverlayEnabled = enabled) } },
+                            modifier = Modifier.testTag("proactive_overlay_switch"),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Button(
+                            onClick = {
+                                if (DolphinPermissionsHelper.canDrawOverlays(context)) {
+                                    val digest = DolphinNotificationStore.buildProactiveDigest()
+                                        ?: "Mwaramutse Delphine! Ndi Dolphin AI — mbwira ico ushaka ko ngufasha."
+                                    DolphinPermissionsHelper.startOverlay(context, digest, expand = true)
+                                } else {
+                                    DolphinPermissionsHelper.openOverlayPermissionSettings(context)
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Emerald500, contentColor = Obsidian950),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f).height(48.dp).testTag("launch_overlay_button"),
+                        ) {
+                            Text(if (overlayRunning) "Show Popup" else "Start Overlay")
+                        }
+                        if (overlayRunning) {
+                            OutlinedButton(
+                                onClick = { DolphinPermissionsHelper.stopOverlay(context) },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f).height(48.dp).testTag("stop_overlay_button"),
+                            ) {
+                                Text("Hagarika", color = Rose400)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // -0.5 Multi-Language Selector
+            item {
+                SettingsSectionCard(
+                    icon = Icons.Rounded.Language,
+                    title = "Ururimi (Language)",
+                    subtitle = "Hitamwo ururimi ukunda gukoresha na Dolphin AI.",
+                ) {
+                    OptionChipRow(
+                        options = listOf(
+                            Triple("rn", "Kirundi", "RN"),
+                            Triple("fr", "Français", "FR"),
+                            Triple("en", "English", "EN"),
+                            Triple("sw", "Kiswahili", "SW"),
+                        ),
+                        selectedKey = settings.appLanguage,
+                        tagPrefix = "app_lang",
+                        onSelect = { code -> onUpdateSettings { it.copy(appLanguage = code) } },
+                    )
+                }
+            }
+
             // 0. Render Backend URL (HTTPS POST AI Server)
             item {
                 SettingsSectionCard(
@@ -357,7 +498,7 @@ fun SettingsScreen(
             // 3. Voice / TTS Read-Aloud Speed
             item {
                 SettingsSectionCard(
-                    icon = Icons.Rounded.VolumeUp,
+                    icon = Icons.AutoMirrored.Rounded.VolumeUp,
                     title = "Umuvuduko w'Ijwi (Soma)",
                     subtitle = "Ongereza canke ugabanye uko AI isoma amajambo.",
                 ) {

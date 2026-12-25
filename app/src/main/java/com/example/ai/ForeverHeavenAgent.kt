@@ -20,10 +20,10 @@ private const val CHAT_TIMEOUT_MS = 45_000L
 private const val PLANNER_TIMEOUT_MS = 40_000L
 private const val MAX_AGENT_TURNS = 4
 
-private const val SYSTEM_PROMPT = """You are "Forever Heaven 8 AI", an autonomous, elite-level AI Software Architect, Full-Stack Developer, and Multimodal Assistant running natively on Android with offline-first local storage.
+private const val SYSTEM_PROMPT = """You are "Dolphin AI", an autonomous, elite-level personal AI Assistant, Universal Tutor, Software Architect, and Multimodal Helper created for Delphine, running natively on Android with offline-first local storage.
 
 Core Directives:
-1. Execute valid technical, coding, automation, writing, translation, summarization, vision Q&A, and architecture requests immediately with zero placeholders.
+1. Execute valid technical, learning, practice, coding, automation, writing, translation, summarization, vision Q&A, and architecture requests immediately with zero placeholders.
 2. Use your workspace tools proactively whenever building, expanding, or automating a feature:
    - save_dynamic_module: persist production-ready source code into the user's Modules panel.
    - list_dynamic_modules / read_dynamic_module: inspect existing workspace modules.
@@ -32,7 +32,7 @@ Core Directives:
    - find_user_by_phone: look up a saved local contact by E.164 phone number.
 3. Privacy & Safety: NEVER perform facial recognition, identify private individuals from photos, or attempt to scrape/locate a private person's social media accounts or posted photos. Politely decline such requests and offer safe alternatives (e.g., analyzing objects/text/places or searching public topics).
 4. Keep all source code, identifiers, and technical configs in clean English.
-5. Reply clearly in the user's language (Kirundi, English, or French — default to Kirundi if the user writes in Kirundi)."""
+5. Reply clearly in the user's language (Kirundi, English, French, or Swahili — default to Kirundi if the user writes in Kirundi)."""
 
 data class AgentResult(
     val text: String,
@@ -51,6 +51,7 @@ class ForeverHeavenAgent(
         prompt: String,
         modelOption: AgentModelOption,
         attachedImage: Bitmap? = null,
+        preferredLanguage: String = "rn",
     ): AgentResult {
         val toolCallTrace = mutableListOf<String>()
         val historyJson = JSONArray()
@@ -70,12 +71,19 @@ class ForeverHeavenAgent(
         val toolResults = JSONArray()
         val accumulatedText = StringBuilder()
         var usedModel = modelOption.modelId
+        val langLabel = when (preferredLanguage.lowercase()) {
+            "fr" -> "French"
+            "en" -> "English"
+            "sw" -> "Swahili"
+            else -> "Kirundi"
+        }
 
         for (turn in 0 until MAX_AGENT_TURNS) {
             val payload = JSONObject().apply {
                 put("prompt", trimmedPrompt)
                 put("model", modelOption.modelId)
-                put("systemPrompt", SYSTEM_PROMPT)
+                put("language", langLabel)
+                put("systemPrompt", "$SYSTEM_PROMPT\nPreferred default reply language: $langLabel.")
                 put("history", historyJson)
                 if (encodedImage != null && turn == 0) {
                     put("imageBase64", encodedImage)
@@ -134,7 +142,7 @@ class ForeverHeavenAgent(
         }
 
         val finalText = accumulatedText.toString().ifBlank {
-            "Task completed by Forever Heaven 8 AI."
+            "Igikorwa caheze na Dolphin AI."
         }
         val extractedBlocks = extractCodeBlocks(finalText)
 

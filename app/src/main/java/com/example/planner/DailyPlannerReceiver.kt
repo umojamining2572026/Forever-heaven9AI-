@@ -3,11 +3,14 @@ package com.example.planner
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import com.example.data.AppSettingsStore
 import com.example.data.DailyActionStatus
 import com.example.data.DailyActionType
 import com.example.data.PlannerPreferencesStore
 import com.example.data.WorkspaceRepository
 import com.example.data.local.LocalWorkspaceDatabase
+import com.example.learn.LearningStore
+import com.example.overlay.DolphinPermissionsHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -83,8 +86,40 @@ class DailyPlannerReceiver : BroadcastReceiver() {
                 }
             }
 
+            DailyPlannerScheduler.ACTION_LEARNING_REMINDER -> {
+                val learningState = LearningStore(appContext).current()
+                val activeCourse = learningState.courses.firstOrNull { it.id == learningState.activeCourseId }
+                    ?: learningState.courses.firstOrNull()
+                val subjectTitle = activeCourse?.topic.orEmpty()
+                DailyPlannerNotifications.showLearningReminder(
+                    context = appContext,
+                    subjectTitle = subjectTitle,
+                    streakDays = learningState.streakDays,
+                )
+                val settings = AppSettingsStore(appContext).current()
+                if (settings.proactiveOverlayEnabled && DolphinPermissionsHelper.canDrawOverlays(appContext)) {
+                    val overlayMsg = if (subjectTitle.isNotBlank()) {
+                        "Igihe ca Practice Delphine! Uyu munsi twige kandi dukore practice ya \"$subjectTitle\" (imisi ikurikirana: ${learningState.streakDays})."
+                    } else {
+                        "Igihe co kwiga Delphine! Fungura Dolphin AI → Kwiga utangure icirwa na practice y'uno munsi."
+                    }
+                    DolphinPermissionsHelper.showProactivePopup(appContext, overlayMsg)
+                }
+                if (learningState.reminder.enabled) {
+                    DailyPlannerScheduler.scheduleLearningReminder(
+                        appContext,
+                        learningState.reminder.hour,
+                        learningState.reminder.minute,
+                    )
+                }
+            }
+
             Intent.ACTION_BOOT_COMPLETED -> {
                 DailyPlannerScheduler.syncDailySchedules(appContext, prefs)
+                val learnPrefs = LearningStore(appContext).current().reminder
+                if (learnPrefs.enabled) {
+                    DailyPlannerScheduler.scheduleLearningReminder(appContext, learnPrefs.hour, learnPrefs.minute)
+                }
                 val pendingResult = goAsync()
                 CoroutineScope(Dispatchers.IO).launch {
                     try {

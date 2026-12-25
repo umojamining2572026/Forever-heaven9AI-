@@ -6,6 +6,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -32,19 +33,26 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.AppSettingsStore
+import com.example.learn.LearningStore
 
 class MainActivity : ComponentActivity() {
     private var openPlannerRequested by mutableStateOf(false)
+    private var openLearnRequested by mutableStateOf(false)
     private var sideButtonPressCount by mutableIntStateOf(0)
     private var recorderSideButtonActive = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // STEP 1: Ensure notification channels & daily check-in schedule are registered.
+        // STEP 1: Ensure notification channels & daily check-in + learning practice schedules are registered.
         DailyPlannerNotifications.ensureChannels(this)
         DailyPlannerScheduler.syncDailySchedules(this, PlannerPreferencesStore(this).current())
+        val learnReminder = LearningStore(this).current().reminder
+        if (learnReminder.enabled) {
+            DailyPlannerScheduler.scheduleLearningReminder(this, learnReminder.hour, learnReminder.minute)
+        }
         openPlannerRequested = intent?.getBooleanExtra(DailyPlannerNotifications.EXTRA_OPEN_PLANNER, false) == true
+        openLearnRequested = intent?.getBooleanExtra(DailyPlannerNotifications.EXTRA_OPEN_LEARN, false) == true
 
         // STEP 3: Enable edge-to-edge rendering.
         enableEdgeToEdge()
@@ -57,6 +65,8 @@ class MainActivity : ComponentActivity() {
                     appSettingsStore = appSettingsStore,
                     openPlannerOnLaunch = openPlannerRequested,
                     onPlannerLaunchHandled = { openPlannerRequested = false },
+                    openLearnOnLaunch = openLearnRequested,
+                    onLearnLaunchHandled = { openLearnRequested = false },
                     sideButtonPressCount = sideButtonPressCount,
                     onRecorderSideButtonActive = { active -> recorderSideButtonActive = active },
                 )
@@ -69,6 +79,9 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         if (intent.getBooleanExtra(DailyPlannerNotifications.EXTRA_OPEN_PLANNER, false)) {
             openPlannerRequested = true
+        }
+        if (intent.getBooleanExtra(DailyPlannerNotifications.EXTRA_OPEN_LEARN, false)) {
+            openLearnRequested = true
         }
     }
 
@@ -90,14 +103,21 @@ private fun AppContent(
     appSettingsStore: AppSettingsStore,
     openPlannerOnLaunch: Boolean,
     onPlannerLaunchHandled: () -> Unit,
+    openLearnOnLaunch: Boolean,
+    onLearnLaunchHandled: () -> Unit,
     sideButtonPressCount: Int,
     onRecorderSideButtonActive: (Boolean) -> Unit,
 ) {
     var isUnlocked by rememberSaveable { mutableStateOf(false) }
     val appSettings by appSettingsStore.settings.collectAsStateWithLifecycle()
 
+    LaunchedEffect(isUnlocked) {
+        if (!isUnlocked) {
+            onRecorderSideButtonActive(false)
+        }
+    }
+
     if (!isUnlocked) {
-        onRecorderSideButtonActive(false)
         AuthScreen(
             customPhotoPath = appSettings.customPhotoPath,
             onUnlocked = { isUnlocked = true },
@@ -135,6 +155,8 @@ private fun AppContent(
             },
             openPlannerOnLaunch = openPlannerOnLaunch,
             onPlannerLaunchHandled = onPlannerLaunchHandled,
+            openLearnOnLaunch = openLearnOnLaunch,
+            onLearnLaunchHandled = onLearnLaunchHandled,
             sideButtonPressCount = sideButtonPressCount,
             onRecorderSideButtonActive = onRecorderSideButtonActive,
         )

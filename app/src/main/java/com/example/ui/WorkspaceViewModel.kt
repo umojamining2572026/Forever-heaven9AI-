@@ -35,9 +35,18 @@ import com.example.data.TaskStatus
 import com.example.data.UiState
 import com.example.data.UserProfile
 import com.example.data.WorkspaceRepository
+import com.example.learn.GradeResult
+import com.example.learn.LearningCoachClient
+import com.example.learn.LearningCourse
+import com.example.learn.LearningLevel
+import com.example.learn.LearningReminderPrefs
+import com.example.learn.LearningState
+import com.example.learn.LearningStore
+import com.example.learn.PracticeSession
 import com.example.planner.DailyPlannerNotifications
 import com.example.planner.DailyPlannerScheduler
 import com.example.planner.PhoneActionLauncher
+import com.example.social.SocialBackendClient
 import com.example.studio.CinematicMp4Renderer
 import com.example.studio.StoryMovieAgent
 import com.example.ui.screens.StudioPipelineState
@@ -120,7 +129,36 @@ class WorkspaceViewModel(
     private val _executingActionId = MutableStateFlow<String?>(null)
     val executingActionId: StateFlow<String?> = _executingActionId.asStateFlow()
 
+    val socialClient = SocialBackendClient(backendClient)
     private val storyMovieAgent = StoryMovieAgent(backendClient)
+    private val learningStore = LearningStore(appContext)
+    private val learningCoach = LearningCoachClient(backendClient)
+    val learningState: StateFlow<LearningState> = learningStore.state
+
+    private val _learningLessonLoading = MutableStateFlow(false)
+    val learningLessonLoading: StateFlow<Boolean> = _learningLessonLoading.asStateFlow()
+
+    private val _learningQuizLoading = MutableStateFlow(false)
+    val learningQuizLoading: StateFlow<Boolean> = _learningQuizLoading.asStateFlow()
+
+    private val _learningGrading = MutableStateFlow(false)
+    val learningGrading: StateFlow<Boolean> = _learningGrading.asStateFlow()
+
+    private val _learningTutorLoading = MutableStateFlow(false)
+    val learningTutorLoading: StateFlow<Boolean> = _learningTutorLoading.asStateFlow()
+
+    private val _activePractice = MutableStateFlow<PracticeSession?>(null)
+    val activePractice: StateFlow<PracticeSession?> = _activePractice.asStateFlow()
+
+    private val _lastOpenGrade = MutableStateFlow<GradeResult?>(null)
+    val lastOpenGrade: StateFlow<GradeResult?> = _lastOpenGrade.asStateFlow()
+
+    private val _lastAwardedXp = MutableStateFlow<Int?>(null)
+    val lastAwardedXp: StateFlow<Int?> = _lastAwardedXp.asStateFlow()
+
+    private val _tutorReply = MutableStateFlow<String?>(null)
+    val tutorReply: StateFlow<String?> = _tutorReply.asStateFlow()
+
     private val _studioPipeline = MutableStateFlow(StudioPipelineState())
     val studioPipeline: StateFlow<StudioPipelineState> = _studioPipeline.asStateFlow()
 
@@ -485,7 +523,7 @@ class WorkspaceViewModel(
                 AiImageGenerator.saveToGallery(appContext, imagePath)
             }
             result.onSuccess {
-                _bannerMessage.value = "Ifoto yabitswe muri Gallery (Pictures/ForeverHeaven8)."
+                _bannerMessage.value = "Ifoto yabitswe muri Gallery (Pictures/DolphinAI)."
             }.onFailure { e ->
                 _bannerMessage.value = e.localizedMessage ?: "Ntivyakunze kubika ifoto muri Gallery."
             }
@@ -528,6 +566,7 @@ class WorkspaceViewModel(
                     prompt = prompt,
                     modelOption = _selectedModel.value,
                     attachedImage = attachedImage,
+                    preferredLanguage = appSettings.value.appLanguage,
                 )
                 repository.addAiMessage(
                     conversationId = conversationId,
@@ -1132,7 +1171,7 @@ class WorkspaceViewModel(
         val parts = story.split(Regex("(?<=\\.)\\s+|\\n+"))
             .map { it.trim() }
             .filter { it.isNotBlank() }
-        val title = story.take(36).ifBlank { "Forever Heaven Film" }
+        val title = story.take(36).ifBlank { "Dolphin AI Film" }
         val scenes = photoPaths.mapIndexed { idx, path ->
             com.example.data.StoryScene(
                 sceneNumber = idx + 1,
@@ -1144,7 +1183,7 @@ class WorkspaceViewModel(
         return com.example.studio.StoryScriptResult(
             title = title,
             caption = story.take(300),
-            hashtags = "#ForeverHeaven8 #StoryFilm",
+            hashtags = "#DolphinAI #StoryFilm",
             scenes = scenes,
         )
     }
@@ -1218,6 +1257,160 @@ class WorkspaceViewModel(
 
     fun clearStudioError() {
         _studioPipeline.value = _studioPipeline.value.copy(errorMessage = null)
+    }
+
+    // --- UNIVERSAL AI TUTOR & DAILY PRACTICE COACH ---
+
+    fun addLearningCourse(topic: String, level: LearningLevel, language: String) {
+        if (topic.isBlank()) return
+        val course = learningStore.addCourse(topic, level, language)
+        _tutorReply.value = null
+        _bannerMessage.value = "Icirwa '${course.topic}' congewemwo! Fyonda 'Isomo Rishasha' canke 'Practice Ubu'."
+    }
+
+    fun selectLearningCourse(courseId: String) {
+        learningStore.selectCourse(courseId)
+        _activePractice.value = null
+        _lastOpenGrade.value = null
+        _tutorReply.value = null
+    }
+
+    fun deleteLearningCourse(courseId: String) {
+        learningStore.deleteCourse(courseId)
+        if (_activePractice.value?.courseId == courseId) {
+            _activePractice.value = null
+        }
+        _tutorReply.value = null
+    }
+
+    fun generateNextLesson(course: LearningCourse) {
+        if (_learningLessonLoading.value) return
+        if (!isOnline.value) {
+            _bannerMessage.value = "Gukora isomo rishasha bikeneye internet. Amasomo yabitswe urayabona offline."
+            return
+        }
+        viewModelScope.launch {
+            _learningLessonLoading.value = true
+            try {
+                learningCoach.generateLesson(course)
+                    .onSuccess { lesson ->
+                        learningStore.appendLesson(course.id, lesson)
+                        _bannerMessage.value = "Isomo ${lesson.lessonNumber} ryateguwe kandi ryabitswe offline!"
+                    }
+                    .onFailure { e ->
+                        _bannerMessage.value = e.localizedMessage ?: "Ntivyakunze gukora isomo."
+                    }
+            } finally {
+                _learningLessonLoading.value = false
+            }
+        }
+    }
+
+    fun startDailyPractice(course: LearningCourse) {
+        if (_learningQuizLoading.value) return
+        if (!isOnline.value) {
+            _bannerMessage.value = "Gutangura practice nshasha na Dolphin AI bikeneye internet."
+            return
+        }
+        viewModelScope.launch {
+            _learningQuizLoading.value = true
+            _lastOpenGrade.value = null
+            _lastAwardedXp.value = null
+            try {
+                learningCoach.generatePracticeQuiz(course, count = 4)
+                    .onSuccess { session ->
+                        _activePractice.value = session
+                    }
+                    .onFailure { e ->
+                        _bannerMessage.value = e.localizedMessage ?: "Ntivyakunze gukora practice."
+                    }
+            } finally {
+                _learningQuizLoading.value = false
+            }
+        }
+    }
+
+    fun gradePracticeOpenAnswer(course: LearningCourse, questionIndex: Int, userAnswer: String) {
+        val question = _activePractice.value?.questions?.getOrNull(questionIndex) ?: return
+        if (_learningGrading.value || userAnswer.isBlank()) return
+        viewModelScope.launch {
+            _learningGrading.value = true
+            try {
+                learningCoach.gradeOpenAnswer(course, question, userAnswer)
+                    .onSuccess { result -> _lastOpenGrade.value = result }
+                    .onFailure { e ->
+                        _bannerMessage.value = e.localizedMessage ?: "Ntivyakunze gukosora igisubizo."
+                    }
+            } finally {
+                _learningGrading.value = false
+            }
+        }
+    }
+
+    fun clearOpenGrade() {
+        _lastOpenGrade.value = null
+    }
+
+    fun completePracticeSession(courseId: String, scorePercent: Int) {
+        val xp = learningStore.recordPracticeCompletion(courseId, scorePercent)
+        _lastAwardedXp.value = xp
+    }
+
+    fun closePracticeSession() {
+        _activePractice.value = null
+        _lastOpenGrade.value = null
+        _lastAwardedXp.value = null
+    }
+
+    fun askCourseTutor(course: LearningCourse, question: String) {
+        if (_learningTutorLoading.value || question.isBlank()) return
+        if (!isOnline.value) {
+            _bannerMessage.value = "Kubaza mwarimu bikeneye internet."
+            return
+        }
+        viewModelScope.launch {
+            _learningTutorLoading.value = true
+            try {
+                learningCoach.askTutor(course, question)
+                    .onSuccess { reply -> _tutorReply.value = reply }
+                    .onFailure { e ->
+                        _bannerMessage.value = e.localizedMessage ?: "Ntivyakunze kubaza mwarimu."
+                    }
+            } finally {
+                _learningTutorLoading.value = false
+            }
+        }
+    }
+
+    fun updateLearningReminder(prefs: LearningReminderPrefs) {
+        learningStore.updateReminder(prefs)
+        if (prefs.enabled) {
+            DailyPlannerScheduler.scheduleLearningReminder(appContext, prefs.hour, prefs.minute)
+            val timeLabel = DailyPlannerScheduler.formatTime(prefs.hour, prefs.minute)
+            _bannerMessage.value = "Kwibutsa Practice vyashizwe kuri $timeLabel buri musi."
+        } else {
+            DailyPlannerScheduler.cancelLearningReminder(appContext)
+            _bannerMessage.value = "Kwibutsa Practice vyahagaritswe."
+        }
+    }
+
+    fun sendTestLearningReminder() {
+        if (!DailyPlannerNotifications.hasNotificationPermission(appContext)) {
+            _bannerMessage.value = "Emera amakuru (Notifications) kugira ikwibutse practice buri musi."
+            return
+        }
+        val state = learningStore.current()
+        val active = state.courses.firstOrNull { it.id == state.activeCourseId } ?: state.courses.firstOrNull()
+        DailyPlannerNotifications.showLearningReminder(
+            context = appContext,
+            subjectTitle = active?.topic.orEmpty(),
+            streakDays = state.streakDays,
+        )
+        _bannerMessage.value = "Ubutumwa bwo kwibutsa practice bwarungitswe!"
+    }
+
+    fun showInfoBanner(message: String) {
+        _bannerMessage.value = message
     }
 
     fun clearBanner() {

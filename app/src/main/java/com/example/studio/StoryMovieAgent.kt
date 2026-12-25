@@ -44,7 +44,7 @@ class StoryMovieAgent(
         }
 
         val obj = parseScriptJsonObject(rawResponse)
-        val title = obj.optString("title").trim().ifBlank { "Forever Heaven Film" }
+        val title = obj.optString("title").trim().ifBlank { "Dolphin AI Film" }
         val caption = obj.optString("caption").trim()
         val hashtags = obj.optString("hashtags").trim()
         val scenesArr = obj.optJSONArray("scenes")
@@ -104,7 +104,7 @@ class StoryMovieAgent(
         }
 
         val obj = parseScriptJsonObject(rawResponse)
-        val title = obj.optString("title").trim().ifBlank { "Forever Heaven Film" }
+        val title = obj.optString("title").trim().ifBlank { "Dolphin AI Film" }
         val caption = obj.optString("caption").trim()
         val hashtags = obj.optString("hashtags").trim()
         val scenesArr = obj.optJSONArray("scenes") ?: JSONArray()
@@ -221,12 +221,16 @@ class StoryMovieAgent(
         }
 
         return withContext(Dispatchers.IO) {
-            val dir = File(context.filesDir, "story_frames/$projectId").apply { mkdirs() }
-            val outFile = File(dir, "scene_${scene.sceneNumber}.jpg")
-            FileOutputStream(outFile).use { fos ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 92, fos)
+            try {
+                val dir = File(context.filesDir, "story_frames/$projectId").apply { mkdirs() }
+                val outFile = File(dir, "scene_${scene.sceneNumber}.jpg")
+                FileOutputStream(outFile).use { fos ->
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 92, fos)
+                }
+                outFile.absolutePath
+            } finally {
+                bitmap.recycle()
             }
-            outFile.absolutePath
         }
     }
 }

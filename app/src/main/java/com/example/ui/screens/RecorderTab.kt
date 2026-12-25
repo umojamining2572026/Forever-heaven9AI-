@@ -36,7 +36,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.NotificationsActive
-import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
@@ -885,7 +885,7 @@ private fun RecordedMediaCard(
                     imageVector = when {
                         item.kind == RecordedMediaKind.AUDIO && isPlaying -> Icons.Rounded.Stop
                         item.kind == RecordedMediaKind.AUDIO -> Icons.Rounded.PlayArrow
-                        else -> Icons.Rounded.OpenInNew
+                        else -> Icons.AutoMirrored.Rounded.OpenInNew
                     },
                     contentDescription = if (isPlaying) "Stop" else "Open",
                     tint = if (isPlaying) Rose400 else Emerald400,

@@ -1,14 +1,16 @@
 <resources>
-    <string name="app_name">Forever Heaven 8</string>
-    <string name="app_tagline">Autonomous AI Architect &amp; Offline-First Workspace</string>
+    <string name="app_name">Dolphin AI</string>
+    <string name="app_tagline">Delphine\'s 24/7 Autonomous AI Assistant</string>
     <string name="pin_title">Enter Access PIN</string>
-    <string name="pin_subtitle">Enter your 8-digit PIN to unlock Forever Heaven 8 AI</string>
+    <string name="pin_subtitle">Enter your 8-digit PIN to unlock Dolphin AI</string>
     <string name="pin_wrong">Incorrect PIN. Please try again.</string>
     <string name="pin_delete">Delete digit</string>
     <string name="pin_unlock">Unlock</string>
     <string name="lock_app">Lock App</string>
-    <string name="tab_console">Console</string>
+    <string name="tab_chats">Chats</string>
+    <string name="tab_console">Dolphin AI</string>
     <string name="tab_studio">Studio</string>
+    <string name="tab_social">Social</string>
     <string name="tab_plan">Plan</string>
     <string name="tab_modules">Modules</string>
     <string name="tab_tasks">Tasks</string>
@@ -37,10 +39,10 @@
     <string name="add">Add</string>
     <string name="start_chat">Chat</string>
     <string name="save">Save</string>
-    <string name="empty_console_title">Forever Heaven 8 AI Ready</string>
-    <string name="empty_console_body">Issue any coding, architecture, or automation command. Offline prompts stay queued on this device and auto-run when internet returns.</string>
+    <string name="empty_console_title">Dolphin AI Ready</string>
+    <string name="empty_console_body">Issue any command in Kirundi, French, English, or Swahili. Offline prompts stay queued on this device and auto-run when internet returns.</string>
     <string name="empty_modules_title">No Dynamic Modules Yet</string>
-    <string name="empty_modules_body">Ask Forever Heaven 8 AI to build or automate a feature and versioned source modules will appear here automatically.</string>
+    <string name="empty_modules_body">Ask Dolphin AI to build or automate a feature and versioned source modules will appear here automatically.</string>
     <string name="empty_tasks_title">No Automated Tasks Yet</string>
     <string name="empty_tasks_body">Autonomous operations tracked by the agent appear here in real time with live status updates.</string>
     <string name="empty_contacts_title">No Saved Contacts Yet</string>

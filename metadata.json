@@ -1,6 +1,6 @@
 {
-  "name": "Forever Heaven 8",
-  "description": "PIN-locked local AI workspace with Gemini multimodal console, voice input and read-aloud, evening-to-morning daily planner, Story-to-MP4 film studio with gallery photos, code modules, and local contacts.",
+  "name": "Dolphin AI",
+  "description": "Dolphin AI personal assistant for Delphine with floating chat overlay, notification listener tracker, 24/7 autonomous Render backend, AI Video Studio, Facebook Graph API manager, WhatsApp-style chats with all-countries picker, offline caching, and admin logs.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

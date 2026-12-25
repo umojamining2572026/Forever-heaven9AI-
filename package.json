@@ -1,0 +1,23 @@
+{
+  "name": "dolphin-ai-backend",
+  "version": "1.0.0",
+  "description": "24/7 Autonomous Render backend for Dolphin AI (owner: Delphine). Serves AI chat, image/video studio, planner, and Facebook Graph API endpoints.",
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit",
+    "start": "npx tsx server.ts",
+    "dev": "npx tsx watch server.ts"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "tsx": "^4.19.2"
+  },
+  "devDependencies": {
+    "@types/express": "^4.17.21",
+    "@types/node": "^22.10.2",
+    "typescript": "^5.7.2"
+  }
+}

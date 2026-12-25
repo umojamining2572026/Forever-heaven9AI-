@@ -69,12 +69,16 @@ class AiImageGenerator(
         }
 
         val filePath = withContext(Dispatchers.IO) {
-            val dir = File(context.filesDir, "ai_images").apply { mkdirs() }
-            val outFile = File(dir, "fh8_${UUID.randomUUID().toString().take(12)}.jpg")
-            FileOutputStream(outFile).use { fos ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 92, fos)
+            try {
+                val dir = File(context.filesDir, "ai_images").apply { mkdirs() }
+                val outFile = File(dir, "dolphin_${UUID.randomUUID().toString().take(12)}.jpg")
+                FileOutputStream(outFile).use { fos ->
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 92, fos)
+                }
+                outFile.absolutePath
+            } finally {
+                bitmap.recycle()
             }
-            outFile.absolutePath
         }
 
         val serverCaption = metaObj?.optString("caption")?.trim().orEmpty()
@@ -106,7 +110,7 @@ class AiImageGenerator(
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         put(
                             MediaStore.Images.Media.RELATIVE_PATH,
-                            "${Environment.DIRECTORY_PICTURES}/ForeverHeaven8",
+                            "${Environment.DIRECTORY_PICTURES}/DolphinAI",
                         )
                         put(MediaStore.Images.Media.IS_PENDING, 1)
                     }
@@ -114,9 +118,14 @@ class AiImageGenerator(
                 val resolver = context.contentResolver
                 val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
                     ?: return Result.failure(IllegalStateException("Ntivyakunze kubika ifoto muri Gallery."))
-                resolver.openOutputStream(uri)?.use { out ->
+                val outputStream = resolver.openOutputStream(uri)
+                if (outputStream == null) {
+                    resolver.delete(uri, null, null)
+                    return Result.failure(IllegalStateException("Ntivyakunze kwandika ifoto muri Gallery."))
+                }
+                outputStream.use { out ->
                     file.inputStream().use { input -> input.copyTo(out) }
-                } ?: return Result.failure(IllegalStateException("Ntivyakunze kwandika ifoto muri Gallery."))
+                }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     values.clear()
                     values.put(MediaStore.Images.Media.IS_PENDING, 0)
@@ -142,7 +151,7 @@ class AiImageGenerator(
                 putExtra(Intent.EXTRA_STREAM, uri)
                 if (caption.isNotBlank()) putExtra(Intent.EXTRA_TEXT, caption)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                clipData = ClipData.newUri(context.contentResolver, "Forever Heaven 8 AI Image", uri)
+                clipData = ClipData.newUri(context.contentResolver, "Dolphin AI Image", uri)
             }
             val chooser = Intent.createChooser(intent, "Sangira ifoto ya AI").apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

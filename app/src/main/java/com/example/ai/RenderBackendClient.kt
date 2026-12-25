@@ -90,6 +90,37 @@ class RenderBackendClient(
         }
     }
 
+    suspend fun getJson(
+        endpointPath: String,
+        readTimeoutMs: Int = DEFAULT_READ_TIMEOUT_MS,
+    ): String = withContext(Dispatchers.IO) {
+        val baseUrl = requireValidHttpsBaseUrl()
+        val path = if (endpointPath.startsWith("/")) endpointPath else "/$endpointPath"
+        val targetUrl = "$baseUrl$path"
+
+        val conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = DEFAULT_CONNECT_TIMEOUT_MS
+            readTimeout = readTimeoutMs
+            setRequestProperty("Accept", "application/json")
+        }
+
+        try {
+            val status = conn.responseCode
+            val stream = if (status in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+
+            if (status !in 200..299) {
+                val parsedError = extractErrorMessage(body) ?: body.take(240).ifBlank { "HTTP $status" }
+                Log.w(TAG, "GET $path failed with HTTP $status: $parsedError")
+                throw BackendHttpException(status, "Server yagarukanye ikosa ($status): $parsedError")
+            }
+            body
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     suspend fun checkHealth(overrideUrl: String? = null): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val baseUrl = requireValidHttpsBaseUrl(overrideUrl)
@@ -193,6 +224,9 @@ class RenderBackendClient(
         const val PLANNER_ENDPOINT = "/api/planner"
         const val STUDIO_SCRIPT_ENDPOINT = "/api/studio/script"
         const val STUDIO_SCENE_IMAGE_ENDPOINT = "/api/studio/scene-image"
+        const val LEARN_LESSON_ENDPOINT = "/api/learn/lesson"
+        const val LEARN_QUIZ_ENDPOINT = "/api/learn/quiz"
+        const val LEARN_GRADE_ENDPOINT = "/api/learn/grade"
 
         fun bitmapToBase64Jpeg(bitmap: Bitmap, quality: Int = 85): String {
             val out = ByteArrayOutputStream()
@@ -239,10 +273,11 @@ class RenderBackendClient(
             val trimmed = rawBody.trim()
             if (trimmed.isEmpty()) return null
             val obj = runCatching { JSONObject(trimmed) }.getOrNull() ?: return null
-            val err = obj.opt("error")
+            val err: Any? = obj.opt("error")
             return when (err) {
                 is String -> err.takeIf { it.isNotBlank() }
                 is JSONObject -> err.optString("message").takeIf { it.isNotBlank() }
+                null -> obj.optString("message").takeIf { it.isNotBlank() }
                 else -> obj.optString("message").takeIf { it.isNotBlank() }
             }
         }

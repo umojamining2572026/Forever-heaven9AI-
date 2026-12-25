@@ -54,6 +54,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.ui.components.ALL_COUNTRIES
+import com.example.ui.components.CountryCodePickerButton
 import com.example.data.DirectChat
 import com.example.data.DirectMessage
 import com.example.data.PhoneDirectoryEntry
@@ -100,11 +102,13 @@ fun ContactsTab(
     }
 
     val currentPhone = (userProfileState as? UiState.Success)?.data?.phoneNumber.orEmpty()
+    var myCountry by remember { mutableStateOf(ALL_COUNTRIES.first()) }
     var myPhoneInput by remember(currentPhone) {
-        mutableStateOf(currentPhone.ifBlank { "+257" })
+        mutableStateOf(currentPhone.removePrefix(myCountry.dialCode).ifBlank { "" })
     }
     var contactNameInput by remember { mutableStateOf("") }
-    var contactPhoneInput by remember { mutableStateOf("+257") }
+    var contactCountry by remember { mutableStateOf(ALL_COUNTRIES.first()) }
+    var contactPhoneInput by remember { mutableStateOf("") }
 
     LazyColumn(
         modifier = Modifier
@@ -154,10 +158,15 @@ fun ContactsTab(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        CountryCodePickerButton(
+                            selected = myCountry,
+                            onSelect = { myCountry = it },
+                            testTag = "my_country_picker_button",
+                        )
                         OutlinedTextField(
                             value = myPhoneInput,
                             onValueChange = { myPhoneInput = it },
-                            placeholder = { Text("+25779123456") },
+                            placeholder = { Text("79123456") },
                             singleLine = true,
                             shape = RoundedCornerShape(12.dp),
                             colors = OutlinedTextFieldDefaults.colors(
@@ -171,7 +180,14 @@ fun ContactsTab(
                                 .testTag("my_phone_input"),
                         )
                         Button(
-                            onClick = { onRegisterMyPhone(myPhoneInput) },
+                            onClick = {
+                                val combined = if (myPhoneInput.trim().startsWith("+")) {
+                                    myPhoneInput.trim()
+                                } else {
+                                    "${myCountry.dialCode}${myPhoneInput.trim().replace(" ", "")}"
+                                }
+                                onRegisterMyPhone(combined)
+                            },
                             enabled = !phoneSaving,
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
@@ -247,10 +263,15 @@ fun ContactsTab(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        CountryCodePickerButton(
+                            selected = contactCountry,
+                            onSelect = { contactCountry = it },
+                            testTag = "contact_country_picker_button",
+                        )
                         OutlinedTextField(
                             value = contactPhoneInput,
                             onValueChange = { contactPhoneInput = it },
-                            placeholder = { Text("+25779000000") },
+                            placeholder = { Text("79000000") },
                             singleLine = true,
                             shape = RoundedCornerShape(12.dp),
                             colors = OutlinedTextFieldDefaults.colors(
@@ -266,7 +287,11 @@ fun ContactsTab(
                         Button(
                             onClick = {
                                 val nameToSave = contactNameInput.trim()
-                                val phoneToSave = contactPhoneInput
+                                val phoneToSave = if (contactPhoneInput.trim().startsWith("+")) {
+                                    contactPhoneInput.trim()
+                                } else {
+                                    "${contactCountry.dialCode}${contactPhoneInput.trim().replace(" ", "")}"
+                                }
                                 onAddOrOpenContact(nameToSave, phoneToSave)
                             },
                             enabled = contactSearchState !is UiState.Loading,

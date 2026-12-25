@@ -439,7 +439,7 @@ fun DailyPlannerTab(
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                                 Text(
-                                    text = "Andika hejuru ibikorwa ushaka ejo, Forever Heaven 8 AI irabitegura ikanakwibutsa ku gihe.",
+                                    text = "Andika hejuru ibikorwa ushaka ejo, Dolphin AI irabitegura ikanakwibutsa ku gihe.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )

@@ -431,14 +431,19 @@ object CinematicMp4Renderer {
         return runCatching {
             val safeName = title.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "film" }.take(32)
             val values = ContentValues().apply {
-                put(MediaStore.Video.Media.DISPLAY_NAME, "fh8_${safeName}_${System.currentTimeMillis()}.mp4")
+                put(MediaStore.Video.Media.DISPLAY_NAME, "dolphin_${safeName}_${System.currentTimeMillis()}.mp4")
                 put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-                put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/ForeverHeaven8")
+                put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/DolphinAI")
                 put(MediaStore.Video.Media.IS_PENDING, 1)
             }
             val resolver = context.contentResolver
             val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return null
-            resolver.openOutputStream(uri)?.use { out ->
+            val outStream = resolver.openOutputStream(uri)
+            if (outStream == null) {
+                resolver.delete(uri, null, null)
+                return null
+            }
+            outStream.use { out ->
                 FileInputStream(sourceFile).use { input ->
                     input.copyTo(out)
                 }

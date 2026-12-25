@@ -24,6 +24,8 @@ data class AppSettings(
     val animationSpeedFactor: Float = 1.0f,
     val defaultImageAspect: String = GeneratedImageAspect.SQUARE.wireValue,
     val renderBackendUrl: String = BuildConfig.RENDER_BACKEND_URL.trim().trimEnd('/'),
+    val proactiveOverlayEnabled: Boolean = true,
+    val appLanguage: String = "rn",
 )
 
 class AppSettingsStore(private val context: Context) {
@@ -52,6 +54,8 @@ class AppSettingsStore(private val context: Context) {
                 ?.trim()?.trimEnd('/')
                 ?.takeIf { it.isNotBlank() }
                 ?: BuildConfig.RENDER_BACKEND_URL.trim().trimEnd('/'),
+            proactiveOverlayEnabled = prefs.getBoolean(KEY_PROACTIVE_OVERLAY, true),
+            appLanguage = prefs.getString(KEY_APP_LANGUAGE, "rn") ?: "rn",
         )
     }
 
@@ -74,6 +78,8 @@ class AppSettingsStore(private val context: Context) {
             .putFloat(KEY_ANIM_SPEED, updated.animationSpeedFactor)
             .putString(KEY_IMAGE_ASPECT, updated.defaultImageAspect)
             .putString(KEY_RENDER_BACKEND_URL, updated.renderBackendUrl.trim().trimEnd('/'))
+            .putBoolean(KEY_PROACTIVE_OVERLAY, updated.proactiveOverlayEnabled)
+            .putString(KEY_APP_LANGUAGE, updated.appLanguage)
             .apply()
         _settings.value = updated
     }
@@ -132,5 +138,7 @@ class AppSettingsStore(private val context: Context) {
         private const val KEY_ANIM_SPEED = "anim_speed"
         private const val KEY_IMAGE_ASPECT = "image_aspect"
         private const val KEY_RENDER_BACKEND_URL = "render_backend_url"
+        private const val KEY_PROACTIVE_OVERLAY = "proactive_overlay_enabled"
+        private const val KEY_APP_LANGUAGE = "app_language"
     }
 }

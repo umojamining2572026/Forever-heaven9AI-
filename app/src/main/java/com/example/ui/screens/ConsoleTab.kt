@@ -61,7 +61,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
-import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -687,7 +687,7 @@ fun ConsoleTab(
                     }
                     IconButton(
                         onClick = {
-                            val query = input.trim().ifBlank { "Forever Heaven" }
+                            val query = input.trim().ifBlank { "Dolphin AI" }
                             val searchUri = Uri.parse("https://www.google.com/search?q=${Uri.encode(query)}")
                             runCatching {
                                 context.startActivity(
@@ -1090,7 +1090,7 @@ private fun AiMessageBubble(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Icon(
-                                    imageVector = if (isSpeaking) Icons.Rounded.Stop else Icons.Rounded.VolumeUp,
+                                    imageVector = if (isSpeaking) Icons.Rounded.Stop else Icons.AutoMirrored.Rounded.VolumeUp,
                                     contentDescription = if (isSpeaking) "Stop reading" else "Read aloud",
                                     tint = if (isSpeaking) Rose400 else Cyan400,
                                     modifier = Modifier.size(14.dp),

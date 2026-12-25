@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Forever Heaven 8"
+rootProject.name = "Dolphin AI"
 
 include(":app")

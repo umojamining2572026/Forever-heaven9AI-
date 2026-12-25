@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   build-apk:
-    name: Build Forever Heaven 8 APK
+    name: Build Dolphin AI APK
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -96,7 +96,7 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Forever-Heaven-8-APK
+          name: Dolphin-AI-APK
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30

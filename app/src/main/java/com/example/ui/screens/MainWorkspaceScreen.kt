@@ -25,19 +25,23 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Bedtime
-import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.Chat
 import androidx.compose.material.icons.outlined.Movie
-import androidx.compose.material.icons.outlined.People
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bedtime
-import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.Chat
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Movie
-import androidx.compose.material.icons.rounded.People
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.platform.LocalContext
+import com.example.overlay.DolphinNotificationStore
+import com.example.overlay.DolphinPermissionsHelper
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -96,11 +100,11 @@ enum class WorkspaceTab(
     val unselectedIcon: ImageVector,
     val testTag: String,
 ) {
+    CHATS(R.string.tab_chats, Icons.Rounded.Chat, Icons.Outlined.Chat, "nav_chats"),
     CONSOLE(R.string.tab_console, Icons.Rounded.AutoAwesome, Icons.Outlined.AutoAwesome, "nav_console"),
     STUDIO(R.string.tab_studio, Icons.Rounded.Movie, Icons.Outlined.Movie, "nav_studio"),
+    SOCIAL(R.string.tab_social, Icons.Rounded.Public, Icons.Outlined.Public, "nav_social"),
     PLAN(R.string.tab_plan, Icons.Rounded.Bedtime, Icons.Outlined.Bedtime, "nav_plan"),
-    MODULES(R.string.tab_modules, Icons.Rounded.Code, Icons.Outlined.Code, "nav_modules"),
-    CONTACTS(R.string.tab_contacts, Icons.Rounded.People, Icons.Outlined.People, "nav_contacts"),
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -110,15 +114,18 @@ fun MainWorkspaceScreen(
     onLockApp: () -> Unit,
     openPlannerOnLaunch: Boolean = false,
     onPlannerLaunchHandled: () -> Unit = {},
+    openLearnOnLaunch: Boolean = false,
+    onLearnLaunchHandled: () -> Unit = {},
     sideButtonPressCount: Int = 0,
     onRecorderSideButtonActive: (Boolean) -> Unit = {},
 ) {
 
+    val context = LocalContext.current
     var activeTab by rememberSaveable {
-        mutableStateOf(if (openPlannerOnLaunch) WorkspaceTab.PLAN else WorkspaceTab.CONSOLE)
+        mutableStateOf(if (openPlannerOnLaunch || openLearnOnLaunch) WorkspaceTab.PLAN else WorkspaceTab.CONSOLE)
     }
     var studioSubTab by rememberSaveable { mutableStateOf(0) } // 0 = Filme MP4, 1 = Recorder & Permissions
-    var planSubTab by rememberSaveable { mutableStateOf(0) } // 0 = Evening Plan, 1 = Tasks
+    var planSubTab by rememberSaveable { mutableStateOf(if (openPlannerOnLaunch) 1 else 0) } // 0 = Kwiga, 1 = Ejo, 2 = Tasks, 3 = Mods
     var showSettings by rememberSaveable { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -131,8 +138,16 @@ fun MainWorkspaceScreen(
     LaunchedEffect(openPlannerOnLaunch) {
         if (openPlannerOnLaunch) {
             activeTab = WorkspaceTab.PLAN
-            planSubTab = 0
+            planSubTab = 1
             onPlannerLaunchHandled()
+        }
+    }
+
+    LaunchedEffect(openLearnOnLaunch) {
+        if (openLearnOnLaunch) {
+            activeTab = WorkspaceTab.PLAN
+            planSubTab = 0
+            onLearnLaunchHandled()
         }
     }
 
@@ -161,6 +176,15 @@ fun MainWorkspaceScreen(
     val backendTestStatus by viewModel.backendTestStatus.collectAsStateWithLifecycle()
     val backendTesting by viewModel.backendTesting.collectAsStateWithLifecycle()
     val bannerMessage by viewModel.bannerMessage.collectAsStateWithLifecycle()
+    val learningState by viewModel.learningState.collectAsStateWithLifecycle()
+    val learningLessonLoading by viewModel.learningLessonLoading.collectAsStateWithLifecycle()
+    val learningQuizLoading by viewModel.learningQuizLoading.collectAsStateWithLifecycle()
+    val learningGrading by viewModel.learningGrading.collectAsStateWithLifecycle()
+    val learningTutorLoading by viewModel.learningTutorLoading.collectAsStateWithLifecycle()
+    val activePractice by viewModel.activePractice.collectAsStateWithLifecycle()
+    val lastOpenGrade by viewModel.lastOpenGrade.collectAsStateWithLifecycle()
+    val lastAwardedXp by viewModel.lastAwardedXp.collectAsStateWithLifecycle()
+    val tutorReply by viewModel.tutorReply.collectAsStateWithLifecycle()
 
     LaunchedEffect(bannerMessage) {
         val msg = bannerMessage ?: return@LaunchedEffect
@@ -260,6 +284,24 @@ fun MainWorkspaceScreen(
                                 .padding(end = 4.dp)
                                 .size(10.dp),
                         ) {}
+                        IconButton(
+                            onClick = {
+                                if (DolphinPermissionsHelper.canDrawOverlays(context)) {
+                                    val digest = DolphinNotificationStore.buildProactiveDigest()
+                                        ?: "Mwaramutse Delphine! Ndi Dolphin AI — mbwira ico ushaka ko ngufasha."
+                                    DolphinPermissionsHelper.startOverlay(context, digest, expand = true)
+                                } else {
+                                    DolphinPermissionsHelper.openOverlayPermissionSettings(context)
+                                }
+                            },
+                            modifier = Modifier.testTag("launch_overlay_topbar_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ChatBubbleOutline,
+                                contentDescription = "Launch Dolphin Floating Chat",
+                                tint = Sapphire400,
+                            )
+                        }
                         IconButton(
                             onClick = { showSettings = true },
                             modifier = Modifier.testTag("open_settings_button"),
@@ -367,6 +409,20 @@ fun MainWorkspaceScreen(
                     modifier = Modifier.weight(1f).fillMaxHeight(),
                 ) { currentTab ->
                     when (currentTab) {
+                        WorkspaceTab.CHATS -> ContactsTab(
+                            currentUserId = viewModel.currentUserId,
+                            userProfileState = userProfileState,
+                            directChatsState = directChatsState,
+                            activeChatId = activeDirectChatId,
+                            activeDirectMessagesState = activeDirectMessagesState,
+                            contactSearchState = contactSearchState,
+                            phoneSaving = phoneSaving,
+                            onRegisterMyPhone = viewModel::registerMyPhone,
+                            onAddOrOpenContact = viewModel::searchOrAddContact,
+                            onSelectChat = viewModel::selectDirectChat,
+                            onSendDirectMessage = viewModel::sendDirectMessage,
+                        )
+
                         WorkspaceTab.CONSOLE -> ConsoleTab(
                             conversationsState = conversationsState,
                             activeConversationId = activeConversationId,
@@ -394,7 +450,7 @@ fun MainWorkspaceScreen(
                                     .padding(horizontal = 16.dp, vertical = 8.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                listOf("Filme MP4" to 0, "Recorder & Perms" to 1).forEach { (label, idx) ->
+                                listOf("AI Video Studio" to 0, "Recorder & Perms" to 1).forEach { (label, idx) ->
                                     val selected = studioSubTab == idx
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
@@ -443,15 +499,21 @@ fun MainWorkspaceScreen(
                             }
                         }
 
+                        WorkspaceTab.SOCIAL -> SocialAnalyticsTab(
+                            socialClient = viewModel.socialClient,
+                            isOnline = isOnline,
+                            onShowMessage = { msg -> viewModel.showInfoBanner(msg) },
+                        )
+
                         WorkspaceTab.PLAN -> Column(modifier = Modifier.fillMaxSize()) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .background(Obsidian900)
-                                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                listOf("Ejo (Plan)" to 0, "Tasks" to 1).forEach { (label, idx) ->
+                                listOf("Kwiga" to 0, "Ejo" to 1, "Tasks" to 2, "Mods" to 3).forEach { (label, idx) ->
                                     val selected = planSubTab == idx
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
@@ -475,13 +537,39 @@ fun MainWorkspaceScreen(
                                                 text = label,
                                                 style = MaterialTheme.typography.labelLarge,
                                                 color = if (selected) Sapphire400 else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
                                             )
                                         }
                                     }
                                 }
                             }
-                            if (planSubTab == 0) {
-                                DailyPlannerTab(
+                            when (planSubTab) {
+                                0 -> LearnTab(
+                                    learningState = learningState,
+                                    defaultLanguage = appSettings.appLanguage,
+                                    ttsSpeechRate = appSettings.ttsSpeechRate,
+                                    loadingLesson = learningLessonLoading,
+                                    loadingQuiz = learningQuizLoading,
+                                    gradingOpenAnswer = learningGrading,
+                                    askingTutor = learningTutorLoading,
+                                    activePractice = activePractice,
+                                    lastOpenGrade = lastOpenGrade,
+                                    lastAwardedXp = lastAwardedXp,
+                                    tutorReply = tutorReply,
+                                    onAddCourse = viewModel::addLearningCourse,
+                                    onSelectCourse = viewModel::selectLearningCourse,
+                                    onDeleteCourse = viewModel::deleteLearningCourse,
+                                    onGenerateNextLesson = viewModel::generateNextLesson,
+                                    onStartPractice = viewModel::startDailyPractice,
+                                    onGradeOpenAnswer = viewModel::gradePracticeOpenAnswer,
+                                    onClearOpenGrade = viewModel::clearOpenGrade,
+                                    onCompletePractice = viewModel::completePracticeSession,
+                                    onClosePractice = viewModel::closePracticeSession,
+                                    onAskTutor = viewModel::askCourseTutor,
+                                    onUpdateReminder = viewModel::updateLearningReminder,
+                                    onTestReminder = viewModel::sendTestLearningReminder,
+                                )
+                                1 -> DailyPlannerTab(
                                     actionsState = dailyActionsState,
                                     prefs = plannerPrefs,
                                     planningInProgress = planningInProgress,
@@ -493,34 +581,18 @@ fun MainWorkspaceScreen(
                                     onToggleDone = viewModel::toggleDailyActionDone,
                                     onDeleteAction = viewModel::deleteDailyAction,
                                 )
-                            } else {
-                                TasksTab(
+                                2 -> TasksTab(
                                     tasksState = tasksState,
                                     onCycleStatus = viewModel::cycleTaskStatus,
                                     onDeleteTask = viewModel::deleteTask,
                                     onCreateTask = viewModel::createManualTask,
                                 )
+                                else -> ModulesTab(
+                                    modulesState = modulesState,
+                                    onDeleteModule = viewModel::deleteModule,
+                                )
                             }
                         }
-
-                        WorkspaceTab.MODULES -> ModulesTab(
-                            modulesState = modulesState,
-                            onDeleteModule = viewModel::deleteModule,
-                        )
-
-                        WorkspaceTab.CONTACTS -> ContactsTab(
-                            currentUserId = viewModel.currentUserId,
-                            userProfileState = userProfileState,
-                            directChatsState = directChatsState,
-                            activeChatId = activeDirectChatId,
-                            activeDirectMessagesState = activeDirectMessagesState,
-                            contactSearchState = contactSearchState,
-                            phoneSaving = phoneSaving,
-                            onRegisterMyPhone = viewModel::registerMyPhone,
-                            onAddOrOpenContact = viewModel::searchOrAddContact,
-                            onSelectChat = viewModel::selectDirectChat,
-                            onSendDirectMessage = viewModel::sendDirectMessage,
-                        )
                     }
                 }
             }

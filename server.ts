@@ -1,0 +1,782 @@
+import express, { Request, Response, NextFunction } from "express";
+import fs from "node:fs";
+import path from "node:path";
+
+const PORT = Number(process.env.PORT || 3000);
+const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || "").trim();
+const GEMINI_TEXT_MODEL = (process.env.GEMINI_MODEL || "gemini-2.5-flash").trim();
+const GEMINI_IMAGE_MODEL = (process.env.GEMINI_IMAGE_MODEL || "gemini-2.5-flash-image-preview").trim();
+const FB_PAGE_ID = (process.env.FB_PAGE_ID || "").trim();
+const FB_ACCESS_TOKEN = (process.env.FB_ACCESS_TOKEN || "").trim();
+const FB_GRAPH_VERSION = "v21.0";
+const DATA_DIR = path.resolve(process.cwd(), "data");
+const STATE_FILE = path.join(DATA_DIR, "dolphin-state.json");
+
+interface ActivityLogEntry {
+  id: string;
+  timestamp: string;
+  category: "chat" | "image" | "studio" | "planner" | "facebook" | "autonomous" | "learn" | "system";
+  summary: string;
+  status: "ok" | "error" | "info";
+}
+
+interface DolphinServerState {
+  autonomousMode: boolean;
+  ownerName: string;
+  totalChatsHandled: number;
+  totalMediaGenerated: number;
+  totalSocialPosts: number;
+  logs: ActivityLogEntry[];
+}
+
+const DEFAULT_SYSTEM_PROMPT = `You are "Dolphin AI", a proactive, intelligent, 24/7 personal AI assistant created exclusively for Delphine.
+- Reply warmly and concisely in the user's language (Kirundi, English, French, or Swahili — default to Kirundi if the user writes in Kirundi).
+- Help with daily planning, drafting messages, creative video/image scripts, coding, translation, and Facebook content strategy.
+- Respect user privacy: never fabricate stats, credentials, or claim to identify private individuals from photos.`;
+
+function loadState(): DolphinServerState {
+  try {
+    if (fs.existsSync(STATE_FILE)) {
+      const raw = fs.readFileSync(STATE_FILE, "utf8");
+      const parsed = JSON.parse(raw) as Partial<DolphinServerState>;
+      return {
+        autonomousMode: parsed.autonomousMode ?? true,
+        ownerName: parsed.ownerName || "Delphine",
+        totalChatsHandled: Number(parsed.totalChatsHandled || 0),
+        totalMediaGenerated: Number(parsed.totalMediaGenerated || 0),
+        totalSocialPosts: Number(parsed.totalSocialPosts || 0),
+        logs: Array.isArray(parsed.logs) ? parsed.logs.slice(0, 120) : [],
+      };
+    }
+  } catch (err) {
+    console.warn("Could not read state file, starting fresh:", err);
+  }
+  return {
+    autonomousMode: true,
+    ownerName: "Delphine",
+    totalChatsHandled: 0,
+    totalMediaGenerated: 0,
+    totalSocialPosts: 0,
+    logs: [],
+  };
+}
+
+let state: DolphinServerState = loadState();
+
+function persistState() {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(STATE_FILE, JSON.stringify(state, null, 2), "utf8");
+  } catch (err) {
+    console.warn("Could not persist state file:", err);
+  }
+}
+
+function addLog(category: ActivityLogEntry["category"], summary: string, status: ActivityLogEntry["status"] = "ok") {
+  state.logs.unshift({
+    id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    timestamp: new Date().toISOString(),
+    category,
+    summary: summary.slice(0, 240),
+    status,
+  });
+  if (state.logs.length > 150) {
+    state.logs = state.logs.slice(0, 150);
+  }
+  persistState();
+}
+
+function requireGeminiKey(res: Response): boolean {
+  if (!GEMINI_API_KEY) {
+    res.status(503).json({
+      error: "GEMINI_API_KEY is not configured on the Render server. Add it in Render Environment Variables.",
+    });
+    return false;
+  }
+  return true;
+}
+
+async function callGeminiGenerateContent(model: string, body: Record<string, unknown>): Promise<any> {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`;
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const text = await response.text();
+  if (!response.ok) {
+    throw new Error(`Gemini API HTTP ${response.status}: ${text.slice(0, 320)}`);
+  }
+  return JSON.parse(text);
+}
+
+function extractGeminiText(data: any): string {
+  const parts = data?.candidates?.[0]?.content?.parts;
+  if (!Array.isArray(parts)) return "";
+  return parts
+    .map((p: any) => (typeof p?.text === "string" ? p.text : ""))
+    .join("")
+    .trim();
+}
+
+function extractGeminiImageBase64(data: any): { base64: string; mimeType: string } | null {
+  const parts = data?.candidates?.[0]?.content?.parts;
+  if (!Array.isArray(parts)) return null;
+  for (const p of parts) {
+    const inline = p?.inlineData || p?.inline_data;
+    if (inline?.data && typeof inline.data === "string") {
+      return { base64: inline.data, mimeType: inline.mimeType || inline.mime_type || "image/jpeg" };
+    }
+  }
+  return null;
+}
+
+const app = express();
+app.use(express.json({ limit: "25mb" }));
+
+// Open CORS for web, Capacitor, and Android clients
+app.use((req: Request, res: Response, next: NextFunction) => {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With");
+  if (req.method === "OPTIONS") {
+    res.sendStatus(204);
+    return;
+  }
+  next();
+});
+
+app.get("/", (_req: Request, res: Response) => {
+  res.json({
+    service: "Dolphin AI Backend",
+    owner: state.ownerName,
+    status: "online",
+    autonomousMode: state.autonomousMode,
+    geminiConfigured: Boolean(GEMINI_API_KEY),
+    facebookConfigured: Boolean(FB_PAGE_ID && FB_ACCESS_TOKEN),
+  });
+});
+
+app.get("/health", (_req: Request, res: Response) => {
+  res.json({
+    ok: true,
+    service: "Dolphin AI",
+    owner: state.ownerName,
+    autonomousMode: state.autonomousMode,
+    geminiConfigured: Boolean(GEMINI_API_KEY),
+    facebookConfigured: Boolean(FB_PAGE_ID && FB_ACCESS_TOKEN),
+    timestamp: new Date().toISOString(),
+  });
+});
+
+app.post("/api/chat", async (req: Request, res: Response) => {
+  if (!requireGeminiKey(res)) return;
+  try {
+    const {
+      prompt = "",
+      systemPrompt = DEFAULT_SYSTEM_PROMPT,
+      history = [],
+      imageBase64,
+      imageMimeType = "image/jpeg",
+    } = req.body || {};
+
+    const cleanPrompt = String(prompt || "").trim();
+    if (!cleanPrompt && !imageBase64) {
+      res.status(400).json({ error: "prompt or imageBase64 is required." });
+      return;
+    }
+
+    const contents: Array<{ role: "user" | "model"; parts: Array<Record<string, unknown>> }> = [];
+    if (Array.isArray(history)) {
+      for (const item of history.slice(-16)) {
+        const text = String(item?.text || "").trim();
+        if (!text) continue;
+        const role: "user" | "model" =
+          item?.role === "model" || item?.role === "assistant" ? "model" : "user";
+        // Ensure Gemini receives strictly alternating roles starting with "user"
+        if (contents.length === 0 && role === "model") continue;
+        const prev = contents[contents.length - 1];
+        if (prev && prev.role === role) {
+          prev.parts.push({ text });
+        } else {
+          contents.push({ role, parts: [{ text }] });
+        }
+      }
+    }
+
+    const userParts: Array<Record<string, unknown>> = [];
+    if (imageBase64 && typeof imageBase64 === "string") {
+      userParts.push({
+        inlineData: {
+          mimeType: String(imageMimeType || "image/jpeg"),
+          data: imageBase64.replace(/^data:[^;]+;base64,/, ""),
+        },
+      });
+    }
+    userParts.push({ text: cleanPrompt || "Describe and analyze this image clearly." });
+    const lastTurn = contents[contents.length - 1];
+    if (lastTurn && lastTurn.role === "user") {
+      lastTurn.parts.push(...userParts);
+    } else {
+      contents.push({ role: "user", parts: userParts });
+    }
+
+    const data = await callGeminiGenerateContent(GEMINI_TEXT_MODEL, {
+      systemInstruction: { parts: [{ text: String(systemPrompt || DEFAULT_SYSTEM_PROMPT) }] },
+      contents,
+    });
+
+    const reply = extractGeminiText(data) || "Dolphin AI finished processing your request.";
+    state.totalChatsHandled += 1;
+    addLog("chat", `Autonomous=${state.autonomousMode} | Prompt: "${cleanPrompt.slice(0, 60)}"`, "ok");
+
+    res.json({
+      text: reply,
+      reply,
+      model: GEMINI_TEXT_MODEL,
+      autonomousMode: state.autonomousMode,
+    });
+  } catch (err: any) {
+    const message = err?.message || "Chat generation failed.";
+    addLog("chat", message, "error");
+    res.status(502).json({ error: message });
+  }
+});
+
+app.post("/api/image", async (req: Request, res: Response) => {
+  if (!requireGeminiKey(res)) return;
+  try {
+    const {
+      prompt = "",
+      aspectRatio = "1:1",
+      sourceImageBase64,
+      sourceImageMimeType = "image/jpeg",
+    } = req.body || {};
+
+    const cleanPrompt = String(prompt || "").trim();
+    if (!cleanPrompt && !sourceImageBase64) {
+      res.status(400).json({ error: "prompt is required for image generation." });
+      return;
+    }
+
+    const parts: Array<Record<string, unknown>> = [];
+    if (sourceImageBase64 && typeof sourceImageBase64 === "string") {
+      parts.push({
+        inlineData: {
+          mimeType: String(sourceImageMimeType || "image/jpeg"),
+          data: sourceImageBase64.replace(/^data:[^;]+;base64,/, ""),
+        },
+      });
+    }
+    parts.push({ text: `${cleanPrompt || "Enhance this photo naturally."} Aspect ratio: ${aspectRatio}.` });
+
+    const data = await callGeminiGenerateContent(GEMINI_IMAGE_MODEL, {
+      contents: [{ role: "user", parts }],
+      generationConfig: { responseModalities: ["IMAGE", "TEXT"] },
+    });
+
+    const img = extractGeminiImageBase64(data);
+    if (!img) {
+      const textFallback = extractGeminiText(data);
+      throw new Error(
+        textFallback
+          ? `Model did not return an image: ${textFallback.slice(0, 200)}`
+          : "Model did not return image bytes. Check GEMINI_IMAGE_MODEL / billing quota."
+      );
+    }
+
+    state.totalMediaGenerated += 1;
+    addLog("image", `Generated image (${aspectRatio}): "${cleanPrompt.slice(0, 50)}"`, "ok");
+
+    res.json({
+      imageBase64: img.base64,
+      mimeType: img.mimeType,
+      dataUrl: `data:${img.mimeType};base64,${img.base64}`,
+      model: GEMINI_IMAGE_MODEL,
+      caption: sourceImageBase64
+        ? `Ifoto yawe yahinduwe na Dolphin AI (${aspectRatio}).`
+        : `Ifoto yawe yakozwe na Dolphin AI (${aspectRatio}).`,
+    });
+  } catch (err: any) {
+    const message = err?.message || "Image generation failed.";
+    addLog("image", message, "error");
+    res.status(502).json({ error: message });
+  }
+});
+
+app.post("/api/planner", async (req: Request, res: Response) => {
+  if (!requireGeminiKey(res)) return;
+  try {
+    const instructions = String(req.body?.instructions || "").trim();
+    if (!instructions) {
+      res.status(400).json({ error: "instructions is required." });
+      return;
+    }
+
+    const prompt = `Convert Delphine's instructions for tomorrow into ONLY a raw JSON array (no markdown fences).
+Each item: {"title": string, "details": string, "actionType": "sms_draft"|"whatsapp_draft"|"call_reminder"|"open_url"|"ai_task"|"note_reminder", "target": string, "scheduledTime": "HH:mm"}.
+Keep the user's language (Kirundi/English/French/Swahili).
+Instructions:
+${instructions}`;
+
+    const data = await callGeminiGenerateContent(GEMINI_TEXT_MODEL, {
+      contents: [{ role: "user", parts: [{ text: prompt }] }],
+      generationConfig: { responseMimeType: "application/json" },
+    });
+
+    const rawText = extractGeminiText(data);
+    const start = rawText.indexOf("[");
+    const end = rawText.lastIndexOf("]");
+    const actions = start !== -1 && end > start ? JSON.parse(rawText.slice(start, end + 1)) : [];
+
+    addLog("planner", `Created ${actions.length} planned actions`, "ok");
+    res.json({ actions, text: rawText, model: GEMINI_TEXT_MODEL });
+  } catch (err: any) {
+    const message = err?.message || "Planner failed.";
+    addLog("planner", message, "error");
+    res.status(502).json({ error: message });
+  }
+});
+
+app.post("/api/studio/script", async (req: Request, res: Response) => {
+  if (!requireGeminiKey(res)) return;
+  try {
+    const { story = "", style = "Cinematic Realistic", photosBase64 = [] } = req.body || {};
+    const parts: Array<Record<string, unknown>> = [];
+    const photoList = Array.isArray(photosBase64) ? photosBase64.slice(0, 6) : [];
+    for (let i = 0; i < photoList.length; i++) {
+      parts.push({ text: `Photo ${i + 1}:` });
+      parts.push({
+        inlineData: {
+          mimeType: "image/jpeg",
+          data: String(photoList[i]).replace(/^data:[^;]+;base64,/, ""),
+        },
+      });
+    }
+
+    const sceneInstruction =
+      photoList.length > 0
+        ? `Create EXACTLY ${photoList.length} scenes matching the provided photos in order.`
+        : "Create EXACTLY 4 dramatic cinematic scenes telling the complete story.";
+
+    parts.push({
+      text: `You are Dolphin AI Video Studio's director. Output ONLY valid JSON with:
+{"title": string, "caption": string, "hashtags": string, "scenes": [{"sceneNumber": number, "title": string, "narration": string, "cameraDirection": string, "visualPrompt": string}]}.
+${sceneInstruction}
+Visual style: ${style}. Match the user's language (Kirundi/English/French/Swahili) for title, caption, scene titles, and narration. Keep visualPrompt and cameraDirection in English.
+Story: ${String(story || "").trim()}`,
+    });
+
+    const data = await callGeminiGenerateContent(GEMINI_TEXT_MODEL, {
+      contents: [{ role: "user", parts }],
+      generationConfig: { responseMimeType: "application/json" },
+    });
+
+    const rawText = extractGeminiText(data);
+    const start = rawText.indexOf("{");
+    const end = rawText.lastIndexOf("}");
+    const parsed = start !== -1 && end > start ? JSON.parse(rawText.slice(start, end + 1)) : {};
+
+    addLog("studio", `Generated screenplay "${parsed.title || "Dolphin Film"}"`, "ok");
+    res.json(parsed);
+  } catch (err: any) {
+    const message = err?.message || "Studio script failed.";
+    addLog("studio", message, "error");
+    res.status(502).json({ error: message });
+  }
+});
+
+app.post("/api/studio/scene-image", async (req: Request, res: Response) => {
+  if (!requireGeminiKey(res)) return;
+  try {
+    const { prompt = "", style = "Cinematic Realistic", aspectRatio = "16:9", sceneNumber = 1 } = req.body || {};
+    const data = await callGeminiGenerateContent(GEMINI_IMAGE_MODEL, {
+      contents: [{ role: "user", parts: [{ text: `${prompt} Style: ${style}. Aspect ratio: ${aspectRatio}. No text overlays.` }] }],
+      generationConfig: { responseModalities: ["IMAGE", "TEXT"] },
+    });
+
+    const img = extractGeminiImageBase64(data);
+    if (!img) {
+      throw new Error(`Scene ${sceneNumber} did not return image bytes. Check GEMINI_IMAGE_MODEL / quota.`);
+    }
+
+    state.totalMediaGenerated += 1;
+    addLog("studio", `Generated scene ${sceneNumber} image`, "ok");
+    res.json({
+      imageBase64: img.base64,
+      mimeType: img.mimeType,
+      dataUrl: `data:${img.mimeType};base64,${img.base64}`,
+    });
+  } catch (err: any) {
+    const message = err?.message || "Scene image generation failed.";
+    addLog("studio", message, "error");
+    res.status(502).json({ error: message });
+  }
+});
+
+// Universal AI Tutor & Daily Practice Coach
+app.post("/api/learn/lesson", async (req: Request, res: Response) => {
+  if (!requireGeminiKey(res)) return;
+  try {
+    const {
+      topic = "",
+      level = "Beginner",
+      language = "Kirundi",
+      lessonNumber = 1,
+      previousSummary = "",
+    } = req.body || {};
+
+    const cleanTopic = String(topic || "").trim();
+    if (!cleanTopic) {
+      res.status(400).json({ error: "topic is required." });
+      return;
+    }
+
+    const num = Math.max(1, Number(lessonNumber || 1));
+    const prompt = `You are Dolphin AI's world-class universal teacher. Teach Lesson #${num} on "${cleanTopic}" (Level: ${level}).
+Reply strictly in ${language}.
+${previousSummary ? `Previous lesson summary: ${String(previousSummary).slice(0, 400)}` : "This is the student's first lesson on this subject."}
+
+Return ONLY valid raw JSON (no markdown fences):
+{
+  "title": "Short engaging title for Lesson ${num}",
+  "summary": "Clear step-by-step explanation with real-world examples (150-260 words, easy to read on a phone)",
+  "keyPoints": ["key takeaway 1", "key takeaway 2", "key takeaway 3", "key takeaway 4"],
+  "miniExercise": "One practical task the learner can do right now in 2-5 minutes",
+  "nextLessonTitle": "Suggested title for Lesson ${num + 1}"
+}`;
+
+    const data = await callGeminiGenerateContent(GEMINI_TEXT_MODEL, {
+      contents: [{ role: "user", parts: [{ text: prompt }] }],
+      generationConfig: { responseMimeType: "application/json" },
+    });
+
+    const rawText = extractGeminiText(data);
+    const start = rawText.indexOf("{");
+    const end = rawText.lastIndexOf("}");
+    const parsed = start !== -1 && end > start ? JSON.parse(rawText.slice(start, end + 1)) : {};
+
+    addLog("learn", `Generated lesson #${num} for "${cleanTopic.slice(0, 45)}"`, "ok");
+    res.json({
+      lessonNumber: num,
+      title: String(parsed.title || `${cleanTopic} - Lesson ${num}`),
+      summary: String(parsed.summary || rawText),
+      keyPoints: Array.isArray(parsed.keyPoints) ? parsed.keyPoints.map(String).slice(0, 6) : [],
+      miniExercise: String(parsed.miniExercise || ""),
+      nextLessonTitle: String(parsed.nextLessonTitle || ""),
+    });
+  } catch (err: any) {
+    const message = err?.message || "Failed generating lesson.";
+    addLog("learn", message, "error");
+    res.status(502).json({ error: message });
+  }
+});
+
+app.post("/api/learn/quiz", async (req: Request, res: Response) => {
+  if (!requireGeminiKey(res)) return;
+  try {
+    const {
+      topic = "",
+      level = "Beginner",
+      language = "Kirundi",
+      lessonTitle = "",
+      lessonSummary = "",
+      count = 4,
+    } = req.body || {};
+
+    const cleanTopic = String(topic || "").trim();
+    if (!cleanTopic) {
+      res.status(400).json({ error: "topic is required." });
+      return;
+    }
+
+    const qCount = Math.min(6, Math.max(3, Number(count || 4)));
+    const prompt = `You are Dolphin AI's interactive Daily Practice Coach. Create a ${qCount}-question hands-on practice session for "${cleanTopic}" (Level: ${level}).
+Reply strictly in ${language}.
+${lessonTitle ? `Focus on lesson "${lessonTitle}".` : ""}
+${lessonSummary ? `Context: ${String(lessonSummary).slice(0, 500)}` : ""}
+
+Include mostly multiple-choice questions ("mcq" with 4 clear options and 0-based "correctIndex") plus 1 open-ended practical question ("open" with "sampleAnswer").
+Return ONLY valid raw JSON (no markdown fences):
+{
+  "sessionTitle": "Daily Practice title",
+  "questions": [
+    {
+      "id": "q1",
+      "type": "mcq",
+      "prompt": "Question text",
+      "options": ["Option A", "Option B", "Option C", "Option D"],
+      "correctIndex": 0,
+      "explanation": "Short friendly explanation"
+    },
+    {
+      "id": "q${qCount}",
+      "type": "open",
+      "prompt": "Short answer / real-life practice prompt",
+      "sampleAnswer": "Strong sample answer",
+      "explanation": "Coaching tip"
+    }
+  ]
+}`;
+
+    const data = await callGeminiGenerateContent(GEMINI_TEXT_MODEL, {
+      contents: [{ role: "user", parts: [{ text: prompt }] }],
+      generationConfig: { responseMimeType: "application/json" },
+    });
+
+    const rawText = extractGeminiText(data);
+    const start = rawText.indexOf("{");
+    const end = rawText.lastIndexOf("}");
+    const parsed = start !== -1 && end > start ? JSON.parse(rawText.slice(start, end + 1)) : {};
+    const questions = Array.isArray(parsed.questions) ? parsed.questions : [];
+
+    addLog("learn", `Created ${questions.length}-question practice for "${cleanTopic.slice(0, 40)}"`, "ok");
+    res.json({
+      sessionTitle: String(parsed.sessionTitle || `Practice: ${cleanTopic}`),
+      questions,
+    });
+  } catch (err: any) {
+    const message = err?.message || "Failed generating practice quiz.";
+    addLog("learn", message, "error");
+    res.status(502).json({ error: message });
+  }
+});
+
+app.post("/api/learn/grade", async (req: Request, res: Response) => {
+  if (!requireGeminiKey(res)) return;
+  try {
+    const {
+      topic = "",
+      language = "Kirundi",
+      question = "",
+      userAnswer = "",
+      sampleAnswer = "",
+    } = req.body || {};
+
+    const cleanAnswer = String(userAnswer || "").trim();
+    if (!cleanAnswer) {
+      res.status(400).json({ error: "userAnswer is required." });
+      return;
+    }
+
+    const prompt = `You are Dolphin AI, a warm and encouraging personal teacher grading a student's practice answer.
+Subject: ${topic}
+Question: ${question}
+Reference answer: ${sampleAnswer}
+Student answer: ${cleanAnswer}
+Reply strictly in ${language}.
+
+Return ONLY valid raw JSON (no markdown fences):
+{
+  "score": 0,
+  "passed": true,
+  "feedback": "Encouraging coaching feedback explaining what is good and what to improve (2-4 short sentences)",
+  "betterAnswer": "Concise ideal answer in ${language}"
+}
+Note: score must be an integer from 0 to 100. passed is true when score >= 60.`;
+
+    const data = await callGeminiGenerateContent(GEMINI_TEXT_MODEL, {
+      contents: [{ role: "user", parts: [{ text: prompt }] }],
+      generationConfig: { responseMimeType: "application/json" },
+    });
+
+    const rawText = extractGeminiText(data);
+    const start = rawText.indexOf("{");
+    const end = rawText.lastIndexOf("}");
+    const parsed = start !== -1 && end > start ? JSON.parse(rawText.slice(start, end + 1)) : {};
+    const score = Math.min(100, Math.max(0, Math.round(Number(parsed.score ?? 70))));
+
+    res.json({
+      score,
+      passed: typeof parsed.passed === "boolean" ? parsed.passed : score >= 60,
+      feedback: String(parsed.feedback || ""),
+      betterAnswer: String(parsed.betterAnswer || sampleAnswer),
+    });
+  } catch (err: any) {
+    const message = err?.message || "Failed grading answer.";
+    addLog("learn", message, "error");
+    res.status(502).json({ error: message });
+  }
+});
+
+// Autonomous Mode ("Run While Away")
+app.get("/api/autonomous/status", (_req: Request, res: Response) => {
+  res.json({
+    autonomousMode: state.autonomousMode,
+    ownerName: state.ownerName,
+    totalChatsHandled: state.totalChatsHandled,
+    totalMediaGenerated: state.totalMediaGenerated,
+    totalSocialPosts: state.totalSocialPosts,
+    geminiConfigured: Boolean(GEMINI_API_KEY),
+    facebookConfigured: Boolean(FB_PAGE_ID && FB_ACCESS_TOKEN),
+  });
+});
+
+app.post("/api/autonomous/status", (req: Request, res: Response) => {
+  if (typeof req.body?.autonomousMode === "boolean") {
+    state.autonomousMode = req.body.autonomousMode;
+    addLog("autonomous", `Autonomous Mode set to ${state.autonomousMode ? "ACTIVE" : "PAUSED"}`, "info");
+  }
+  res.json({ autonomousMode: state.autonomousMode });
+});
+
+app.get("/api/admin/logs", (_req: Request, res: Response) => {
+  res.json({
+    ownerName: state.ownerName,
+    autonomousMode: state.autonomousMode,
+    totalChatsHandled: state.totalChatsHandled,
+    totalMediaGenerated: state.totalMediaGenerated,
+    totalSocialPosts: state.totalSocialPosts,
+    logs: state.logs.slice(0, 60),
+  });
+});
+
+// Real Facebook Graph API endpoints (never fake stats!)
+app.get("/api/social/facebook/status", async (_req: Request, res: Response) => {
+  if (!FB_PAGE_ID || !FB_ACCESS_TOKEN) {
+    res.json({
+      connected: false,
+      missing: [
+        ...(!FB_PAGE_ID ? ["FB_PAGE_ID"] : []),
+        ...(!FB_ACCESS_TOKEN ? ["FB_ACCESS_TOKEN"] : []),
+      ],
+      message: "Set FB_PAGE_ID and FB_ACCESS_TOKEN in Render Environment Variables to connect your Facebook Page.",
+    });
+    return;
+  }
+  try {
+    const url = `https://graph.facebook.com/${FB_GRAPH_VERSION}/${encodeURIComponent(FB_PAGE_ID)}?fields=id,name,followers_count,fan_count&access_token=${encodeURIComponent(FB_ACCESS_TOKEN)}`;
+    const r = await fetch(url);
+    const data = (await r.json()) as any;
+    if (!r.ok || data?.error) {
+      res.status(502).json({
+        connected: false,
+        error: data?.error?.message || `Facebook Graph API HTTP ${r.status}`,
+      });
+      return;
+    }
+    res.json({
+      connected: true,
+      pageId: data.id,
+      pageName: data.name,
+      followers: Number(data.followers_count || data.fan_count || 0),
+    });
+  } catch (err: any) {
+    res.status(502).json({ connected: false, error: err?.message || "Failed contacting Facebook Graph API." });
+  }
+});
+
+app.get("/api/social/facebook/analytics", async (_req: Request, res: Response) => {
+  if (!FB_PAGE_ID || !FB_ACCESS_TOKEN) {
+    res.status(400).json({
+      connected: false,
+      error: "Facebook Page is not connected. Add FB_PAGE_ID and FB_ACCESS_TOKEN on your Render server.",
+    });
+    return;
+  }
+  try {
+    const pageUrl = `https://graph.facebook.com/${FB_GRAPH_VERSION}/${encodeURIComponent(FB_PAGE_ID)}?fields=id,name,followers_count,fan_count,posts.limit(10){id,message,created_time,shares,likes.summary(true),comments.summary(true)}&access_token=${encodeURIComponent(FB_ACCESS_TOKEN)}`;
+    const r = await fetch(pageUrl);
+    const data = (await r.json()) as any;
+    if (!r.ok || data?.error) {
+      throw new Error(data?.error?.message || `Facebook Graph API HTTP ${r.status}`);
+    }
+
+    const posts = Array.isArray(data?.posts?.data) ? data.posts.data : [];
+    let likes = 0;
+    let comments = 0;
+    let shares = 0;
+    for (const p of posts) {
+      likes += Number(p?.likes?.summary?.total_count || 0);
+      comments += Number(p?.comments?.summary?.total_count || 0);
+      shares += Number(p?.shares?.count || 0);
+    }
+
+    res.json({
+      connected: true,
+      pageId: data.id,
+      pageName: data.name,
+      followers: Number(data.followers_count || data.fan_count || 0),
+      likes,
+      comments,
+      shares,
+      views: 0, // Page video views require read_insights permission per video
+      recentPosts: posts.map((p: any) => ({
+        id: p.id,
+        message: String(p.message || "").slice(0, 120),
+        createdTime: p.created_time || "",
+        likes: Number(p?.likes?.summary?.total_count || 0),
+        comments: Number(p?.comments?.summary?.total_count || 0),
+        shares: Number(p?.shares?.count || 0),
+      })),
+    });
+  } catch (err: any) {
+    const message = err?.message || "Failed loading Facebook analytics.";
+    addLog("facebook", message, "error");
+    res.status(502).json({ connected: false, error: message });
+  }
+});
+
+app.post("/api/social/facebook/post", async (req: Request, res: Response) => {
+  if (!FB_PAGE_ID || !FB_ACCESS_TOKEN) {
+    res.status(400).json({
+      ok: false,
+      error: "FB_PAGE_ID and FB_ACCESS_TOKEN must be set on your Render server before publishing.",
+    });
+    return;
+  }
+  try {
+    const { message = "", videoUrl = "", link = "", scheduledTimeUnix } = req.body || {};
+    const cleanMessage = String(message || "").trim();
+    if (!cleanMessage && !videoUrl && !link) {
+      res.status(400).json({ ok: false, error: "message, videoUrl, or link is required." });
+      return;
+    }
+
+    const endpoint = videoUrl
+      ? `https://graph.facebook.com/${FB_GRAPH_VERSION}/${encodeURIComponent(FB_PAGE_ID)}/videos`
+      : `https://graph.facebook.com/${FB_GRAPH_VERSION}/${encodeURIComponent(FB_PAGE_ID)}/feed`;
+
+    const params = new URLSearchParams();
+    params.set("access_token", FB_ACCESS_TOKEN);
+    if (videoUrl) {
+      params.set("file_url", String(videoUrl));
+      if (cleanMessage) params.set("description", cleanMessage);
+    } else {
+      if (cleanMessage) params.set("message", cleanMessage);
+      if (link) params.set("link", String(link));
+    }
+    if (scheduledTimeUnix && Number(scheduledTimeUnix) > Math.floor(Date.now() / 1000) + 600) {
+      params.set("published", "false");
+      params.set("scheduled_publish_time", String(Math.floor(Number(scheduledTimeUnix))));
+    }
+
+    const r = await fetch(endpoint, { method: "POST", body: params });
+    const data = (await r.json()) as any;
+    if (!r.ok || data?.error) {
+      throw new Error(data?.error?.message || `Facebook publish HTTP ${r.status}`);
+    }
+
+    state.totalSocialPosts += 1;
+    addLog("facebook", `Published post ${data.id || ""} to Facebook Page`, "ok");
+    res.json({ ok: true, postId: data.id || data.post_id || "", message: "Published to Facebook Page." });
+  } catch (err: any) {
+    const message = err?.message || "Facebook publish failed.";
+    addLog("facebook", message, "error");
+    res.status(502).json({ ok: false, error: message });
+  }
+});
+
+// Global JSON error handler (e.g. invalid JSON body or payload too large)
+app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
+  console.error("Unhandled Express error:", err?.message || err);
+  res.status(Number(err?.status) || 500).json({
+    error: err?.message || "Internal server error",
+  });
+});
+
+addLog("system", `Dolphin AI backend booted (Autonomous=${state.autonomousMode})`, "info");
+
+app.listen(PORT, "0.0.0.0", () => {
+  console.log(`Dolphin AI backend listening on port ${PORT} (autonomous=${state.autonomousMode})`);
+});
