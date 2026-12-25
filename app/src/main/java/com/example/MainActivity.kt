@@ -15,10 +15,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.ai.ForeverHeavenAgent
+import com.example.ai.RenderBackendClient
 import com.example.data.NetworkMonitor
 import com.example.data.PlannerPreferencesStore
 import com.example.data.WorkspaceRepository
-import com.example.data.configureAppCheck
 import com.example.data.local.LocalWorkspaceDatabase
 import com.example.planner.DailyPlannerNotifications
 import com.example.planner.DailyPlannerScheduler
@@ -41,10 +41,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // STEP 1: Configure App Check with launch intent BEFORE Compose UI, ViewModels, or Firebase AI calls.
-        configureAppCheck(this, intent)
-
-        // STEP 2: Ensure notification channels & daily check-in schedule are registered.
+        // STEP 1: Ensure notification channels & daily check-in schedule are registered.
         DailyPlannerNotifications.ensureChannels(this)
         DailyPlannerScheduler.syncDailySchedules(this, PlannerPreferencesStore(this).current())
         openPlannerRequested = intent?.getBooleanExtra(DailyPlannerNotifications.EXTRA_OPEN_PLANNER, false) == true
@@ -114,13 +111,15 @@ private fun AppContent(
                     }
                     val db = LocalWorkspaceDatabase.getInstance(app)
                     val repository = WorkspaceRepository(dao = db.dao())
-                    val agent = ForeverHeavenAgent(repository = repository)
+                    val backendClient = RenderBackendClient(settingsStore = appSettingsStore)
+                    val agent = ForeverHeavenAgent(repository = repository, backendClient = backendClient)
                     val networkMonitor = NetworkMonitor(context = app)
                     val prefsStore = PlannerPreferencesStore(context = app)
                     WorkspaceViewModel(
                         appContext = app,
                         repository = repository,
                         agent = agent,
+                        backendClient = backendClient,
                         networkMonitor = networkMonitor,
                         prefsStore = prefsStore,
                         appSettingsStore = appSettingsStore,

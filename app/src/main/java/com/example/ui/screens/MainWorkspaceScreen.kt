@@ -158,6 +158,8 @@ fun MainWorkspaceScreen(
     val agentThinking by viewModel.agentThinking.collectAsStateWithLifecycle()
     val imageGenerating by viewModel.imageGenerating.collectAsStateWithLifecycle()
     val appSettings by viewModel.appSettings.collectAsStateWithLifecycle()
+    val backendTestStatus by viewModel.backendTestStatus.collectAsStateWithLifecycle()
+    val backendTesting by viewModel.backendTesting.collectAsStateWithLifecycle()
     val bannerMessage by viewModel.bannerMessage.collectAsStateWithLifecycle()
 
     LaunchedEffect(bannerMessage) {
@@ -174,6 +176,9 @@ fun MainWorkspaceScreen(
             onResetCustomPhoto = viewModel::resetCustomAppPhoto,
             onUpdateSettings = viewModel::updateAppSettings,
             onResetAll = viewModel::resetAllAppSettings,
+            backendTestStatus = backendTestStatus,
+            backendTesting = backendTesting,
+            onTestBackendUrl = viewModel::testRenderBackendUrl,
         )
         return
     }

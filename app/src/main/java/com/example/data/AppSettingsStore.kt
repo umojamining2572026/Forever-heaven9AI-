@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import com.example.BuildConfig
 import com.example.ai.GeneratedImageAspect
 import java.io.File
 import java.io.FileOutputStream
@@ -22,6 +23,7 @@ data class AppSettings(
     val audioBitrateKbps: Int = 96,
     val animationSpeedFactor: Float = 1.0f,
     val defaultImageAspect: String = GeneratedImageAspect.SQUARE.wireValue,
+    val renderBackendUrl: String = BuildConfig.RENDER_BACKEND_URL.trim().trimEnd('/'),
 )
 
 class AppSettingsStore(private val context: Context) {
@@ -46,6 +48,10 @@ class AppSettingsStore(private val context: Context) {
             animationSpeedFactor = prefs.getFloat(KEY_ANIM_SPEED, 1.0f).coerceIn(0.5f, 1.5f),
             defaultImageAspect = prefs.getString(KEY_IMAGE_ASPECT, GeneratedImageAspect.SQUARE.wireValue)
                 ?: GeneratedImageAspect.SQUARE.wireValue,
+            renderBackendUrl = prefs.getString(KEY_RENDER_BACKEND_URL, null)
+                ?.trim()?.trimEnd('/')
+                ?.takeIf { it.isNotBlank() }
+                ?: BuildConfig.RENDER_BACKEND_URL.trim().trimEnd('/'),
         )
     }
 
@@ -67,6 +73,7 @@ class AppSettingsStore(private val context: Context) {
             .putInt(KEY_AUDIO_BITRATE, updated.audioBitrateKbps)
             .putFloat(KEY_ANIM_SPEED, updated.animationSpeedFactor)
             .putString(KEY_IMAGE_ASPECT, updated.defaultImageAspect)
+            .putString(KEY_RENDER_BACKEND_URL, updated.renderBackendUrl.trim().trimEnd('/'))
             .apply()
         _settings.value = updated
     }
@@ -124,5 +131,6 @@ class AppSettingsStore(private val context: Context) {
         private const val KEY_AUDIO_BITRATE = "audio_bitrate"
         private const val KEY_ANIM_SPEED = "anim_speed"
         private const val KEY_IMAGE_ASPECT = "image_aspect"
+        private const val KEY_RENDER_BACKEND_URL = "render_backend_url"
     }
 }

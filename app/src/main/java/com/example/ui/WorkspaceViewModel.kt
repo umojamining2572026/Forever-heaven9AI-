@@ -12,6 +12,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.ai.AiImageGenerator
 import com.example.ai.ForeverHeavenAgent
 import com.example.ai.GeneratedImageAspect
+import com.example.ai.RenderBackendClient
 import com.example.data.AgentModelOption
 import com.example.data.AppSettings
 import com.example.data.AppSettingsStore
@@ -66,6 +67,7 @@ class WorkspaceViewModel(
     private val appContext: Context,
     private val repository: WorkspaceRepository,
     private val agent: ForeverHeavenAgent,
+    private val backendClient: RenderBackendClient,
     private val networkMonitor: NetworkMonitor,
     private val prefsStore: PlannerPreferencesStore,
     private val appSettingsStore: AppSettingsStore,
@@ -99,7 +101,7 @@ class WorkspaceViewModel(
     private val _imageGenerating = MutableStateFlow(false)
     val imageGenerating: StateFlow<Boolean> = _imageGenerating.asStateFlow()
 
-    private val imageGenerator = AiImageGenerator()
+    private val imageGenerator = AiImageGenerator(backendClient)
 
     private val _bannerMessage = MutableStateFlow<String?>(null)
     val bannerMessage: StateFlow<String?> = _bannerMessage.asStateFlow()
@@ -118,9 +120,33 @@ class WorkspaceViewModel(
     private val _executingActionId = MutableStateFlow<String?>(null)
     val executingActionId: StateFlow<String?> = _executingActionId.asStateFlow()
 
-    private val storyMovieAgent = StoryMovieAgent()
+    private val storyMovieAgent = StoryMovieAgent(backendClient)
     private val _studioPipeline = MutableStateFlow(StudioPipelineState())
     val studioPipeline: StateFlow<StudioPipelineState> = _studioPipeline.asStateFlow()
+
+    private val _backendTestStatus = MutableStateFlow<String?>(null)
+    val backendTestStatus: StateFlow<String?> = _backendTestStatus.asStateFlow()
+
+    private val _backendTesting = MutableStateFlow(false)
+    val backendTesting: StateFlow<Boolean> = _backendTesting.asStateFlow()
+
+    fun testRenderBackendUrl(candidateUrl: String) {
+        if (_backendTesting.value) return
+        viewModelScope.launch {
+            _backendTesting.value = true
+            _backendTestStatus.value = null
+            try {
+                val result = backendClient.checkHealth(candidateUrl)
+                result.onSuccess { msg ->
+                    _backendTestStatus.value = msg
+                }.onFailure { e ->
+                    _backendTestStatus.value = e.localizedMessage ?: "Ntivyakunze guhura na server."
+                }
+            } finally {
+                _backendTesting.value = false
+            }
+        }
+    }
 
     private val dispatchingQueuedIds = mutableSetOf<String>()
     private val executingDailyActionIds = mutableSetOf<String>()
@@ -433,10 +459,10 @@ class WorkspaceViewModel(
                 val rawErr = e.localizedMessage ?: e.message ?: "Unknown error"
                 val lower = rawErr.lowercase()
                 val hint = if (
-                    "quota" in lower || "billing" in lower || "blaze" in lower ||
-                    "429" in lower || "permission" in lower
+                    "quota" in lower || "billing" in lower || "429" in lower ||
+                    "permission" in lower || "api_key" in lower || "render backend" in lower
                 ) {
-                    " (Icitonderwa: gukora amafoto na AI bisaba umugambi wa Firebase Blaze / quota ikora.)"
+                    " (Suza Render Backend URL muri Settings hamwe na GEMINI_API_KEY kuri server yawe.)"
                 } else {
                     ""
                 }
@@ -963,7 +989,7 @@ class WorkspaceViewModel(
                     val msg = buildString {
                         append("Inkuru n'ibice vyayo vyabitswe, ariko gukora amafoto ya AI vyanse: ")
                         append(imageError ?: "No images generated.")
-                        append(" (Gemini image generation requires Firebase Blaze plan / active quota.)")
+                        append(" (Check your Render Backend URL in Settings and server GEMINI_API_KEY / quota.)")
                     }
                     repository.saveStoryProject(
                         workingProject.copy(status = StoryProjectStatus.FAILED.wireValue)

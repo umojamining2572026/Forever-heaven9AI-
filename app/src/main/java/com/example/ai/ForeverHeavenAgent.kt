@@ -10,55 +10,15 @@ import com.example.data.DailyActionType
 import com.example.data.WorkspaceRepository
 import com.example.planner.DailyPlannerScheduler
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
-import com.google.firebase.Firebase
-import com.google.firebase.ai.GenerativeModel
-import com.google.firebase.ai.ai
-import com.google.firebase.ai.type.Content
-import com.google.firebase.ai.type.FunctionDeclaration
-import com.google.firebase.ai.type.FunctionResponsePart
-import com.google.firebase.ai.type.QuotaExceededException
-import com.google.firebase.ai.type.RequestTimeoutException
-import com.google.firebase.ai.type.Schema
-import com.google.firebase.ai.type.ServerException
-import com.google.firebase.ai.type.ThinkingLevel
-import com.google.firebase.ai.type.Tool
-import com.google.firebase.ai.type.content
-import com.google.firebase.ai.type.generationConfig
-import com.google.firebase.ai.type.thinkingConfig
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withTimeout
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonArray
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.put
 
 private const val TAG = "ForeverHeavenAgent"
-private const val PRIMARY_TIMEOUT_MS = 25_000L
-private const val FALLBACK_TIMEOUT_MS = 35_000L
-private const val MAX_AGENT_TURNS = 5
-
-private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
-private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
-private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
-    "unavailable",
-    "overloaded",
-    "high demand",
-    "resource exhausted",
-    "resource_exhausted",
-    "quota",
-    "rate limit",
-    "too many requests",
-    "deadline exceeded",
-)
+private const val CHAT_TIMEOUT_MS = 45_000L
+private const val PLANNER_TIMEOUT_MS = 40_000L
+private const val MAX_AGENT_TURNS = 4
 
 private const val SYSTEM_PROMPT = """You are "Forever Heaven 8 AI", an autonomous, elite-level AI Software Architect, Full-Stack Developer, and Multimodal Assistant running natively on Android with offline-first local storage.
 
@@ -82,129 +42,9 @@ data class AgentResult(
 )
 
 class ForeverHeavenAgent(
-    private val repository: WorkspaceRepository
+    private val repository: WorkspaceRepository,
+    private val backendClient: RenderBackendClient,
 ) {
-    private val workspaceTools: Tool by lazy {
-        Tool.functionDeclarations(
-            listOf(
-                FunctionDeclaration(
-                    name = "save_dynamic_module",
-                    description = "Saves or updates a production-ready code module in the user's autonomous workspace Modules panel.",
-                    parameters = mapOf(
-                        "moduleId" to Schema.string("Slug identifier, e.g. invoice-parser"),
-                        "filename" to Schema.string("Target filename with extension, e.g. src/InvoiceParser.kt"),
-                        "language" to Schema.string("Programming language, e.g. kotlin, python, javascript, typescript"),
-                        "summary" to Schema.string("Concise description of what this module does"),
-                        "code" to Schema.string("Complete production-ready source code"),
-                    ),
-                ),
-                FunctionDeclaration(
-                    name = "list_dynamic_modules",
-                    description = "Lists all dynamic code modules stored in the user's workspace.",
-                    parameters = emptyMap(),
-                ),
-                FunctionDeclaration(
-                    name = "read_dynamic_module",
-                    description = "Reads the full source code and version of an existing dynamic code module.",
-                    parameters = mapOf(
-                        "moduleId" to Schema.string("The moduleId slug to read"),
-                    ),
-                ),
-                FunctionDeclaration(
-                    name = "create_automation_task",
-                    description = "Creates a tracked autonomous task in the user's Tasks monitor.",
-                    parameters = mapOf(
-                        "title" to Schema.string("Short task title"),
-                        "status" to Schema.string("One of: queued, running, completed, failed"),
-                        "details" to Schema.string("Technical summary of the task"),
-                    ),
-                ),
-                FunctionDeclaration(
-                    name = "update_automation_task",
-                    description = "Updates the status and details of an existing automation task.",
-                    parameters = mapOf(
-                        "taskId" to Schema.string("Firestore document ID of the task"),
-                        "status" to Schema.string("One of: queued, running, completed, failed"),
-                        "details" to Schema.string("Updated execution details"),
-                    ),
-                ),
-                FunctionDeclaration(
-                    name = "find_user_by_phone",
-                    description = "Looks up a registered Forever Heaven 8 AI collaborator by international E.164 phone number.",
-                    parameters = mapOf(
-                        "phoneNumber" to Schema.string("Normalized E.164 phone number, e.g. +25779000000"),
-                    ),
-                ),
-                FunctionDeclaration(
-                    name = "evaluate_expression",
-                    description = "Safely evaluates a numeric arithmetic expression (+, -, *, /, parentheses, decimals) to verify logic and calculations.",
-                    parameters = mapOf(
-                        "expression" to Schema.string("Arithmetic expression, e.g. (1250 * 0.18) + 450"),
-                    ),
-                ),
-            )
-        )
-    }
-
-    private fun buildModel(modelName: String, level: ThinkingLevel): GenerativeModel =
-        Firebase.ai.generativeModel(
-            modelName = modelName,
-            generationConfig = generationConfig {
-                thinkingConfig = thinkingConfig {
-                    thinkingLevel = level
-                }
-            },
-            systemInstruction = content { text(SYSTEM_PROMPT) },
-            tools = listOf(workspaceTools),
-        )
-
-    private val hydrogenModel by lazy { buildModel("gemini-4-hydrogen", ThinkingLevel.LOW) }
-    private val flashModel by lazy { buildModel("gemini-3.8-flash", ThinkingLevel.LOW) }
-    private val flashLiteModel by lazy { buildModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL) }
-
-    private fun selectPrimary(option: AgentModelOption): GenerativeModel = when (option) {
-        AgentModelOption.HYDROGEN -> hydrogenModel
-        AgentModelOption.FLASH -> flashModel
-        AgentModelOption.FLASH_LITE -> flashLiteModel
-    }
-
-    private fun isTransientAiFailure(e: Exception): Boolean {
-        if (e is RequestTimeoutException || e is QuotaExceededException) return true
-        if (e is ServerException) {
-            val message = e.message.orEmpty().lowercase()
-            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
-                return false
-            }
-            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
-                TRANSIENT_SERVER_ERROR_PHRASES.any { it in message }
-        }
-        return false
-    }
-
-    private suspend fun <T> runWithFallback(
-        primaryOption: AgentModelOption,
-        block: suspend (GenerativeModel, String) -> T
-    ): T {
-        val primary = selectPrimary(primaryOption)
-        if (primaryOption == AgentModelOption.FLASH_LITE) {
-            return withTimeout(FALLBACK_TIMEOUT_MS) { block(flashLiteModel, primaryOption.modelId) }
-        }
-        try {
-            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary, primaryOption.modelId) }
-        } catch (e: TimeoutCancellationException) {
-            currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary model ${primaryOption.modelId} timed out; falling back", e)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (!isTransientAiFailure(e)) throw e
-            Log.w(TAG, "Primary model ${primaryOption.modelId} hit transient error; falling back", e)
-        }
-        return withTimeout(FALLBACK_TIMEOUT_MS) {
-            block(flashLiteModel, AgentModelOption.FLASH_LITE.modelId)
-        }
-    }
-
     suspend fun runAutonomousTurn(
         userId: String,
         history: List<AiMessage>,
@@ -213,76 +53,88 @@ class ForeverHeavenAgent(
         attachedImage: Bitmap? = null,
     ): AgentResult {
         val toolCallTrace = mutableListOf<String>()
-        val conversationContents = mutableListOf<Content>()
-
-        // Include up to last 16 messages for context
+        val historyJson = JSONArray()
         history.takeLast(16).forEach { msg ->
             if (msg.text.isNotBlank() && msg.status != "error") {
-                val role = if (msg.role == "assistant") "model" else "user"
-                conversationContents.add(content(role) { text(msg.text) })
-            }
-        }
-        val trimmedPrompt = prompt.trim().ifBlank { "Describe and analyze this image." }
-        if (attachedImage != null) {
-            conversationContents.add(
-                content("user") {
-                    image(attachedImage)
-                    text(trimmedPrompt)
-                }
-            )
-        } else {
-            val last = conversationContents.lastOrNull()
-            if (last == null || last.role != "user") {
-                conversationContents.add(content("user") { text(trimmedPrompt) })
+                historyJson.put(
+                    JSONObject().apply {
+                        put("role", if (msg.role == "assistant") "model" else "user")
+                        put("text", msg.text)
+                    }
+                )
             }
         }
 
-        var usedModel = modelOption.modelId
+        val trimmedPrompt = prompt.trim().ifBlank { "Describe and analyze this image." }
+        val encodedImage = attachedImage?.let { RenderBackendClient.bitmapToBase64Jpeg(it, quality = 85) }
+        val toolResults = JSONArray()
         val accumulatedText = StringBuilder()
+        var usedModel = modelOption.modelId
 
         for (turn in 0 until MAX_AGENT_TURNS) {
-            val response = runWithFallback(modelOption) { model, activeModelId ->
-                usedModel = activeModelId
-                model.generateContent(conversationContents.toList())
+            val payload = JSONObject().apply {
+                put("prompt", trimmedPrompt)
+                put("model", modelOption.modelId)
+                put("systemPrompt", SYSTEM_PROMPT)
+                put("history", historyJson)
+                if (encodedImage != null && turn == 0) {
+                    put("imageBase64", encodedImage)
+                    put("imageMimeType", "image/jpeg")
+                }
+                if (toolResults.length() > 0) {
+                    put("toolResults", toolResults)
+                }
             }
 
-            val functionCalls = response.functionCalls
-            val textPart = response.text?.trim().orEmpty()
+            val rawResponse = withTimeout(CHAT_TIMEOUT_MS) {
+                backendClient.postJson(
+                    endpointPath = RenderBackendClient.CHAT_ENDPOINT,
+                    payload = payload,
+                    readTimeoutMs = 45_000,
+                )
+            }
+
+            val obj = runCatching { JSONObject(rawResponse.trim()) }.getOrNull()
+            val serverModel = obj?.optString("model")?.trim().orEmpty()
+            if (serverModel.isNotBlank()) usedModel = serverModel
+
+            val textPart = RenderBackendClient.extractTextFromResponse(rawResponse)
             if (textPart.isNotEmpty()) {
                 if (accumulatedText.isNotEmpty()) accumulatedText.append("\n\n")
                 accumulatedText.append(textPart)
             }
 
-            if (functionCalls.isEmpty()) {
+            val serverTrace = obj?.optJSONArray("toolCalls")
+            if (serverTrace != null) {
+                for (i in 0 until serverTrace.length()) {
+                    val item = serverTrace.optString(i).trim()
+                    if (item.isNotBlank()) toolCallTrace.add(item)
+                }
+            }
+
+            val functionCalls = obj?.optJSONArray("functionCalls")
+            if (functionCalls == null || functionCalls.length() == 0) {
                 break
             }
 
-            // Preserve model turn containing function calls
-            val candidateContent = response.candidates.firstOrNull()?.content
-            if (candidateContent != null) {
-                conversationContents.add(candidateContent)
+            for (i in 0 until functionCalls.length()) {
+                val fc = functionCalls.optJSONObject(i) ?: continue
+                val name = fc.optString("name").trim()
+                if (name.isBlank()) continue
+                val argsObj = fc.optJSONObject("args") ?: JSONObject()
+                toolCallTrace.add("$name(${summarizeArgs(argsObj)})")
+                val resultJson = executeWorkspaceTool(userId, name, argsObj)
+                toolResults.put(
+                    JSONObject().apply {
+                        put("name", name)
+                        put("response", resultJson)
+                    }
+                )
             }
-
-            val responseParts = mutableListOf<FunctionResponsePart>()
-            for (fc in functionCalls) {
-                val argsSummary = fc.args.entries.joinToString(", ") { (k, v) ->
-                    "$k=${v.jsonPrimitive.contentOrNull.orEmpty().take(36)}"
-                }
-                toolCallTrace.add("${fc.name}($argsSummary)")
-
-                val resultJson = executeWorkspaceTool(userId, fc.name, fc.args)
-                responseParts.add(FunctionResponsePart(name = fc.name, response = resultJson))
-            }
-
-            conversationContents.add(
-                content("function") {
-                    responseParts.forEach { part(it) }
-                }
-            )
         }
 
         val finalText = accumulatedText.toString().ifBlank {
-            "Task completed autonomously by Forever Heaven 8 AI."
+            "Task completed by Forever Heaven 8 AI."
         }
         val extractedBlocks = extractCodeBlocks(finalText)
 
@@ -294,13 +146,23 @@ class ForeverHeavenAgent(
         )
     }
 
+    private fun summarizeArgs(args: JSONObject): String {
+        val keys = args.keys()
+        val items = mutableListOf<String>()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val v = args.opt(k)?.toString().orEmpty().take(36)
+            items.add("$k=$v")
+        }
+        return items.joinToString(", ")
+    }
+
     private suspend fun executeWorkspaceTool(
         userId: String,
         name: String,
-        args: Map<String, kotlinx.serialization.json.JsonElement>
-    ): JsonObject {
-        fun str(key: String): String =
-            (args[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        args: JSONObject,
+    ): JSONObject {
+        fun str(key: String): String = args.optString(key).orEmpty()
 
         return when (name) {
             "save_dynamic_module" -> {
@@ -314,17 +176,10 @@ class ForeverHeavenAgent(
                 )
                 res.fold(
                     onSuccess = { (id, version) ->
-                        buildJsonObject {
-                            put("ok", true)
-                            put("moduleId", id)
-                            put("version", version)
-                        }
+                        JSONObject().put("ok", true).put("moduleId", id).put("version", version)
                     },
                     onFailure = { e ->
-                        buildJsonObject {
-                            put("ok", false)
-                            put("error", e.localizedMessage ?: "Failed to save module")
-                        }
+                        JSONObject().put("ok", false).put("error", e.localizedMessage ?: "Failed to save module")
                     }
                 )
             }
@@ -333,31 +188,21 @@ class ForeverHeavenAgent(
                 val res = repository.listDynamicModulesSnapshot(userId)
                 res.fold(
                     onSuccess = { list ->
-                        buildJsonObject {
-                            put("ok", true)
-                            put(
-                                "modules",
-                                buildJsonArray {
-                                    list.take(25).forEach { mod ->
-                                        add(
-                                            buildJsonObject {
-                                                put("moduleId", mod.moduleId)
-                                                put("filename", mod.filename)
-                                                put("language", mod.language)
-                                                put("version", mod.version)
-                                                put("summary", mod.summary)
-                                            }
-                                        )
-                                    }
-                                }
+                        val arr = JSONArray()
+                        list.take(25).forEach { mod ->
+                            arr.put(
+                                JSONObject()
+                                    .put("moduleId", mod.moduleId)
+                                    .put("filename", mod.filename)
+                                    .put("language", mod.language)
+                                    .put("version", mod.version)
+                                    .put("summary", mod.summary)
                             )
                         }
+                        JSONObject().put("ok", true).put("modules", arr)
                     },
                     onFailure = { e ->
-                        buildJsonObject {
-                            put("ok", false)
-                            put("error", e.localizedMessage ?: "Failed to list modules")
-                        }
+                        JSONObject().put("ok", false).put("error", e.localizedMessage ?: "Failed to list modules")
                     }
                 )
             }
@@ -367,26 +212,19 @@ class ForeverHeavenAgent(
                 res.fold(
                     onSuccess = { mod ->
                         if (mod == null) {
-                            buildJsonObject {
-                                put("ok", false)
-                                put("error", "Module not found.")
-                            }
+                            JSONObject().put("ok", false).put("error", "Module not found.")
                         } else {
-                            buildJsonObject {
-                                put("ok", true)
-                                put("moduleId", mod.moduleId)
-                                put("filename", mod.filename)
-                                put("language", mod.language)
-                                put("version", mod.version)
-                                put("code", mod.code)
-                            }
+                            JSONObject()
+                                .put("ok", true)
+                                .put("moduleId", mod.moduleId)
+                                .put("filename", mod.filename)
+                                .put("language", mod.language)
+                                .put("version", mod.version)
+                                .put("code", mod.code)
                         }
                     },
                     onFailure = { e ->
-                        buildJsonObject {
-                            put("ok", false)
-                            put("error", e.localizedMessage ?: "Failed to read module")
-                        }
+                        JSONObject().put("ok", false).put("error", e.localizedMessage ?: "Failed to read module")
                     }
                 )
             }
@@ -400,16 +238,10 @@ class ForeverHeavenAgent(
                 )
                 res.fold(
                     onSuccess = { taskId ->
-                        buildJsonObject {
-                            put("ok", true)
-                            put("taskId", taskId)
-                        }
+                        JSONObject().put("ok", true).put("taskId", taskId)
                     },
                     onFailure = { e ->
-                        buildJsonObject {
-                            put("ok", false)
-                            put("error", e.localizedMessage ?: "Failed to create task")
-                        }
+                        JSONObject().put("ok", false).put("error", e.localizedMessage ?: "Failed to create task")
                     }
                 )
             }
@@ -424,16 +256,10 @@ class ForeverHeavenAgent(
                 )
                 res.fold(
                     onSuccess = {
-                        buildJsonObject {
-                            put("ok", true)
-                            put("taskId", taskId)
-                        }
+                        JSONObject().put("ok", true).put("taskId", taskId)
                     },
                     onFailure = { e ->
-                        buildJsonObject {
-                            put("ok", false)
-                            put("error", e.localizedMessage ?: "Failed to update task")
-                        }
+                        JSONObject().put("ok", false).put("error", e.localizedMessage ?: "Failed to update task")
                     }
                 )
             }
@@ -443,24 +269,17 @@ class ForeverHeavenAgent(
                 res.fold(
                     onSuccess = { entry ->
                         if (entry == null) {
-                            buildJsonObject {
-                                put("found", false)
-                                put("phoneNumber", str("phoneNumber"))
-                            }
+                            JSONObject().put("found", false).put("phoneNumber", str("phoneNumber"))
                         } else {
-                            buildJsonObject {
-                                put("found", true)
-                                put("userId", entry.userId)
-                                put("displayName", entry.displayName)
-                                put("phoneNumber", entry.phoneNumber)
-                            }
+                            JSONObject()
+                                .put("found", true)
+                                .put("userId", entry.userId)
+                                .put("displayName", entry.displayName)
+                                .put("phoneNumber", entry.phoneNumber)
                         }
                     },
                     onFailure = { e ->
-                        buildJsonObject {
-                            put("found", false)
-                            put("error", e.localizedMessage ?: "Lookup failed")
-                        }
+                        JSONObject().put("found", false).put("error", e.localizedMessage ?: "Lookup failed")
                     }
                 )
             }
@@ -469,51 +288,14 @@ class ForeverHeavenAgent(
                 val expr = str("expression")
                 try {
                     val value = SimpleMathEvaluator.evaluate(expr)
-                    buildJsonObject {
-                        put("ok", true)
-                        put("expression", expr)
-                        put("result", value)
-                    }
+                    JSONObject().put("ok", true).put("expression", expr).put("result", value)
                 } catch (e: Exception) {
-                    buildJsonObject {
-                        put("ok", false)
-                        put("error", e.message ?: "Invalid arithmetic expression")
-                    }
+                    JSONObject().put("ok", false).put("error", e.message ?: "Invalid arithmetic expression")
                 }
             }
 
-            else -> buildJsonObject {
-                put("ok", false)
-                put("error", "Unknown tool: $name")
-            }
+            else -> JSONObject().put("ok", false).put("error", "Unknown tool: $name")
         }
-    }
-
-    private val plannerModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = AgentModelOption.HYDROGEN.modelId,
-            generationConfig = generationConfig {
-                thinkingConfig = thinkingConfig {
-                    thinkingLevel = ThinkingLevel.LOW
-                }
-            },
-            systemInstruction = content {
-                text(
-                    """You are Forever Heaven 8 AI's Evening Daily Planner.
-Convert the user's evening instructions (in Kirundi, French, or English) for tomorrow on their phone into a JSON array of actions.
-Output ONLY a raw JSON array (no markdown fences, no commentary).
-Each object must have:
-- "title": short action title (in the user's language, max 60 chars)
-- "details": complete ready-to-use text (for sms_draft/whatsapp_draft write the full message ready to send; for ai_task describe the exact output needed)
-- "actionType": one of "sms_draft", "whatsapp_draft", "call_reminder", "open_url", "ai_task", "note_reminder"
-- "target": phone number in international format if given (e.g. "+25779123456"), or URL if open_url, else ""
-- "scheduledTime": "HH:mm" 24-hour time for tomorrow (if not specified, stagger smartly starting at "08:00", "09:30", "11:00", "14:00").
-Rules:
-- Respect the user's language (default Kirundi if they write in Kirundi).
-- Extract every distinct task requested."""
-                )
-            },
-        )
     }
 
     suspend fun planTomorrowActions(
@@ -522,27 +304,41 @@ Rules:
         val cleaned = rawInstructions.trim()
         if (cleaned.isEmpty()) return emptyList()
 
-        val responseText = try {
-            withTimeout(PRIMARY_TIMEOUT_MS) {
-                plannerModel.generateContent(cleaned).text.orEmpty()
+        val payload = JSONObject().apply {
+            put("instructions", cleaned)
+            put("model", AgentModelOption.HYDROGEN.modelId)
+        }
+
+        val responseBody = try {
+            withTimeout(PLANNER_TIMEOUT_MS) {
+                backendClient.postJson(
+                    endpointPath = RenderBackendClient.PLANNER_ENDPOINT,
+                    payload = payload,
+                    readTimeoutMs = 40_000,
+                )
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "Evening planner AI failed; trying fallback model", e)
-            withTimeout(FALLBACK_TIMEOUT_MS) {
-                Firebase.ai.generativeModel(
-                    modelName = AgentModelOption.FLASH_LITE.modelId,
-                    generationConfig = generationConfig {
-                        thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.MINIMAL }
+            Log.w(TAG, "Planner backend endpoint failed; trying /api/chat JSON fallback", e)
+            withTimeout(PLANNER_TIMEOUT_MS) {
+                backendClient.postJson(
+                    endpointPath = RenderBackendClient.CHAT_ENDPOINT,
+                    payload = JSONObject().apply {
+                        put(
+                            "prompt",
+                            "Turn these tasks for tomorrow into ONLY a JSON array with fields title, details, actionType (sms_draft|whatsapp_draft|call_reminder|open_url|ai_task|note_reminder), target, scheduledTime (HH:mm). Tasks: $cleaned"
+                        )
+                        put("model", AgentModelOption.FLASH_LITE.modelId)
                     },
-                ).generateContent(
-                    "Turn these tasks for tomorrow into ONLY a JSON array with fields title, details, actionType (sms_draft|whatsapp_draft|call_reminder|open_url|ai_task|note_reminder), target, scheduledTime (HH:mm). Tasks: $cleaned"
-                ).text.orEmpty()
+                    readTimeoutMs = 40_000,
+                )
             }
         }
 
-        return parsePlannedActionsJson(responseText)
+        val array = RenderBackendClient.extractJsonArrayFromResponse(responseBody, preferredKey = "actions")
+            ?: return emptyList()
+        return parsePlannedActionsArray(array)
     }
 
     fun parseFallbackActionsOffline(rawInstructions: String): List<DailyAction> {
@@ -597,19 +393,21 @@ Rules:
             appendLine("Instructions: ${action.details}")
             appendLine("Keep the reply clear, practical, and in the same language as the task (Kirundi if Kirundi).")
         }
-        return runWithFallback(AgentModelOption.HYDROGEN) { model, _ ->
-            model.generateContent(prompt).text?.trim().orEmpty()
+        val rawResponse = withTimeout(CHAT_TIMEOUT_MS) {
+            backendClient.postJson(
+                endpointPath = RenderBackendClient.CHAT_ENDPOINT,
+                payload = JSONObject().apply {
+                    put("prompt", prompt)
+                    put("model", AgentModelOption.HYDROGEN.modelId)
+                    put("systemPrompt", SYSTEM_PROMPT)
+                },
+                readTimeoutMs = 45_000,
+            )
         }
+        return RenderBackendClient.extractTextFromResponse(rawResponse)
     }
 
-    private fun parsePlannedActionsJson(raw: String): List<DailyAction> {
-        val startIdx = raw.indexOf('[')
-        val endIdx = raw.lastIndexOf(']')
-        if (startIdx == -1 || endIdx <= startIdx) {
-            return emptyList()
-        }
-        val slice = raw.substring(startIdx, endIdx + 1)
-        val array = runCatching { JSONArray(slice) }.getOrNull() ?: return emptyList()
+    private fun parsePlannedActionsArray(array: JSONArray): List<DailyAction> {
         val now = System.currentTimeMillis()
         val results = mutableListOf<DailyAction>()
         for (i in 0 until array.length()) {

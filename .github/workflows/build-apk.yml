@@ -56,6 +56,17 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
+      - name: Configure optional Render backend URL
+        env:
+          RENDER_BACKEND_URL: ${{ secrets.RENDER_BACKEND_URL }}
+        run: |
+          if [ -n "$RENDER_BACKEND_URL" ]; then
+            printf 'RENDER_BACKEND_URL=%s\n' "$RENDER_BACKEND_URL" > .env
+            echo "Configured RENDER_BACKEND_URL from GitHub Secret."
+          else
+            echo "No RENDER_BACKEND_URL secret set; URL can be configured inside app Settings."
+          fi
+
       - name: Prepare debug signing keystore
         run: |
           if [ -f debug.keystore.base64 ]; then

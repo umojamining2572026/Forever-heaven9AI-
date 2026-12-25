@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Movie
@@ -35,11 +36,13 @@ import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -49,6 +52,10 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -88,8 +95,12 @@ fun SettingsScreen(
     onResetCustomPhoto: () -> Unit,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onResetAll: () -> Unit,
+    backendTestStatus: String? = null,
+    backendTesting: Boolean = false,
+    onTestBackendUrl: (String) -> Unit = {},
 ) {
     BackHandler { onClose() }
+    var backendUrlDraft by remember(settings.renderBackendUrl) { mutableStateOf(settings.renderBackendUrl) }
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -142,6 +153,87 @@ fun SettingsScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            // 0. Render Backend URL (HTTPS POST AI Server)
+            item {
+                SettingsSectionCard(
+                    icon = Icons.Rounded.CloudDone,
+                    title = "Render Backend URL (AI Server)",
+                    subtitle = "App irungika AI chat, studio na amafoto biciye kuri HTTPS POST kuri server yawe ya Render ikoresha GEMINI_API_KEY.",
+                ) {
+                    OutlinedTextField(
+                        value = backendUrlDraft,
+                        onValueChange = { backendUrlDraft = it },
+                        label = { Text("HTTPS Backend URL") },
+                        placeholder = { Text("https://your-service.onrender.com") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("render_backend_url_input"),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Button(
+                            onClick = {
+                                val cleaned = backendUrlDraft.trim().trimEnd('/')
+                                backendUrlDraft = cleaned
+                                onUpdateSettings { it.copy(renderBackendUrl = cleaned) }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Emerald500,
+                                contentColor = Obsidian950,
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("save_backend_url_button"),
+                        ) {
+                            Text("Bika URL")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val cleaned = backendUrlDraft.trim().trimEnd('/')
+                                backendUrlDraft = cleaned
+                                onUpdateSettings { it.copy(renderBackendUrl = cleaned) }
+                                onTestBackendUrl(cleaned)
+                            },
+                            enabled = !backendTesting,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("test_backend_url_button"),
+                        ) {
+                            if (backendTesting) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = Cyan400,
+                                )
+                            } else {
+                                Text("Suzuma (Test)")
+                            }
+                        }
+                    }
+                    if (!backendTestStatus.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Obsidian800,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = backendTestStatus,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (backendTestStatus.contains("HTTP 2") || backendTestStatus.contains("irakora neza")) Emerald400 else Rose400,
+                                modifier = Modifier.padding(10.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
             // 1. App Face / Cover Photo Card
             item {
                 Box(

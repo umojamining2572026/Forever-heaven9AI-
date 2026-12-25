@@ -11,25 +11,16 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
 import androidx.core.content.FileProvider
-import com.google.firebase.Firebase
-import com.google.firebase.ai.GenerativeModel
-import com.google.firebase.ai.ai
-import com.google.firebase.ai.type.AspectRatio
-import com.google.firebase.ai.type.ImageConfig
-import com.google.firebase.ai.type.ImagePart
-import com.google.firebase.ai.type.ImageSize
-import com.google.firebase.ai.type.ResponseModality
-import com.google.firebase.ai.type.content
-import com.google.firebase.ai.type.generationConfig
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
 
 private const val TAG = "AiImageGenerator"
-private const val IMAGE_TIMEOUT_MS = 60_000L
+private const val IMAGE_TIMEOUT_MS = 90_000L
 
 enum class GeneratedImageAspect(val wireValue: String, val label: String) {
     SQUARE("1:1", "1:1"),
@@ -43,47 +34,15 @@ data class GeneratedImageResult(
     val caption: String,
 )
 
-class AiImageGenerator {
-
-    private fun buildModel(aspect: GeneratedImageAspect): GenerativeModel =
-        Firebase.ai.generativeModel(
-            modelName = "gemini-nano-banana-2.1",
-            generationConfig = generationConfig {
-                responseModalities = listOf(ResponseModality.IMAGE)
-                imageConfig = when (aspect) {
-                    GeneratedImageAspect.SQUARE -> ImageConfig.builder()
-                        .setAspectRatio(AspectRatio.SQUARE_1x1)
-                        .setImageSize(ImageSize.SIZE_1K)
-                        .build()
-                    GeneratedImageAspect.LANDSCAPE -> ImageConfig.builder()
-                        .setAspectRatio(AspectRatio.LANDSCAPE_16x9)
-                        .setImageSize(ImageSize.SIZE_1K)
-                        .build()
-                    GeneratedImageAspect.PORTRAIT -> ImageConfig.builder()
-                        .setAspectRatio(AspectRatio.PORTRAIT_9x16)
-                        .setImageSize(ImageSize.SIZE_1K)
-                        .build()
-                }
-            },
-        )
-
-    private val squareModel by lazy { buildModel(GeneratedImageAspect.SQUARE) }
-    private val landscapeModel by lazy { buildModel(GeneratedImageAspect.LANDSCAPE) }
-    private val portraitModel by lazy { buildModel(GeneratedImageAspect.PORTRAIT) }
-
-    private fun modelFor(aspect: GeneratedImageAspect): GenerativeModel = when (aspect) {
-        GeneratedImageAspect.SQUARE -> squareModel
-        GeneratedImageAspect.LANDSCAPE -> landscapeModel
-        GeneratedImageAspect.PORTRAIT -> portraitModel
-    }
-
+class AiImageGenerator(
+    private val backendClient: RenderBackendClient,
+) {
     suspend fun generateOrEditImage(
         context: Context,
         prompt: String,
         aspect: GeneratedImageAspect = GeneratedImageAspect.SQUARE,
         sourceImage: Bitmap? = null,
     ): GeneratedImageResult {
-        val model = modelFor(aspect)
         val cleanPrompt = prompt.trim()
         val finalPrompt = if (sourceImage != null) {
             cleanPrompt.ifBlank { "Enhance this photo naturally with balanced lighting and crisp detail." }
@@ -91,22 +50,22 @@ class AiImageGenerator {
             cleanPrompt
         }
 
-        val bitmap: Bitmap = withTimeout(IMAGE_TIMEOUT_MS) {
-            val response = if (sourceImage != null) {
-                model.generateContent(
-                    content {
-                        image(sourceImage)
-                        text(finalPrompt)
-                    }
-                )
-            } else {
-                model.generateContent(finalPrompt)
+        val payload = JSONObject().apply {
+            put("prompt", finalPrompt)
+            put("aspectRatio", aspect.wireValue)
+            if (sourceImage != null) {
+                put("sourceImageBase64", RenderBackendClient.bitmapToBase64Jpeg(sourceImage, quality = 85))
+                put("sourceImageMimeType", "image/jpeg")
             }
-            val imagePart = response.candidates.firstOrNull()
-                ?.content?.parts?.filterIsInstance<ImagePart>()
-                ?.firstOrNull()
-            imagePart?.image
-                ?: throw IllegalStateException("AI ntiyagarukanye ifoto. Gerageza ukundi gusobanura.")
+        }
+
+        val (bitmap, metaObj) = withTimeout(IMAGE_TIMEOUT_MS) {
+            val rawResponse = backendClient.postJson(
+                endpointPath = RenderBackendClient.IMAGE_ENDPOINT,
+                payload = payload,
+                readTimeoutMs = RenderBackendClient.getImageReadTimeoutMs(),
+            )
+            backendClient.resolveBitmapFromResponse(rawResponse)
         }
 
         val filePath = withContext(Dispatchers.IO) {
@@ -118,14 +77,18 @@ class AiImageGenerator {
             outFile.absolutePath
         }
 
-        val caption = if (sourceImage != null) {
-            "Ifoto yawe yahinduwe na AI (${aspect.label})."
-        } else {
-            "Ifoto yawe yakozwe na AI (${aspect.label})."
+        val serverCaption = metaObj?.optString("caption")?.trim().orEmpty()
+        val caption = serverCaption.ifBlank {
+            if (sourceImage != null) {
+                "Ifoto yawe yahinduwe na AI (${aspect.label})."
+            } else {
+                "Ifoto yawe yakozwe na AI (${aspect.label})."
+            }
         }
+        val modelUsed = metaObj?.optString("model")?.trim().orEmpty().ifBlank { "render-gemini-image" }
         return GeneratedImageResult(
             filePath = filePath,
-            modelUsed = "gemini-nano-banana-2.1",
+            modelUsed = modelUsed,
             caption = caption,
         )
     }
