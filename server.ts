@@ -4,7 +4,12 @@ import path from "node:path";
 
 const PORT = Number(process.env.PORT || 3000);
 const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || "").trim();
-const GEMINI_TEXT_MODEL = (process.env.GEMINI_MODEL || "gemini-2.5-flash").trim();
+const RAW_GEMINI_MODEL = (process.env.GEMINI_MODEL || "").trim();
+const GEMINI_TEXT_MODEL =
+  !RAW_GEMINI_MODEL || RAW_GEMINI_MODEL === "gemini-2.5-flash"
+    ? "gemini-3.5-flash-lite"
+    : RAW_GEMINI_MODEL;
+const GEMINI_REASONING_MODEL = (process.env.GEMINI_REASONING_MODEL || "gemini-3.8-flash").trim();
 const GEMINI_IMAGE_MODEL = (process.env.GEMINI_IMAGE_MODEL || "gemini-2.5-flash-image-preview").trim();
 const FB_PAGE_ID = (process.env.FB_PAGE_ID || "").trim();
 const FB_ACCESS_TOKEN = (process.env.FB_ACCESS_TOKEN || "").trim();
@@ -96,6 +101,32 @@ function requireGeminiKey(res: Response): boolean {
   return true;
 }
 
+const ALLOWED_TEXT_MODELS = new Set(["gemini-3.5-flash-lite", "gemini-3.8-flash"]);
+
+function resolveTextModel(requested?: unknown, useHigherReasoning = false): string {
+  const candidate = String(requested || "").trim().toLowerCase();
+  if (
+    candidate === "gemini-3.8-flash" ||
+    candidate === "gemini-4-hydrogen" ||
+    candidate === "reasoning" ||
+    candidate === "high"
+  ) {
+    return GEMINI_REASONING_MODEL;
+  }
+  if (
+    candidate === "gemini-3.5-flash-lite" ||
+    candidate === "gemini-2.5-flash" ||
+    candidate === "lite" ||
+    candidate === "fast"
+  ) {
+    return GEMINI_TEXT_MODEL;
+  }
+  if (ALLOWED_TEXT_MODELS.has(candidate)) {
+    return candidate;
+  }
+  return useHigherReasoning ? GEMINI_REASONING_MODEL : GEMINI_TEXT_MODEL;
+}
+
 async function callGeminiGenerateContent(model: string, body: Record<string, unknown>): Promise<any> {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`;
   const response = await fetch(url, {
@@ -164,6 +195,8 @@ app.get("/health", (_req: Request, res: Response) => {
     owner: state.ownerName,
     autonomousMode: state.autonomousMode,
     geminiConfigured: Boolean(GEMINI_API_KEY),
+    textModel: GEMINI_TEXT_MODEL,
+    reasoningModel: GEMINI_REASONING_MODEL,
     facebookConfigured: Boolean(FB_PAGE_ID && FB_ACCESS_TOKEN),
     timestamp: new Date().toISOString(),
   });
@@ -178,7 +211,10 @@ app.post("/api/chat", async (req: Request, res: Response) => {
       history = [],
       imageBase64,
       imageMimeType = "image/jpeg",
+      model,
+      reasoningMode = false,
     } = req.body || {};
+    const activeModel = resolveTextModel(model, Boolean(reasoningMode));
 
     const cleanPrompt = String(prompt || "").trim();
     if (!cleanPrompt && !imageBase64) {
@@ -221,19 +257,19 @@ app.post("/api/chat", async (req: Request, res: Response) => {
       contents.push({ role: "user", parts: userParts });
     }
 
-    const data = await callGeminiGenerateContent(GEMINI_TEXT_MODEL, {
+    const data = await callGeminiGenerateContent(activeModel, {
       systemInstruction: { parts: [{ text: String(systemPrompt || DEFAULT_SYSTEM_PROMPT) }] },
       contents,
     });
 
     const reply = extractGeminiText(data) || "Dolphin AI finished processing your request.";
     state.totalChatsHandled += 1;
-    addLog("chat", `Autonomous=${state.autonomousMode} | Prompt: "${cleanPrompt.slice(0, 60)}"`, "ok");
+    addLog("chat", `Autonomous=${state.autonomousMode} | Model=${activeModel} | Prompt: "${cleanPrompt.slice(0, 60)}"`, "ok");
 
     res.json({
       text: reply,
       reply,
-      model: GEMINI_TEXT_MODEL,
+      model: activeModel,
       autonomousMode: state.autonomousMode,
     });
   } catch (err: any) {
@@ -319,7 +355,8 @@ Keep the user's language (Kirundi/English/French/Swahili).
 Instructions:
 ${instructions}`;
 
-    const data = await callGeminiGenerateContent(GEMINI_TEXT_MODEL, {
+    const activeModel = resolveTextModel(req.body?.model);
+    const data = await callGeminiGenerateContent(activeModel, {
       contents: [{ role: "user", parts: [{ text: prompt }] }],
       generationConfig: { responseMimeType: "application/json" },
     });
@@ -329,8 +366,8 @@ ${instructions}`;
     const end = rawText.lastIndexOf("]");
     const actions = start !== -1 && end > start ? JSON.parse(rawText.slice(start, end + 1)) : [];
 
-    addLog("planner", `Created ${actions.length} planned actions`, "ok");
-    res.json({ actions, text: rawText, model: GEMINI_TEXT_MODEL });
+    addLog("planner", `Created ${actions.length} planned actions (${activeModel})`, "ok");
+    res.json({ actions, text: rawText, model: activeModel });
   } catch (err: any) {
     const message = err?.message || "Planner failed.";
     addLog("planner", message, "error");
@@ -367,7 +404,8 @@ Visual style: ${style}. Match the user's language (Kirundi/English/French/Swahil
 Story: ${String(story || "").trim()}`,
     });
 
-    const data = await callGeminiGenerateContent(GEMINI_TEXT_MODEL, {
+    const activeModel = resolveTextModel(req.body?.model);
+    const data = await callGeminiGenerateContent(activeModel, {
       contents: [{ role: "user", parts }],
       generationConfig: { responseMimeType: "application/json" },
     });
@@ -446,7 +484,8 @@ Return ONLY valid raw JSON (no markdown fences):
   "nextLessonTitle": "Suggested title for Lesson ${num + 1}"
 }`;
 
-    const data = await callGeminiGenerateContent(GEMINI_TEXT_MODEL, {
+    const activeModel = resolveTextModel(req.body?.model);
+    const data = await callGeminiGenerateContent(activeModel, {
       contents: [{ role: "user", parts: [{ text: prompt }] }],
       generationConfig: { responseMimeType: "application/json" },
     });
@@ -519,7 +558,8 @@ Return ONLY valid raw JSON (no markdown fences):
   ]
 }`;
 
-    const data = await callGeminiGenerateContent(GEMINI_TEXT_MODEL, {
+    const activeModel = resolveTextModel(req.body?.model);
+    const data = await callGeminiGenerateContent(activeModel, {
       contents: [{ role: "user", parts: [{ text: prompt }] }],
       generationConfig: { responseMimeType: "application/json" },
     });
@@ -575,7 +615,8 @@ Return ONLY valid raw JSON (no markdown fences):
 }
 Note: score must be an integer from 0 to 100. passed is true when score >= 60.`;
 
-    const data = await callGeminiGenerateContent(GEMINI_TEXT_MODEL, {
+    const activeModel = resolveTextModel(req.body?.model);
+    const data = await callGeminiGenerateContent(activeModel, {
       contents: [{ role: "user", parts: [{ text: prompt }] }],
       generationConfig: { responseMimeType: "application/json" },
     });
