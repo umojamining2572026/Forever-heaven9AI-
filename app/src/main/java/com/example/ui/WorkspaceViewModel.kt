@@ -43,6 +43,10 @@ import com.example.learn.LearningReminderPrefs
 import com.example.learn.LearningState
 import com.example.learn.LearningStore
 import com.example.learn.PracticeSession
+import com.example.music.DolphinMusicPlayer
+import com.example.music.MusicPlayerState
+import com.example.music.PhoneMusicRepository
+import com.example.music.PhoneSong
 import com.example.planner.DailyPlannerNotifications
 import com.example.planner.DailyPlannerScheduler
 import com.example.planner.PhoneActionLauncher
@@ -162,6 +166,15 @@ class WorkspaceViewModel(
     private val _studioPipeline = MutableStateFlow(StudioPipelineState())
     val studioPipeline: StateFlow<StudioPipelineState> = _studioPipeline.asStateFlow()
 
+    private val musicPlayer = DolphinMusicPlayer(appContext)
+    val musicPlayerState: StateFlow<MusicPlayerState> = musicPlayer.state
+
+    private val _phoneSongs = MutableStateFlow<List<PhoneSong>>(emptyList())
+    val phoneSongs: StateFlow<List<PhoneSong>> = _phoneSongs.asStateFlow()
+
+    private val _phoneSongsLoading = MutableStateFlow(false)
+    val phoneSongsLoading: StateFlow<Boolean> = _phoneSongsLoading.asStateFlow()
+
     private val _backendTestStatus = MutableStateFlow<String?>(null)
     val backendTestStatus: StateFlow<String?> = _backendTestStatus.asStateFlow()
 
@@ -241,6 +254,10 @@ class WorkspaceViewModel(
 
         viewModelScope.launch {
             repository.ensureUserProfile()
+        }
+
+        if (PhoneMusicRepository.hasAudioPermission(appContext)) {
+            refreshPhoneSongs()
         }
 
         viewModelScope.launch {
@@ -361,8 +378,12 @@ class WorkspaceViewModel(
                 _activeConversationId.value = targetConvId
             }
 
+            val musicQuery = if (attachmentUri == null) {
+                PhoneMusicRepository.extractMusicQuery(text)
+            } else null
+
             val online = isOnline.value
-            val msgStatus = if (online) "sent" else "queued_offline"
+            val msgStatus = if (online || musicQuery != null) "sent" else "queued_offline"
             val existingHistory = (activeMessages.value as? UiState.Success)?.data.orEmpty()
             val updateTitle = if (isNewConv || existingHistory.isEmpty()) displayPrompt.take(44) else null
 
@@ -374,6 +395,11 @@ class WorkspaceViewModel(
                 updateConversationTitle = updateTitle,
             ).getOrElse { e ->
                 _bannerMessage.value = e.localizedMessage ?: "Failed to save message."
+                return@launch
+            }
+
+            if (musicQuery != null) {
+                handleMusicCommandFromChat(targetConvId, musicQuery)
                 return@launch
             }
 
@@ -1409,11 +1435,142 @@ class WorkspaceViewModel(
         _bannerMessage.value = "Ubutumwa bwo kwibutsa practice bwarungitswe!"
     }
 
+    // --- PHONE MUSIC & YOUTUBE PLAYER ---
+
+    fun refreshPhoneSongs() {
+        if (_phoneSongsLoading.value) return
+        if (!PhoneMusicRepository.hasAudioPermission(appContext)) return
+        viewModelScope.launch {
+            _phoneSongsLoading.value = true
+            try {
+                _phoneSongs.value = PhoneMusicRepository.loadAllSongs(appContext)
+            } finally {
+                _phoneSongsLoading.value = false
+            }
+        }
+    }
+
+    private suspend fun getOrLoadPhoneSongs(): List<PhoneSong> {
+        val cached = _phoneSongs.value
+        if (cached.isNotEmpty()) return cached
+        if (!PhoneMusicRepository.hasAudioPermission(appContext)) return emptyList()
+        _phoneSongsLoading.value = true
+        return try {
+            PhoneMusicRepository.loadAllSongs(appContext).also { _phoneSongs.value = it }
+        } finally {
+            _phoneSongsLoading.value = false
+        }
+    }
+
+    private suspend fun handleMusicCommandFromChat(conversationId: String, query: String) {
+        val hasPerm = PhoneMusicRepository.hasAudioPermission(appContext)
+        val songs = getOrLoadPhoneSongs()
+        val match = PhoneMusicRepository.findBestMatch(songs, query)
+        val reply = if (match != null) {
+            musicPlayer.playSong(match, songs)
+            _bannerMessage.value = "Iriko iravuza: ${match.title}"
+            "Ndiriko ndavuza \"${match.title}\" — ${match.artist} iri muri phone yawe."
+        } else {
+            val opened = PhoneMusicRepository.openOnYouTube(appContext, query)
+            musicPlayer.markYouTubeFallback(query)
+            when {
+                opened && !hasPerm ->
+                    "Sindemerewe kuraba indirimbo zo muri phone yawe (Studio → Indirimbo → Emera Indirimbo), naciye nkuronderera \"$query\" kuri YouTube."
+                opened ->
+                    "Sinabonye \"$query\" muri phone yawe, naciye nyigufungurira kuri YouTube."
+                else ->
+                    "Sinabonye \"$query\" muri phone canke ngo mfungure YouTube. Suzuma ko ufise YouTube canke browser."
+            }
+        }
+        repository.addAiMessage(
+            conversationId = conversationId,
+            role = "assistant",
+            text = reply,
+            status = "delivered",
+            model = "Dolphin Music",
+        )
+    }
+
+    fun searchAndPlaySong(rawQuery: String) {
+        val query = rawQuery.trim()
+        if (query.isEmpty()) return
+        viewModelScope.launch {
+            val hasPerm = PhoneMusicRepository.hasAudioPermission(appContext)
+            val songs = getOrLoadPhoneSongs()
+            val match = PhoneMusicRepository.findBestMatch(songs, query)
+            if (match != null) {
+                musicPlayer.playSong(match, songs)
+                _bannerMessage.value = "Iriko iravuza: ${match.title}"
+            } else {
+                val opened = PhoneMusicRepository.openOnYouTube(appContext, query)
+                musicPlayer.markYouTubeFallback(query)
+                _bannerMessage.value = when {
+                    opened && !hasPerm -> "Emera uburenganzira bw'indirimbo kugira nshakire muri phone. Nafunguye YouTube kuri \"$query\"."
+                    opened -> "\"$query\" ntiyabonetse muri phone — nafunguye YouTube."
+                    else -> "Ntivyakunze gufungura YouTube kuri \"$query\"."
+                }
+            }
+        }
+    }
+
+    fun playSong(song: PhoneSong, queue: List<PhoneSong>) {
+        musicPlayer.playSong(song, queue)
+    }
+
+    fun playPickedAudioUri(uri: Uri, displayName: String) {
+        musicPlayer.playPickedAudioUri(uri, displayName)
+    }
+
+    fun toggleMusicPlayPause() {
+        musicPlayer.togglePlayPause()
+    }
+
+    fun playNextSong() {
+        musicPlayer.playNext()
+    }
+
+    fun playPreviousSong() {
+        musicPlayer.playPrevious()
+    }
+
+    fun seekMusicTo(positionMs: Long) {
+        musicPlayer.seekTo(positionMs)
+    }
+
+    fun toggleMusicShuffle() {
+        musicPlayer.toggleShuffle()
+    }
+
+    fun toggleMusicRepeatOne() {
+        musicPlayer.toggleRepeatOne()
+    }
+
+    fun stopMusic() {
+        musicPlayer.stop()
+    }
+
+    fun openSongOnYouTube(query: String) {
+        val clean = query.trim()
+        if (clean.isEmpty()) return
+        val opened = PhoneMusicRepository.openOnYouTube(appContext, clean)
+        musicPlayer.markYouTubeFallback(clean)
+        _bannerMessage.value = if (opened) {
+            "Nafunguye \"$clean\" kuri YouTube."
+        } else {
+            "Ntivyakunze gufungura YouTube."
+        }
+    }
+
     fun showInfoBanner(message: String) {
         _bannerMessage.value = message
     }
 
     fun clearBanner() {
         _bannerMessage.value = null
+    }
+
+    override fun onCleared() {
+        musicPlayer.release()
+        super.onCleared()
     }
 }

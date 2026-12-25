@@ -83,6 +83,7 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.ai.GeneratedImageAspect
 import com.example.ui.WorkspaceViewModel
+import com.example.ui.components.MiniMusicPlayerBar
 import java.io.File
 import com.example.ui.theme.Amber400
 import com.example.ui.theme.Amber900
@@ -124,13 +125,13 @@ fun MainWorkspaceScreen(
     var activeTab by rememberSaveable {
         mutableStateOf(if (openPlannerOnLaunch || openLearnOnLaunch) WorkspaceTab.PLAN else WorkspaceTab.CONSOLE)
     }
-    var studioSubTab by rememberSaveable { mutableStateOf(0) } // 0 = Filme MP4, 1 = Recorder & Permissions
+    var studioSubTab by rememberSaveable { mutableStateOf(0) } // 0 = AI Video, 1 = Indirimbo, 2 = Recorder
     var planSubTab by rememberSaveable { mutableStateOf(if (openPlannerOnLaunch) 1 else 0) } // 0 = Kwiga, 1 = Ejo, 2 = Tasks, 3 = Mods
     var showSettings by rememberSaveable { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(activeTab, studioSubTab, showSettings) {
-        if (showSettings || activeTab != WorkspaceTab.STUDIO || studioSubTab != 1) {
+        if (showSettings || activeTab != WorkspaceTab.STUDIO || studioSubTab != 2) {
             onRecorderSideButtonActive(false)
         }
     }
@@ -185,6 +186,9 @@ fun MainWorkspaceScreen(
     val lastOpenGrade by viewModel.lastOpenGrade.collectAsStateWithLifecycle()
     val lastAwardedXp by viewModel.lastAwardedXp.collectAsStateWithLifecycle()
     val tutorReply by viewModel.tutorReply.collectAsStateWithLifecycle()
+    val musicPlayerState by viewModel.musicPlayerState.collectAsStateWithLifecycle()
+    val phoneSongs by viewModel.phoneSongs.collectAsStateWithLifecycle()
+    val phoneSongsLoading by viewModel.phoneSongsLoading.collectAsStateWithLifecycle()
 
     LaunchedEffect(bannerMessage) {
         val msg = bannerMessage ?: return@LaunchedEffect
@@ -327,31 +331,45 @@ fun MainWorkspaceScreen(
             },
             bottomBar = {
                 if (!useRail) {
-                    NavigationBar(
-                        containerColor = Obsidian900,
-                        tonalElevation = 0.dp,
-                    ) {
-                        WorkspaceTab.entries.forEach { tab ->
-                            val selected = activeTab == tab
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { activeTab = tab },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                        contentDescription = stringResource(tab.labelRes),
-                                    )
+                    Column(modifier = Modifier.fillMaxWidth().background(Obsidian950)) {
+                        if (musicPlayerState.currentSong != null) {
+                            MiniMusicPlayerBar(
+                                playerState = musicPlayerState,
+                                onOpenMusicTab = {
+                                    activeTab = WorkspaceTab.STUDIO
+                                    studioSubTab = 1
                                 },
-                                label = { Text(stringResource(tab.labelRes), maxLines = 1) },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = Sapphire400,
-                                    selectedTextColor = Sapphire400,
-                                    indicatorColor = Sapphire900,
-                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                ),
-                                modifier = Modifier.testTag(tab.testTag),
+                                onTogglePlayPause = viewModel::toggleMusicPlayPause,
+                                onNext = viewModel::playNextSong,
+                                onStop = viewModel::stopMusic,
                             )
+                        }
+                        NavigationBar(
+                            containerColor = Obsidian900,
+                            tonalElevation = 0.dp,
+                        ) {
+                            WorkspaceTab.entries.forEach { tab ->
+                                val selected = activeTab == tab
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { activeTab = tab },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                            contentDescription = stringResource(tab.labelRes),
+                                        )
+                                    },
+                                    label = { Text(stringResource(tab.labelRes), maxLines = 1) },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = Sapphire400,
+                                        selectedTextColor = Sapphire400,
+                                        indicatorColor = Sapphire900,
+                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    ),
+                                    modifier = Modifier.testTag(tab.testTag),
+                                )
+                            }
                         }
                     }
                 }
@@ -400,14 +418,15 @@ fun MainWorkspaceScreen(
                     it.wireValue == appSettings.defaultImageAspect
                 } ?: GeneratedImageAspect.SQUARE
 
-                AnimatedContent(
-                    targetState = activeTab,
-                    transitionSpec = {
-                        fadeIn(tween(animDurationMs)) togetherWith fadeOut(tween(animDurationMs))
-                    },
-                    label = "workspaceTabTransition",
-                    modifier = Modifier.weight(1f).fillMaxHeight(),
-                ) { currentTab ->
+                Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    AnimatedContent(
+                        targetState = activeTab,
+                        transitionSpec = {
+                            fadeIn(tween(animDurationMs)) togetherWith fadeOut(tween(animDurationMs))
+                        },
+                        label = "workspaceTabTransition",
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                    ) { currentTab ->
                     when (currentTab) {
                         WorkspaceTab.CHATS -> ContactsTab(
                             currentUserId = viewModel.currentUserId,
@@ -447,10 +466,10 @@ fun MainWorkspaceScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .background(Obsidian900)
-                                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                listOf("AI Video Studio" to 0, "Recorder & Perms" to 1).forEach { (label, idx) ->
+                                listOf("AI Video" to 0, "Indirimbo" to 1, "Recorder" to 2).forEach { (label, idx) ->
                                     val selected = studioSubTab == idx
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
@@ -474,13 +493,14 @@ fun MainWorkspaceScreen(
                                                 text = label,
                                                 style = MaterialTheme.typography.labelLarge,
                                                 color = if (selected) Sapphire400 else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
                                             )
                                         }
                                     }
                                 }
                             }
-                            if (studioSubTab == 0) {
-                                StoryStudioTab(
+                            when (studioSubTab) {
+                                0 -> StoryStudioTab(
                                     projectsState = storyProjectsState,
                                     pipelineState = studioPipeline,
                                     onCreateFilm = viewModel::createStoryFilm,
@@ -490,8 +510,24 @@ fun MainWorkspaceScreen(
                                     onDeleteProject = viewModel::deleteStoryProject,
                                     onClearError = viewModel::clearStudioError,
                                 )
-                            } else {
-                                RecorderTab(
+                                1 -> MusicPlayerTab(
+                                    songs = phoneSongs,
+                                    songsLoading = phoneSongsLoading,
+                                    playerState = musicPlayerState,
+                                    onRefreshSongs = viewModel::refreshPhoneSongs,
+                                    onSearchAndPlay = viewModel::searchAndPlaySong,
+                                    onPlaySong = viewModel::playSong,
+                                    onPlayPickedUri = viewModel::playPickedAudioUri,
+                                    onTogglePlayPause = viewModel::toggleMusicPlayPause,
+                                    onNext = viewModel::playNextSong,
+                                    onPrevious = viewModel::playPreviousSong,
+                                    onSeekTo = viewModel::seekMusicTo,
+                                    onToggleShuffle = viewModel::toggleMusicShuffle,
+                                    onToggleRepeatOne = viewModel::toggleMusicRepeatOne,
+                                    onStop = viewModel::stopMusic,
+                                    onOpenYouTube = viewModel::openSongOnYouTube,
+                                )
+                                else -> RecorderTab(
                                     audioBitrateKbps = appSettings.audioBitrateKbps,
                                     sideButtonPressCount = sideButtonPressCount,
                                     onSideButtonEnabledChange = onRecorderSideButtonActive,
@@ -593,6 +629,19 @@ fun MainWorkspaceScreen(
                                 )
                             }
                         }
+                    }
+                }
+                    if (useRail && musicPlayerState.currentSong != null) {
+                        MiniMusicPlayerBar(
+                            playerState = musicPlayerState,
+                            onOpenMusicTab = {
+                                activeTab = WorkspaceTab.STUDIO
+                                studioSubTab = 1
+                            },
+                            onTogglePlayPause = viewModel::toggleMusicPlayPause,
+                            onNext = viewModel::playNextSong,
+                            onStop = viewModel::stopMusic,
+                        )
                     }
                 }
             }
