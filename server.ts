@@ -101,7 +101,27 @@ function requireGeminiKey(res: Response): boolean {
   return true;
 }
 
-const ALLOWED_TEXT_MODELS = new Set(["gemini-3.5-flash-lite", "gemini-3.8-flash"]);
+const ALLOWED_TEXT_MODELS = new Set([
+  "gemini-3.5-flash-lite",
+  "gemini-3.8-flash",
+  "gemini-3.5-flash",
+]);
+
+const TEXT_MODEL_FALLBACK_CHAIN = Array.from(
+  new Set([
+    GEMINI_TEXT_MODEL,
+    GEMINI_REASONING_MODEL,
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-3.5-flash",
+  ])
+);
+
+const RETRYABLE_HTTP_STATUSES = new Set([429, 500, 502, 503, 504]);
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 function resolveTextModel(requested?: unknown, useHigherReasoning = false): string {
   const candidate = String(requested || "").trim().toLowerCase();
@@ -127,18 +147,109 @@ function resolveTextModel(requested?: unknown, useHigherReasoning = false): stri
   return useHigherReasoning ? GEMINI_REASONING_MODEL : GEMINI_TEXT_MODEL;
 }
 
-async function callGeminiGenerateContent(model: string, body: Record<string, unknown>): Promise<any> {
+async function fetchGeminiOnce(
+  model: string,
+  body: Record<string, unknown>,
+  timeoutMs = 25000
+): Promise<{ ok: boolean; status: number; text: string }> {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`;
-  const response = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  const text = await response.text();
-  if (!response.ok) {
-    throw new Error(`Gemini API HTTP ${response.status}: ${text.slice(0, 320)}`);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    const text = await response.text();
+    return { ok: response.ok, status: response.status, text };
+  } finally {
+    clearTimeout(timer);
   }
-  return JSON.parse(text);
+}
+
+async function callGeminiGenerateContent(
+  primaryModel: string,
+  body: Record<string, unknown>,
+  isImageRequest = false
+): Promise<{ data: any; modelUsed: string }> {
+  const candidates = isImageRequest
+    ? [primaryModel]
+    : Array.from(new Set([primaryModel, ...TEXT_MODEL_FALLBACK_CHAIN]));
+
+  let lastError: Error = new Error("All Gemini models failed to respond.");
+
+  for (let i = 0; i < candidates.length; i++) {
+    const model = candidates[i];
+    const maxAttempts = i === 0 ? 2 : 1;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      if (attempt > 1) {
+        await sleep(600 + Math.floor(Math.random() * 200));
+      } else if (i > 0) {
+        await sleep(250);
+      }
+
+      try {
+        const res = await fetchGeminiOnce(model, body);
+        if (res.ok) {
+          if (model !== primaryModel || attempt > 1) {
+            console.warn(
+              `Gemini recovered via model=${model} (primary=${primaryModel}, attempt=${attempt})`
+            );
+            addLog(
+              "system",
+              `Fallback/retry succeeded: ${primaryModel} -> ${model} (attempt ${attempt})`,
+              "info"
+            );
+          }
+          return { data: JSON.parse(res.text), modelUsed: model };
+        }
+
+        lastError = new Error(`Gemini API HTTP ${res.status} (${model}): ${res.text.slice(0, 320)}`);
+
+        // Fail fast on bad request / invalid API key errors
+        if (res.status === 400 || res.status === 401 || res.status === 403) {
+          throw lastError;
+        }
+
+        // Skip immediately to the next fallback model if this model is unavailable
+        if (res.status === 404) {
+          console.warn(`Gemini model unavailable (404): ${model}; trying next fallback.`);
+          break;
+        }
+
+        // Retry primary once on 429 / 503 / 5xx, otherwise move to next fallback model
+        if (RETRYABLE_HTTP_STATUSES.has(res.status)) {
+          console.warn(
+            `Gemini HTTP ${res.status} on ${model} (attempt ${attempt}/${maxAttempts})`
+          );
+          if (attempt < maxAttempts) continue;
+          break;
+        }
+
+        throw lastError;
+      } catch (err: any) {
+        const errMsg = err?.message || String(err);
+        // Re-throw non-retryable HTTP errors directly
+        if (err === lastError) {
+          throw err;
+        }
+        lastError = new Error(
+          err?.name === "AbortError"
+            ? `Gemini timeout (${model})`
+            : errMsg
+        );
+        console.warn(
+          `Gemini error on ${model} (attempt ${attempt}/${maxAttempts}): ${lastError.message}`
+        );
+        if (attempt < maxAttempts) continue;
+      }
+    }
+  }
+
+  throw lastError;
 }
 
 function extractGeminiText(data: any): string {
@@ -197,6 +308,7 @@ app.get("/health", (_req: Request, res: Response) => {
     geminiConfigured: Boolean(GEMINI_API_KEY),
     textModel: GEMINI_TEXT_MODEL,
     reasoningModel: GEMINI_REASONING_MODEL,
+    fallbackModels: TEXT_MODEL_FALLBACK_CHAIN,
     facebookConfigured: Boolean(FB_PAGE_ID && FB_ACCESS_TOKEN),
     timestamp: new Date().toISOString(),
   });
@@ -257,19 +369,19 @@ app.post("/api/chat", async (req: Request, res: Response) => {
       contents.push({ role: "user", parts: userParts });
     }
 
-    const data = await callGeminiGenerateContent(activeModel, {
+    const { data, modelUsed } = await callGeminiGenerateContent(activeModel, {
       systemInstruction: { parts: [{ text: String(systemPrompt || DEFAULT_SYSTEM_PROMPT) }] },
       contents,
     });
 
     const reply = extractGeminiText(data) || "Dolphin AI finished processing your request.";
     state.totalChatsHandled += 1;
-    addLog("chat", `Autonomous=${state.autonomousMode} | Model=${activeModel} | Prompt: "${cleanPrompt.slice(0, 60)}"`, "ok");
+    addLog("chat", `Autonomous=${state.autonomousMode} | Model=${modelUsed} | Prompt: "${cleanPrompt.slice(0, 60)}"`, "ok");
 
     res.json({
       text: reply,
       reply,
-      model: activeModel,
+      model: modelUsed,
       autonomousMode: state.autonomousMode,
     });
   } catch (err: any) {
@@ -306,10 +418,10 @@ app.post("/api/image", async (req: Request, res: Response) => {
     }
     parts.push({ text: `${cleanPrompt || "Enhance this photo naturally."} Aspect ratio: ${aspectRatio}.` });
 
-    const data = await callGeminiGenerateContent(GEMINI_IMAGE_MODEL, {
+    const { data, modelUsed } = await callGeminiGenerateContent(GEMINI_IMAGE_MODEL, {
       contents: [{ role: "user", parts }],
       generationConfig: { responseModalities: ["IMAGE", "TEXT"] },
-    });
+    }, true);
 
     const img = extractGeminiImageBase64(data);
     if (!img) {
@@ -328,7 +440,7 @@ app.post("/api/image", async (req: Request, res: Response) => {
       imageBase64: img.base64,
       mimeType: img.mimeType,
       dataUrl: `data:${img.mimeType};base64,${img.base64}`,
-      model: GEMINI_IMAGE_MODEL,
+      model: modelUsed,
       caption: sourceImageBase64
         ? `Ifoto yawe yahinduwe na Dolphin AI (${aspectRatio}).`
         : `Ifoto yawe yakozwe na Dolphin AI (${aspectRatio}).`,
@@ -356,7 +468,7 @@ Instructions:
 ${instructions}`;
 
     const activeModel = resolveTextModel(req.body?.model);
-    const data = await callGeminiGenerateContent(activeModel, {
+    const { data, modelUsed } = await callGeminiGenerateContent(activeModel, {
       contents: [{ role: "user", parts: [{ text: prompt }] }],
       generationConfig: { responseMimeType: "application/json" },
     });
@@ -366,8 +478,8 @@ ${instructions}`;
     const end = rawText.lastIndexOf("]");
     const actions = start !== -1 && end > start ? JSON.parse(rawText.slice(start, end + 1)) : [];
 
-    addLog("planner", `Created ${actions.length} planned actions (${activeModel})`, "ok");
-    res.json({ actions, text: rawText, model: activeModel });
+    addLog("planner", `Created ${actions.length} planned actions (${modelUsed})`, "ok");
+    res.json({ actions, text: rawText, model: modelUsed });
   } catch (err: any) {
     const message = err?.message || "Planner failed.";
     addLog("planner", message, "error");
@@ -405,7 +517,7 @@ Story: ${String(story || "").trim()}`,
     });
 
     const activeModel = resolveTextModel(req.body?.model);
-    const data = await callGeminiGenerateContent(activeModel, {
+    const { data } = await callGeminiGenerateContent(activeModel, {
       contents: [{ role: "user", parts }],
       generationConfig: { responseMimeType: "application/json" },
     });
@@ -428,10 +540,10 @@ app.post("/api/studio/scene-image", async (req: Request, res: Response) => {
   if (!requireGeminiKey(res)) return;
   try {
     const { prompt = "", style = "Cinematic Realistic", aspectRatio = "16:9", sceneNumber = 1 } = req.body || {};
-    const data = await callGeminiGenerateContent(GEMINI_IMAGE_MODEL, {
+    const { data } = await callGeminiGenerateContent(GEMINI_IMAGE_MODEL, {
       contents: [{ role: "user", parts: [{ text: `${prompt} Style: ${style}. Aspect ratio: ${aspectRatio}. No text overlays.` }] }],
       generationConfig: { responseModalities: ["IMAGE", "TEXT"] },
-    });
+    }, true);
 
     const img = extractGeminiImageBase64(data);
     if (!img) {
@@ -485,7 +597,7 @@ Return ONLY valid raw JSON (no markdown fences):
 }`;
 
     const activeModel = resolveTextModel(req.body?.model);
-    const data = await callGeminiGenerateContent(activeModel, {
+    const { data } = await callGeminiGenerateContent(activeModel, {
       contents: [{ role: "user", parts: [{ text: prompt }] }],
       generationConfig: { responseMimeType: "application/json" },
     });
@@ -559,7 +671,7 @@ Return ONLY valid raw JSON (no markdown fences):
 }`;
 
     const activeModel = resolveTextModel(req.body?.model);
-    const data = await callGeminiGenerateContent(activeModel, {
+    const { data } = await callGeminiGenerateContent(activeModel, {
       contents: [{ role: "user", parts: [{ text: prompt }] }],
       generationConfig: { responseMimeType: "application/json" },
     });
@@ -616,7 +728,7 @@ Return ONLY valid raw JSON (no markdown fences):
 Note: score must be an integer from 0 to 100. passed is true when score >= 60.`;
 
     const activeModel = resolveTextModel(req.body?.model);
-    const data = await callGeminiGenerateContent(activeModel, {
+    const { data } = await callGeminiGenerateContent(activeModel, {
       contents: [{ role: "user", parts: [{ text: prompt }] }],
       generationConfig: { responseMimeType: "application/json" },
     });
