@@ -1,0 +1,1397 @@
+package com.example.ui.screens
+
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.speech.RecognizerIntent
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DoneAll
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
+import com.example.R
+import com.example.ai.AiImageGenerator
+import com.example.ai.GeneratedImageAspect
+import java.io.File
+import java.util.Locale
+import com.example.data.AgentModelOption
+import com.example.data.AiConversation
+import com.example.data.AiMessage
+import com.example.data.UiState
+import com.example.ui.theme.Amber400
+import com.example.ui.theme.Cyan400
+import com.example.ui.theme.Emerald400
+import com.example.ui.theme.Emerald900
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.Obsidian800
+import com.example.ui.theme.Obsidian850
+import com.example.ui.theme.Obsidian900
+import com.example.ui.theme.Obsidian950
+import com.example.ui.theme.Rose400
+import com.example.ui.theme.Rose900
+import com.example.ui.theme.Sapphire400
+import com.example.ui.theme.Sapphire500
+import com.example.ui.theme.Sapphire900
+
+@Composable
+fun ConsoleTab(
+    conversationsState: UiState<List<AiConversation>>,
+    activeConversationId: String?,
+    messagesState: UiState<List<AiMessage>>,
+    selectedModel: AgentModelOption,
+    isOnline: Boolean,
+    agentThinking: Boolean,
+    imageGenerating: Boolean = false,
+    ttsSpeechRate: Float = 1.0f,
+    defaultImageAspect: GeneratedImageAspect = GeneratedImageAspect.SQUARE,
+    onSelectModel: (AgentModelOption) -> Unit,
+    onSelectConversation: (String) -> Unit,
+    onNewSession: () -> Unit,
+    onDeleteConversation: (String) -> Unit,
+    onSendPrompt: (String, Uri?) -> Unit,
+    onGenerateImage: (String, GeneratedImageAspect, Uri?, String?) -> Unit = { _, _, _, _ -> },
+    onSaveImageToGallery: (String) -> Unit = {},
+) {
+    val context = LocalContext.current
+    var input by remember { mutableStateOf("") }
+    var attachedImageUri by remember { mutableStateOf<Uri?>(null) }
+    var editSourceFilePath by remember { mutableStateOf<String?>(null) }
+    var imageMode by remember { mutableStateOf(false) }
+    var selectedAspect by remember { mutableStateOf(defaultImageAspect) }
+    var previewImagePath by remember { mutableStateOf<String?>(null) }
+    var modelMenuExpanded by remember { mutableStateOf(false) }
+    var speakingMessageId by remember { mutableStateOf<String?>(null) }
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(defaultImageAspect) {
+        selectedAspect = defaultImageAspect
+    }
+
+    val tts = remember {
+        var instance: TextToSpeech? = null
+        instance = TextToSpeech(context) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                instance?.language = Locale.getDefault()
+            }
+        }
+        instance
+    }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    LaunchedEffect(ttsSpeechRate) {
+        tts.setSpeechRate(ttsSpeechRate.coerceIn(0.5f, 2.0f))
+    }
+    DisposableEffect(tts) {
+        tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) = Unit
+
+            override fun onDone(utteranceId: String?) {
+                mainHandler.post {
+                    if (speakingMessageId == utteranceId) speakingMessageId = null
+                }
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun onError(utteranceId: String?) {
+                mainHandler.post {
+                    if (speakingMessageId == utteranceId) speakingMessageId = null
+                }
+            }
+
+            override fun onError(utteranceId: String?, errorCode: Int) {
+                mainHandler.post {
+                    if (speakingMessageId == utteranceId) speakingMessageId = null
+                }
+            }
+
+            override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                mainHandler.post {
+                    if (speakingMessageId == utteranceId) speakingMessageId = null
+                }
+            }
+        })
+        onDispose {
+            tts.setOnUtteranceProgressListener(null)
+            tts.stop()
+            tts.shutdown()
+        }
+    }
+
+    val photoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            attachedImageUri = uri
+            editSourceFilePath = null
+        }
+    }
+
+    val speechLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+                ?.trim()
+            if (!spoken.isNullOrBlank()) {
+                input = if (input.isBlank()) spoken else "$input $spoken"
+            }
+        }
+    }
+
+    val conversations = (conversationsState as? UiState.Success)?.data.orEmpty()
+    val messages = (messagesState as? UiState.Success)?.data.orEmpty()
+
+    LaunchedEffect(messages.size, agentThinking, imageGenerating) {
+        if (messages.isNotEmpty()) {
+            listState.animateScrollToItem(messages.size - 1)
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding()
+    ) {
+        // Session bar + model selector
+        Surface(
+            color = Obsidian900,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(modifier = Modifier.padding(top = 8.dp, bottom = 10.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    // Model selector dropdown
+                    Box {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Obsidian850,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outlineVariant,
+                                    RoundedCornerShape(12.dp),
+                                )
+                                .clickable { modelMenuExpanded = true }
+                                .testTag("model_selector_button"),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = Cyan400,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = selectedModel.label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = "Select model",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+
+                        DropdownMenu(
+                            expanded = modelMenuExpanded,
+                            onDismissRequest = { modelMenuExpanded = false },
+                            modifier = Modifier.background(Obsidian850),
+                        ) {
+                            AgentModelOption.entries.forEach { option ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text(
+                                                text = option.label,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = if (option == selectedModel) Cyan400 else MaterialTheme.colorScheme.onSurface,
+                                            )
+                                            Text(
+                                                text = option.subtitle,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    },
+                                    onClick = {
+                                        onSelectModel(option)
+                                        modelMenuExpanded = false
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (activeConversationId != null) {
+                            IconButton(
+                                onClick = { onDeleteConversation(activeConversationId) },
+                                modifier = Modifier.testTag("delete_session_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = "Delete session",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Sapphire500,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clickable { onNewSession() }
+                                .testTag("new_session_button"),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = "New",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (conversations.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        conversations.forEach { conv ->
+                            val selected = conv.id == activeConversationId
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onSelectConversation(conv.id) },
+                                label = {
+                                    Text(
+                                        text = conv.title.ifBlank { "Session" },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 160.dp),
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = Sapphire900,
+                                    selectedLabelColor = Sapphire400,
+                                    containerColor = Obsidian850,
+                                    labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = selected,
+                                    borderColor = MaterialTheme.colorScheme.outlineVariant,
+                                    selectedBorderColor = Sapphire400.copy(alpha = 0.5f),
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Messages area
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .background(Obsidian950)
+        ) {
+            when {
+                messagesState is UiState.Loading -> {
+                    CircularProgressIndicator(
+                        modifier = Modifier.align(Alignment.Center),
+                        color = Sapphire400,
+                    )
+                }
+
+                messagesState is UiState.Error -> {
+                    ErrorNotice(
+                        message = messagesState.message,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(24.dp),
+                    )
+                }
+
+                messages.isEmpty() && !imageGenerating -> {
+                    ConsoleEmptyState(
+                        onPickPrompt = { starter ->
+                            input = starter
+                        },
+                        onStartImageMode = {
+                            imageMode = true
+                        },
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(24.dp),
+                    )
+                }
+
+                else -> {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        items(messages, key = { it.id }) { msg ->
+                            val isSpeaking = speakingMessageId == msg.id
+                            AiMessageBubble(
+                                message = msg,
+                                isSpeaking = isSpeaking,
+                                onToggleSpeak = {
+                                    if (isSpeaking) {
+                                        tts.stop()
+                                        speakingMessageId = null
+                                    } else {
+                                        speakingMessageId = msg.id
+                                        tts.setSpeechRate(ttsSpeechRate.coerceIn(0.5f, 2.0f))
+                                        val result = tts.speak(
+                                            msg.text.take(2_500),
+                                            TextToSpeech.QUEUE_FLUSH,
+                                            null,
+                                            msg.id,
+                                        )
+                                        if (result == TextToSpeech.ERROR) {
+                                            speakingMessageId = null
+                                        }
+                                    }
+                                },
+                                onPreviewImage = { path -> previewImagePath = path },
+                                onSaveImage = { path -> onSaveImageToGallery(path) },
+                                onShareImage = { path, caption ->
+                                    AiImageGenerator.shareImage(context, path, caption)
+                                },
+                                onEditImage = { path ->
+                                    imageMode = true
+                                    attachedImageUri = null
+                                    editSourceFilePath = path
+                                },
+                            )
+                        }
+
+                        if (agentThinking) {
+                            item(key = "thinking") {
+                                ThinkingIndicatorBubble(modelLabel = selectedModel.label)
+                            }
+                        }
+
+                        if (imageGenerating) {
+                            item(key = "image_generating") {
+                                ImageGeneratingBubble()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Bottom composer with Photo Vision, Voice Input, Public Web Search & Send
+        Surface(
+            color = Obsidian900,
+            tonalElevation = 2.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(
+                    width = 1.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                ),
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                val hasAttachment = attachedImageUri != null || !editSourceFilePath.isNullOrBlank()
+                if (hasAttachment) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 14.dp, top = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(52.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .border(1.dp, Cyan400.copy(alpha = 0.5f), RoundedCornerShape(10.dp)),
+                        ) {
+                            AsyncImage(
+                                model = attachedImageUri ?: editSourceFilePath?.let { File(it) },
+                                contentDescription = "Attached photo",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                        Text(
+                            text = if (imageMode) {
+                                "Ifoto yo guhindura (AI irayikora nshasha)"
+                            } else {
+                                "Ifoto yafashwe (AI irayisoma)"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Cyan400,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(
+                            onClick = {
+                                attachedImageUri = null
+                                editSourceFilePath = null
+                            },
+                            modifier = Modifier.testTag("remove_console_photo_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Remove photo",
+                                tint = Rose400,
+                            )
+                        }
+                    }
+                }
+
+                // Aspect ratio row when AI Image Mode is active
+                AnimatedVisibility(visible = imageMode) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoFixHigh,
+                            contentDescription = null,
+                            tint = Cyan400,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = if (hasAttachment) "Hindura ifoto" else "Kora ifoto ya AI",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Cyan400,
+                        )
+                        Spacer(modifier = Modifier.weight(1f))
+                        GeneratedImageAspect.entries.forEach { ratio ->
+                            val selected = selectedAspect == ratio
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (selected) Sapphire500 else Obsidian800,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .border(
+                                        1.dp,
+                                        if (selected) Cyan400 else MaterialTheme.colorScheme.outlineVariant,
+                                        RoundedCornerShape(999.dp),
+                                    )
+                                    .clickable { selectedAspect = ratio }
+                                    .testTag("aspect_chip_${ratio.wireValue.replace(':', '_')}"),
+                            ) {
+                                Text(
+                                    text = ratio.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) Obsidian950 else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Quick multimodal toolbar row
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    IconButton(
+                        onClick = {
+                            photoPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        modifier = Modifier.testTag("console_attach_photo_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Image,
+                            contentDescription = "Attach photo for AI vision or editing",
+                            tint = Cyan400,
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (imageMode) Sapphire500.copy(alpha = 0.25f) else Obsidian850,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .border(
+                                1.dp,
+                                if (imageMode) Cyan400 else MaterialTheme.colorScheme.outlineVariant,
+                                RoundedCornerShape(999.dp),
+                            )
+                            .clickable { imageMode = !imageMode }
+                            .testTag("console_image_mode_button"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoFixHigh,
+                                contentDescription = "Toggle AI image creation mode",
+                                tint = if (imageMode) Cyan400 else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "Ifoto AI",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (imageMode) Cyan400 else MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = {
+                            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                putExtra(RecognizerIntent.EXTRA_PROMPT, "Vuga ikibazo cawe...")
+                            }
+                            runCatching { speechLauncher.launch(intent) }
+                        },
+                        modifier = Modifier.testTag("console_voice_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Mic,
+                            contentDescription = "Speak prompt",
+                            tint = Sapphire400,
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            val query = input.trim().ifBlank { "Forever Heaven" }
+                            val searchUri = Uri.parse("https://www.google.com/search?q=${Uri.encode(query)}")
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW, searchUri).apply {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                )
+                            }
+                        },
+                        enabled = input.isNotBlank(),
+                        modifier = Modifier.testTag("console_web_search_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = "Search public web",
+                            tint = if (input.isNotBlank()) Emerald400 else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = input,
+                        onValueChange = { input = it },
+                        placeholder = {
+                            Text(
+                                text = when {
+                                    imageMode && hasAttachment -> "Vuga ico ushaka guhindura kuri iyi foto..."
+                                    imageMode -> "Sobanura ifoto ushaka ko AI igukorera..."
+                                    hasAttachment -> "Baza AI ibijanye n'iyi foto..."
+                                    isOnline -> "Baza AI canke uvuge..."
+                                    else -> "Offline: ubutumwa burabikwa..."
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        },
+                        maxLines = 4,
+                        shape = RoundedCornerShape(16.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = if (imageMode) Cyan400 else Sapphire400,
+                            unfocusedBorderColor = if (imageMode) Cyan400.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outlineVariant,
+                            focusedContainerColor = Obsidian950,
+                            unfocusedContainerColor = Obsidian950,
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("console_prompt_input"),
+                    )
+
+                    val busy = agentThinking || imageGenerating
+                    val canSend = (input.isNotBlank() || hasAttachment) && !busy
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = when {
+                            !canSend -> Obsidian800
+                            imageMode -> Cyan400
+                            else -> Sapphire500
+                        },
+                        modifier = Modifier
+                            .size(52.dp)
+                            .clickable(enabled = canSend) {
+                                val prompt = input
+                                val photoUri = attachedImageUri
+                                val photoFile = editSourceFilePath
+                                val ratio = selectedAspect
+                                val generateMode = imageMode
+                                input = ""
+                                attachedImageUri = null
+                                editSourceFilePath = null
+                                if (generateMode) {
+                                    onGenerateImage(prompt, ratio, photoUri, photoFile)
+                                } else {
+                                    onSendPrompt(prompt, photoUri)
+                                }
+                            }
+                            .testTag("console_send_button"),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (imageMode) Icons.Rounded.AutoFixHigh else Icons.AutoMirrored.Rounded.Send,
+                                contentDescription = if (imageMode) "Generate AI image" else stringResource(R.string.send),
+                                tint = when {
+                                    !canSend -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    imageMode -> Obsidian950
+                                    else -> MaterialTheme.colorScheme.onPrimary
+                                },
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    previewImagePath?.let { path ->
+        FullScreenImagePreviewDialog(
+            imagePath = path,
+            onDismiss = { previewImagePath = null },
+            onSave = { onSaveImageToGallery(path) },
+            onShare = { AiImageGenerator.shareImage(context, path) },
+            onEdit = {
+                previewImagePath = null
+                imageMode = true
+                attachedImageUri = null
+                editSourceFilePath = path
+            },
+        )
+    }
+}
+
+@Composable
+private fun ConsoleEmptyState(
+    onPickPrompt: (String) -> Unit,
+    onStartImageMode: () -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    val starters = listOf(
+        "Create & save a Kotlin invoice parser module",
+        "Plan an offline-first API sync task checklist",
+        "Andika module ya Python y'isuzuma ry'amafaranga",
+    )
+
+    Column(
+        modifier = modifier.widthIn(max = 460.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(64.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(
+                    Brush.linearGradient(listOf(Sapphire900, Obsidian850))
+                )
+                .border(1.dp, Sapphire400.copy(alpha = 0.4f), RoundedCornerShape(18.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.AutoAwesome,
+                contentDescription = null,
+                tint = Cyan400,
+                modifier = Modifier.size(30.dp),
+            )
+        }
+        Text(
+            text = stringResource(R.string.empty_console_title),
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.onBackground,
+        )
+        Text(
+            text = stringResource(R.string.empty_console_body),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 8.dp),
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = Sapphire900.copy(alpha = 0.7f),
+            modifier = Modifier
+                .fillMaxWidth()
+                .minimumInteractiveComponentSize()
+                .border(1.dp, Cyan400.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                .clickable { onStartImageMode() }
+                .testTag("empty_start_image_mode"),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoFixHigh,
+                    contentDescription = null,
+                    tint = Cyan400,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = "Kora ifoto ya AI (nka ChatGPT)",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Cyan400,
+                )
+            }
+        }
+        starters.forEach { starter ->
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = Obsidian850,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
+                    .clickable { onPickPrompt(starter) },
+            ) {
+                Text(
+                    text = starter,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Sapphire400,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AiMessageBubble(
+    message: AiMessage,
+    isSpeaking: Boolean = false,
+    onToggleSpeak: () -> Unit = {},
+    onPreviewImage: (String) -> Unit = {},
+    onSaveImage: (String) -> Unit = {},
+    onShareImage: (String, String) -> Unit = { _, _ -> },
+    onEditImage: (String) -> Unit = {},
+) {
+    val isUser = message.role == "user"
+    val isError = message.status == "error"
+    val context = LocalContext.current
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
+    ) {
+        Surface(
+            shape = RoundedCornerShape(
+                topStart = 18.dp,
+                topEnd = 18.dp,
+                bottomStart = if (isUser) 18.dp else 4.dp,
+                bottomEnd = if (isUser) 4.dp else 18.dp,
+            ),
+            color = when {
+                isError -> Rose900
+                isUser -> Sapphire900
+                else -> Obsidian850
+            },
+            modifier = Modifier
+                .widthIn(max = 560.dp)
+                .border(
+                    width = 1.dp,
+                    color = when {
+                        isError -> Rose400.copy(alpha = 0.45f)
+                        isUser -> Sapphire500.copy(alpha = 0.45f)
+                        else -> MaterialTheme.colorScheme.outlineVariant
+                    },
+                    shape = RoundedCornerShape(
+                        topStart = 18.dp,
+                        topEnd = 18.dp,
+                        bottomStart = if (isUser) 18.dp else 4.dp,
+                        bottomEnd = if (isUser) 4.dp else 18.dp,
+                    ),
+                ),
+        ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                if (!isUser && message.model.isNotBlank()) {
+                    Text(
+                        text = AgentModelOption.fromId(message.model).label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Cyan400,
+                        modifier = Modifier.padding(bottom = 6.dp),
+                    )
+                }
+
+                val generatedImageFile = remember(message.mediaPath) {
+                    if (message.mediaPath.isNotBlank()) File(message.mediaPath) else null
+                }
+                if (generatedImageFile != null && generatedImageFile.exists()) {
+                    AsyncImage(
+                        model = generatedImageFile,
+                        contentDescription = "AI generated image",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .border(1.dp, Cyan400.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                            .clickable { onPreviewImage(generatedImageFile.absolutePath) }
+                            .testTag("generated_image_${message.id}"),
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ImageActionPill(
+                            icon = Icons.Rounded.Download,
+                            label = "Bika",
+                            tint = Emerald400,
+                            testTag = "save_image_${message.id}",
+                            onClick = { onSaveImage(generatedImageFile.absolutePath) },
+                        )
+                        ImageActionPill(
+                            icon = Icons.Rounded.Share,
+                            label = "Sangira",
+                            tint = Sapphire400,
+                            testTag = "share_image_${message.id}",
+                            onClick = { onShareImage(generatedImageFile.absolutePath, message.text) },
+                        )
+                        ImageActionPill(
+                            icon = Icons.Rounded.Edit,
+                            label = "Hindura",
+                            tint = Cyan400,
+                            testTag = "edit_image_${message.id}",
+                            onClick = { onEditImage(generatedImageFile.absolutePath) },
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+
+                Text(
+                    text = message.text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (isError) Rose400 else MaterialTheme.colorScheme.onSurface,
+                )
+
+                // Tool call trace badges
+                if (message.toolCalls.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        message.toolCalls.forEach { trace ->
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = Emerald900.copy(alpha = 0.7f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(
+                                        1.dp,
+                                        Emerald400.copy(alpha = 0.35f),
+                                        RoundedCornerShape(8.dp),
+                                    ),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Build,
+                                        contentDescription = null,
+                                        tint = Emerald400,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        text = trace,
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Emerald400,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Extracted copyable code blocks
+                if (message.codeBlocks.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        message.codeBlocks.forEach { block ->
+                            val lang = block["language"].orEmpty().ifBlank { "code" }
+                            val code = block["code"].orEmpty()
+                            CodeSnippetCard(
+                                language = lang,
+                                code = code,
+                                onCopy = {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cm.setPrimaryClip(ClipData.newPlainText(lang, code))
+                                },
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    if (!isUser && !isError && message.text.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Obsidian800,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clickable { onToggleSpeak() }
+                                .testTag("speak_message_${message.id}"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (isSpeaking) Icons.Rounded.Stop else Icons.Rounded.VolumeUp,
+                                    contentDescription = if (isSpeaking) "Stop reading" else "Read aloud",
+                                    tint = if (isSpeaking) Rose400 else Cyan400,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = if (isSpeaking) "Hagarika" else "Soma",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isSpeaking) Rose400 else Cyan400,
+                                )
+                            }
+                        }
+                    } else {
+                        Spacer(modifier = Modifier.width(1.dp))
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        val (statusIcon, statusTint, statusText) = when (message.status) {
+                            "queued_offline" -> Triple(Icons.Rounded.Schedule, Amber400, stringResource(R.string.status_queued_offline))
+                            "error" -> Triple(Icons.Rounded.ErrorOutline, Rose400, stringResource(R.string.status_error))
+                            else -> Triple(Icons.Rounded.DoneAll, Sapphire400, stringResource(R.string.status_synced))
+                        }
+                        Icon(
+                            imageVector = statusIcon,
+                            contentDescription = statusText,
+                            tint = statusTint,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = statusText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = statusTint,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CodeSnippetCard(
+    language: String,
+    code: String,
+    onCopy: () -> Unit,
+) {
+    var copied by remember { mutableStateOf(false) }
+
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = Obsidian950,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp)),
+    ) {
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Obsidian800)
+                    .padding(start = 10.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Terminal,
+                        contentDescription = null,
+                        tint = Sapphire400,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = language.uppercase(),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Sapphire400,
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        onCopy()
+                        copied = true
+                    },
+                ) {
+                    Icon(
+                        imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                        contentDescription = if (copied) stringResource(R.string.copied) else stringResource(R.string.copy_code),
+                        tint = if (copied) Emerald400 else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+            Text(
+                text = code,
+                fontFamily = JetBrainsMonoFontFamily,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(12.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ImageActionPill(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    tint: androidx.compose.ui.graphics.Color,
+    testTag: String,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = Obsidian800,
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .border(1.dp, tint.copy(alpha = 0.35f), RoundedCornerShape(999.dp))
+            .clickable { onClick() }
+            .testTag(testTag),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = tint,
+                modifier = Modifier.size(15.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = tint,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ImageGeneratingBubble() {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = Obsidian850,
+        modifier = Modifier.border(1.dp, Cyan400.copy(alpha = 0.45f), RoundedCornerShape(16.dp)),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(20.dp),
+                strokeWidth = 2.dp,
+                color = Cyan400,
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Iriko irakora ifoto ya AI...",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = Cyan400,
+                )
+                Text(
+                    text = "Bishobora gufata amasegonda 30 kugeza kuri 60.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FullScreenImagePreviewDialog(
+    imagePath: String,
+    onDismiss: () -> Unit,
+    onSave: () -> Unit,
+    onShare: () -> Unit,
+    onEdit: () -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Obsidian950.copy(alpha = 0.96f))
+                .padding(16.dp),
+        ) {
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .testTag("close_image_preview_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Close preview",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            AsyncImage(
+                model = File(imagePath),
+                contentDescription = "Full size AI image",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.Center)
+                    .clip(RoundedCornerShape(16.dp)),
+            )
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                ImageActionPill(
+                    icon = Icons.Rounded.Download,
+                    label = "Bika",
+                    tint = Emerald400,
+                    testTag = "preview_save_image",
+                    onClick = onSave,
+                )
+                ImageActionPill(
+                    icon = Icons.Rounded.Share,
+                    label = "Sangira",
+                    tint = Sapphire400,
+                    testTag = "preview_share_image",
+                    onClick = onShare,
+                )
+                ImageActionPill(
+                    icon = Icons.Rounded.Edit,
+                    label = "Hindura",
+                    tint = Cyan400,
+                    testTag = "preview_edit_image",
+                    onClick = onEdit,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThinkingIndicatorBubble(modelLabel: String) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = Obsidian850,
+        modifier = Modifier.border(1.dp, Sapphire400.copy(alpha = 0.35f), RoundedCornerShape(16.dp)),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(16.dp),
+                strokeWidth = 2.dp,
+                color = Cyan400,
+            )
+            Text(
+                text = "$modelLabel is architecting & running tools...",
+                style = MaterialTheme.typography.bodySmall,
+                color = Cyan400,
+            )
+        }
+    }
+}
+
+@Composable
+fun ErrorNotice(message: String, modifier: Modifier = Modifier) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = Rose900,
+        modifier = modifier.border(1.dp, Rose400.copy(alpha = 0.4f), RoundedCornerShape(14.dp)),
+    ) {
+        Row(
+            modifier = Modifier.padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.ErrorOutline,
+                contentDescription = null,
+                tint = Rose400,
+                modifier = Modifier.size(20.dp),
+            )
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = Rose400,
+            )
+        }
+    }
+}

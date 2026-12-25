@@ -1,0 +1,149 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private authenticated user profile for Forever Heaven 8 AI workspace",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Firebase Auth UID matching document ID" },
+        "displayName": { "type": "string", "description": "User display name" },
+        "email": { "type": "string", "description": "User email address (optional)" },
+        "phoneNumber": { "type": "string", "description": "Normalized E.164 phone number (optional)" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" },
+        "lastSeen": { "type": "string", "format": "date-time", "description": "Server timestamp of last active session" }
+      },
+      "required": ["uid", "displayName", "createdAt", "updatedAt", "lastSeen"]
+    },
+    "PhoneDirectoryEntry": {
+      "title": "PhoneDirectoryEntry",
+      "description": "Minimal lookup record keyed by digits-only phone number for non-enumerable contact discovery",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner" },
+        "displayName": { "type": "string", "description": "Public display name for discovered contacts" },
+        "phoneNumber": { "type": "string", "description": "Normalized E.164 phone number" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" }
+      },
+      "required": ["userId", "displayName", "phoneNumber", "updatedAt"]
+    },
+    "AiConversation": {
+      "title": "AiConversation",
+      "description": "Autonomous AI workspace session thread",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "description": "Conversation title" },
+        "lastMessage": { "type": "string", "description": "Latest message preview" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" }
+      },
+      "required": ["title", "lastMessage", "createdAt", "updatedAt"]
+    },
+    "AiMessage": {
+      "title": "AiMessage",
+      "description": "Message inside an autonomous AI session, supporting offline queuing and tool execution traces",
+      "type": "object",
+      "properties": {
+        "role": { "type": "string", "enum": ["user", "assistant"], "description": "Message sender role" },
+        "text": { "type": "string", "description": "Message text body" },
+        "model": { "type": "string", "description": "Gemini model ID used (optional)" },
+        "status": { "type": "string", "enum": ["sent", "queued_offline", "delivered", "error"], "description": "Sync and delivery state" },
+        "toolCalls": { "type": "array", "description": "Optional list of tool call summaries executed by agent" },
+        "codeBlocks": { "type": "array", "description": "Optional list of code snippet maps generated/executed" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" }
+      },
+      "required": ["role", "text", "status", "createdAt", "updatedAt"]
+    },
+    "CodeModule": {
+      "title": "CodeModule",
+      "description": "Dynamic code module authored and versioned by Forever Heaven 8 AI",
+      "type": "object",
+      "properties": {
+        "moduleId": { "type": "string", "description": "Slug identifier matching document ID" },
+        "filename": { "type": "string", "description": "Target filename with extension" },
+        "language": { "type": "string", "description": "Programming language" },
+        "summary": { "type": "string", "description": "Concise summary of the module" },
+        "code": { "type": "string", "description": "Source code body" },
+        "version": { "type": "integer", "description": "Monotonic version number" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" }
+      },
+      "required": ["moduleId", "filename", "language", "summary", "code", "version", "createdAt", "updatedAt"]
+    },
+    "AutomationTask": {
+      "title": "AutomationTask",
+      "description": "Tracked autonomous operation task",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "description": "Short task title" },
+        "status": { "type": "string", "enum": ["queued", "running", "completed", "failed"], "description": "Execution status" },
+        "details": { "type": "string", "description": "Execution details" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" }
+      },
+      "required": ["title", "status", "details", "createdAt", "updatedAt"]
+    },
+    "DirectChat": {
+      "title": "DirectChat",
+      "description": "Peer-to-peer direct conversation between two discovered contacts",
+      "type": "object",
+      "properties": {
+        "participants": { "type": "array", "description": "Sorted list of exactly 2 Firebase Auth UIDs" },
+        "participantNames": { "type": "object", "description": "Map of UID to display name" },
+        "participantPhones": { "type": "object", "description": "Map of UID to phone number" },
+        "lastMessage": { "type": "string", "description": "Latest message preview" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" }
+      },
+      "required": ["participants", "participantNames", "participantPhones", "lastMessage", "createdAt", "updatedAt"]
+    },
+    "DirectMessage": {
+      "title": "DirectMessage",
+      "description": "Message inside a peer-to-peer direct chat with denormalized participants for local rule evaluation",
+      "type": "object",
+      "properties": {
+        "senderId": { "type": "string", "description": "Sender Firebase Auth UID" },
+        "senderName": { "type": "string", "description": "Sender display name" },
+        "participants": { "type": "array", "description": "Denormalized list of 2 participant UIDs" },
+        "text": { "type": "string", "description": "Message body" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation" }
+      },
+      "required": ["senderId", "senderName", "participants", "text", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private owner user profile"
+    },
+    "/phoneDirectory/{phoneKey}": {
+      "schema": { "$ref": "#/entities/PhoneDirectoryEntry" },
+      "description": "Non-enumerable phone-number contact lookup directory"
+    },
+    "/users/{userId}/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/AiConversation" },
+      "description": "Autonomous AI workspace conversations"
+    },
+    "/users/{userId}/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/AiMessage" },
+      "description": "Messages within an AI conversation"
+    },
+    "/users/{userId}/modules/{moduleId}": {
+      "schema": { "$ref": "#/entities/CodeModule" },
+      "description": "Dynamic code modules generated by Forever Heaven 8 AI"
+    },
+    "/users/{userId}/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/AutomationTask" },
+      "description": "Tracked automation tasks"
+    },
+    "/directChats/{chatId}": {
+      "schema": { "$ref": "#/entities/DirectChat" },
+      "description": "Peer-to-peer direct chat threads"
+    },
+    "/directChats/{chatId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/DirectMessage" },
+      "description": "Messages inside a peer-to-peer direct chat"
+    }
+  }
+}

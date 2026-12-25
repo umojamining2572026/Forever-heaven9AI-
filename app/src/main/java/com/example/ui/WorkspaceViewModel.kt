@@ -1,0 +1,1200 @@
+package com.example.ui
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.util.Log
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.ai.AiImageGenerator
+import com.example.ai.ForeverHeavenAgent
+import com.example.ai.GeneratedImageAspect
+import com.example.data.AgentModelOption
+import com.example.data.AppSettings
+import com.example.data.AppSettingsStore
+import com.example.data.AiConversation
+import com.example.data.AiMessage
+import com.example.data.AutomationTask
+import com.example.data.CodeModule
+import com.example.data.DailyAction
+import com.example.data.DailyActionStatus
+import com.example.data.DailyActionType
+import com.example.data.DirectChat
+import com.example.data.DirectMessage
+import com.example.data.NetworkMonitor
+import com.example.data.PhoneDirectoryEntry
+import com.example.data.PlannerPreferences
+import com.example.data.PlannerPreferencesStore
+import com.example.data.StoryProject
+import com.example.data.StoryProjectStatus
+import com.example.data.TaskStatus
+import com.example.data.UiState
+import com.example.data.UserProfile
+import com.example.data.WorkspaceRepository
+import com.example.planner.DailyPlannerNotifications
+import com.example.planner.DailyPlannerScheduler
+import com.example.planner.PhoneActionLauncher
+import com.example.studio.CinematicMp4Renderer
+import com.example.studio.StoryMovieAgent
+import com.example.ui.screens.StudioPipelineState
+import java.io.File
+import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+private const val TAG = "WorkspaceViewModel"
+private const val STOP_TIMEOUT_MS = 5000L
+private const val LOCAL_USER_ID = "local_owner"
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class WorkspaceViewModel(
+    private val appContext: Context,
+    private val repository: WorkspaceRepository,
+    private val agent: ForeverHeavenAgent,
+    private val networkMonitor: NetworkMonitor,
+    private val prefsStore: PlannerPreferencesStore,
+    private val appSettingsStore: AppSettingsStore,
+) : ViewModel() {
+
+    val appSettings: StateFlow<AppSettings> = appSettingsStore.settings
+
+    val currentUserId: String = LOCAL_USER_ID
+
+    val isOnline: StateFlow<Boolean> = networkMonitor.isOnline
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            initialValue = networkMonitor.isCurrentlyOnline(),
+        )
+
+    private val _selectedModel = MutableStateFlow(
+        AgentModelOption.fromId(appSettingsStore.current().defaultAiModelId)
+    )
+    val selectedModel: StateFlow<AgentModelOption> = _selectedModel.asStateFlow()
+
+    private val _activeConversationId = MutableStateFlow<String?>(null)
+    val activeConversationId: StateFlow<String?> = _activeConversationId.asStateFlow()
+
+    private val _activeDirectChatId = MutableStateFlow<String?>(null)
+    val activeDirectChatId: StateFlow<String?> = _activeDirectChatId.asStateFlow()
+
+    private val _agentThinking = MutableStateFlow(false)
+    val agentThinking: StateFlow<Boolean> = _agentThinking.asStateFlow()
+
+    private val _imageGenerating = MutableStateFlow(false)
+    val imageGenerating: StateFlow<Boolean> = _imageGenerating.asStateFlow()
+
+    private val imageGenerator = AiImageGenerator()
+
+    private val _bannerMessage = MutableStateFlow<String?>(null)
+    val bannerMessage: StateFlow<String?> = _bannerMessage.asStateFlow()
+
+    private val _contactSearchState = MutableStateFlow<UiState<PhoneDirectoryEntry?>?>(null)
+    val contactSearchState: StateFlow<UiState<PhoneDirectoryEntry?>?> = _contactSearchState.asStateFlow()
+
+    private val _phoneSaving = MutableStateFlow(false)
+    val phoneSaving: StateFlow<Boolean> = _phoneSaving.asStateFlow()
+
+    val plannerPrefs: StateFlow<PlannerPreferences> = prefsStore.preferences
+
+    private val _planningInProgress = MutableStateFlow(false)
+    val planningInProgress: StateFlow<Boolean> = _planningInProgress.asStateFlow()
+
+    private val _executingActionId = MutableStateFlow<String?>(null)
+    val executingActionId: StateFlow<String?> = _executingActionId.asStateFlow()
+
+    private val storyMovieAgent = StoryMovieAgent()
+    private val _studioPipeline = MutableStateFlow(StudioPipelineState())
+    val studioPipeline: StateFlow<StudioPipelineState> = _studioPipeline.asStateFlow()
+
+    private val dispatchingQueuedIds = mutableSetOf<String>()
+    private val executingDailyActionIds = mutableSetOf<String>()
+
+    private fun <T> Flow<T>.toUiState(label: String): StateFlow<UiState<T>> =
+        this.map<T, UiState<T>> { UiState.Success(it) }
+            .catch { error ->
+                if (error is CancellationException) throw error
+                Log.w(TAG, "Error observing $label", error)
+                emit(UiState.Error(error.localizedMessage ?: "Failed to load $label"))
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+                initialValue = UiState.Loading,
+            )
+
+    val userProfile: StateFlow<UiState<UserProfile?>> =
+        repository.observeUserProfile().toUiState("profile")
+
+    val conversations: StateFlow<UiState<List<AiConversation>>> =
+        repository.observeConversations().toUiState("conversations")
+
+    val activeMessages: StateFlow<UiState<List<AiMessage>>> =
+        _activeConversationId.flatMapLatest { convId ->
+            if (convId.isNullOrBlank()) flowOf(emptyList())
+            else repository.observeMessages(convId)
+        }.toUiState("messages")
+
+    val modules: StateFlow<UiState<List<CodeModule>>> =
+        repository.observeModules().toUiState("modules")
+
+    val tasks: StateFlow<UiState<List<AutomationTask>>> =
+        repository.observeTasks().toUiState("tasks")
+
+    val dailyActions: StateFlow<UiState<List<DailyAction>>> =
+        repository.observeDailyActions().toUiState("daily plan")
+
+    val storyProjects: StateFlow<UiState<List<StoryProject>>> =
+        repository.observeStoryProjects().toUiState("story studio")
+
+    val directChats: StateFlow<UiState<List<DirectChat>>> =
+        repository.observeDirectChats().toUiState("direct chats")
+
+    val activeDirectMessages: StateFlow<UiState<List<DirectMessage>>> =
+        _activeDirectChatId.flatMapLatest { chatId ->
+            if (chatId.isNullOrBlank()) flowOf(emptyList())
+            else repository.observeDirectMessages(chatId)
+        }.toUiState("direct messages")
+
+    init {
+        DailyPlannerNotifications.ensureChannels(appContext)
+        DailyPlannerScheduler.syncDailySchedules(appContext, prefsStore.current())
+
+        viewModelScope.launch {
+            repository.ensureUserProfile()
+        }
+
+        viewModelScope.launch {
+            conversations.collect { state ->
+                if (state is UiState.Success && _activeConversationId.value == null && state.data.isNotEmpty()) {
+                    _activeConversationId.value = state.data.first().id
+                }
+            }
+        }
+
+        viewModelScope.launch {
+            isOnline.collect { online ->
+                if (online) {
+                    val convId = _activeConversationId.value
+                    val state = activeMessages.value
+                    if (convId != null && state is UiState.Success) {
+                        val queued = state.data.filter {
+                            it.role == "user" && it.status == "queued_offline" && !dispatchingQueuedIds.contains(it.id)
+                        }
+                        queued.forEach { msg ->
+                            dispatchingQueuedIds.add(msg.id)
+                            runAgentForPrompt(convId, state.data, msg.text, msg.id)
+                        }
+                    }
+                    executeDueAiActions()
+                }
+            }
+        }
+    }
+
+    fun selectModel(option: AgentModelOption) {
+        _selectedModel.value = option
+        appSettingsStore.update { it.copy(defaultAiModelId = option.modelId) }
+    }
+
+    fun updateAppSettings(transform: (AppSettings) -> AppSettings) {
+        appSettingsStore.update(transform)
+        _selectedModel.value = AgentModelOption.fromId(appSettingsStore.current().defaultAiModelId)
+    }
+
+    fun setCustomAppPhoto(uri: Uri) {
+        viewModelScope.launch {
+            appSettingsStore.setCustomPhotoFromUri(uri)
+                .onSuccess {
+                    _bannerMessage.value = "Ifoto y'imbere ya porogaramu yahinduwe!"
+                }
+                .onFailure { e ->
+                    _bannerMessage.value = e.localizedMessage ?: "Ntivyakunze guhindura ifoto."
+                }
+        }
+    }
+
+    fun resetCustomAppPhoto() {
+        appSettingsStore.resetCustomPhoto()
+        _bannerMessage.value = "Ifoto yasubijwe ku ya mbere."
+    }
+
+    fun resetAllAppSettings() {
+        appSettingsStore.resetAllDefaults()
+        _selectedModel.value = AgentModelOption.HYDROGEN
+        _bannerMessage.value = "Settings zose zasubijwe ku ntangiriro."
+    }
+
+    fun selectConversation(conversationId: String) {
+        _activeConversationId.value = conversationId
+    }
+
+    fun createNewSession() {
+        viewModelScope.launch {
+            val currentCount = (conversations.value as? UiState.Success)?.data?.size ?: 0
+            repository.createConversation(
+                title = "Session ${currentCount + 1}",
+                preview = "Ready for autonomous commands.",
+            ).onSuccess { newId ->
+                _activeConversationId.value = newId
+            }.onFailure { e ->
+                _bannerMessage.value = e.localizedMessage ?: "Unable to create session."
+            }
+        }
+    }
+
+    fun deleteConversation(conversationId: String) {
+        viewModelScope.launch {
+            repository.deleteConversation(conversationId).onSuccess {
+                if (_activeConversationId.value == conversationId) {
+                    val remaining = (conversations.value as? UiState.Success)?.data
+                        ?.filter { it.id != conversationId }
+                    _activeConversationId.value = remaining?.firstOrNull()?.id
+                }
+            }.onFailure { e ->
+                _bannerMessage.value = e.localizedMessage ?: "Unable to delete session."
+            }
+        }
+    }
+
+    fun sendAiPrompt(rawPrompt: String, attachmentUri: Uri? = null) {
+        val text = rawPrompt.trim()
+        if ((text.isEmpty() && attachmentUri == null) || _agentThinking.value) return
+
+        viewModelScope.launch {
+            var targetConvId = _activeConversationId.value
+            val isNewConv = targetConvId.isNullOrBlank()
+            val displayPrompt = when {
+                attachmentUri != null && text.isBlank() -> "[Ifoto] Sobanura iyi foto."
+                attachmentUri != null -> "[Ifoto] $text"
+                else -> text
+            }
+            if (targetConvId.isNullOrBlank()) {
+                val createResult = repository.createConversation(
+                    title = displayPrompt.take(40),
+                    preview = displayPrompt.take(120),
+                )
+                targetConvId = createResult.getOrNull() ?: run {
+                    _bannerMessage.value = createResult.exceptionOrNull()?.localizedMessage
+                        ?: "Failed to create session."
+                    return@launch
+                }
+                _activeConversationId.value = targetConvId
+            }
+
+            val online = isOnline.value
+            val msgStatus = if (online) "sent" else "queued_offline"
+            val existingHistory = (activeMessages.value as? UiState.Success)?.data.orEmpty()
+            val updateTitle = if (isNewConv || existingHistory.isEmpty()) displayPrompt.take(44) else null
+
+            val userMsgId = repository.addAiMessage(
+                conversationId = targetConvId,
+                role = "user",
+                text = displayPrompt,
+                status = msgStatus,
+                updateConversationTitle = updateTitle,
+            ).getOrElse { e ->
+                _bannerMessage.value = e.localizedMessage ?: "Failed to save message."
+                return@launch
+            }
+
+            if (!online) {
+                _bannerMessage.value = "Queued offline. Will auto-execute when internet returns."
+                return@launch
+            }
+
+            val attachedBitmap = attachmentUri?.let { decodeAttachmentBitmap(it) }
+            runAgentForPrompt(
+                conversationId = targetConvId,
+                history = existingHistory,
+                prompt = text.ifBlank { "Describe and analyze this image clearly." },
+                userMessageId = userMsgId,
+                attachedImage = attachedBitmap,
+            )
+        }
+    }
+
+    fun generateChatImage(
+        rawPrompt: String,
+        aspect: GeneratedImageAspect,
+        sourceUri: Uri? = null,
+        sourceFilePath: String? = null,
+    ) {
+        val text = rawPrompt.trim()
+        val hasSource = sourceUri != null || !sourceFilePath.isNullOrBlank()
+        if ((text.isEmpty() && !hasSource) || _agentThinking.value || _imageGenerating.value) return
+
+        viewModelScope.launch {
+            var targetConvId = _activeConversationId.value
+            val isNewConv = targetConvId.isNullOrBlank()
+            val displayPrompt = if (hasSource) {
+                "[Hindura Ifoto · ${aspect.label}] ${text.ifBlank { "Enhance photo" }}"
+            } else {
+                "[Ifoto AI · ${aspect.label}] $text"
+            }
+
+            if (targetConvId.isNullOrBlank()) {
+                val createResult = repository.createConversation(
+                    title = displayPrompt.take(40),
+                    preview = displayPrompt.take(120),
+                )
+                targetConvId = createResult.getOrNull() ?: run {
+                    _bannerMessage.value = createResult.exceptionOrNull()?.localizedMessage
+                        ?: "Failed to create session."
+                    return@launch
+                }
+                _activeConversationId.value = targetConvId
+            }
+
+            val existingHistory = (activeMessages.value as? UiState.Success)?.data.orEmpty()
+            val updateTitle = if (isNewConv || existingHistory.isEmpty()) displayPrompt.take(44) else null
+
+            repository.addAiMessage(
+                conversationId = targetConvId,
+                role = "user",
+                text = displayPrompt,
+                status = if (isOnline.value) "sent" else "error",
+                updateConversationTitle = updateTitle,
+            )
+
+            if (!isOnline.value) {
+                repository.addAiMessage(
+                    conversationId = targetConvId,
+                    role = "assistant",
+                    text = "Gukora ifoto ya AI bikeneye internet. Subira ugerageze umaze kuronka umuyoboro.",
+                    status = "error",
+                )
+                return@launch
+            }
+
+            _imageGenerating.value = true
+            var sourceBitmap: Bitmap? = null
+            try {
+                sourceBitmap = when {
+                    sourceUri != null -> decodeAttachmentBitmap(sourceUri)
+                    !sourceFilePath.isNullOrBlank() -> withContext(Dispatchers.IO) {
+                        runCatching {
+                            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                            BitmapFactory.decodeFile(sourceFilePath, bounds)
+                            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+                            var sampleSize = 1
+                            val longest = maxOf(bounds.outWidth, bounds.outHeight)
+                            while (longest / sampleSize > 1024) sampleSize *= 2
+                            BitmapFactory.decodeFile(
+                                sourceFilePath,
+                                BitmapFactory.Options().apply { inSampleSize = sampleSize },
+                            )
+                        }.getOrNull()
+                    }
+                    else -> null
+                }
+
+                val generated = imageGenerator.generateOrEditImage(
+                    context = appContext,
+                    prompt = text,
+                    aspect = aspect,
+                    sourceImage = sourceBitmap,
+                )
+                repository.addAiMessage(
+                    conversationId = targetConvId,
+                    role = "assistant",
+                    text = generated.caption,
+                    status = "delivered",
+                    model = generated.modelUsed,
+                    mediaPath = generated.filePath,
+                )
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "AI image generation timed out", e)
+                repository.addAiMessage(
+                    conversationId = targetConvId,
+                    role = "assistant",
+                    text = "Gukora ifoto vyafashe umwanya muremure (amasegonda 60). Subira ugerageze.",
+                    status = "error",
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "AI image generation failed", e)
+                val rawErr = e.localizedMessage ?: e.message ?: "Unknown error"
+                val lower = rawErr.lowercase()
+                val hint = if (
+                    "quota" in lower || "billing" in lower || "blaze" in lower ||
+                    "429" in lower || "permission" in lower
+                ) {
+                    " (Icitonderwa: gukora amafoto na AI bisaba umugambi wa Firebase Blaze / quota ikora.)"
+                } else {
+                    ""
+                }
+                repository.addAiMessage(
+                    conversationId = targetConvId,
+                    role = "assistant",
+                    text = "Ntivyakunze gukora ifoto: $rawErr$hint",
+                    status = "error",
+                )
+            } finally {
+                sourceBitmap?.recycle()
+                _imageGenerating.value = false
+            }
+        }
+    }
+
+    fun saveGeneratedImageToGallery(imagePath: String) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                AiImageGenerator.saveToGallery(appContext, imagePath)
+            }
+            result.onSuccess {
+                _bannerMessage.value = "Ifoto yabitswe muri Gallery (Pictures/ForeverHeaven8)."
+            }.onFailure { e ->
+                _bannerMessage.value = e.localizedMessage ?: "Ntivyakunze kubika ifoto muri Gallery."
+            }
+        }
+    }
+
+    private suspend fun decodeAttachmentBitmap(uri: Uri): Bitmap? = withContext(Dispatchers.IO) {
+        runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            appContext.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, bounds)
+            }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+            var sampleSize = 1
+            val longest = maxOf(bounds.outWidth, bounds.outHeight)
+            while (longest / sampleSize > 1024) sampleSize *= 2
+            appContext.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, BitmapFactory.Options().apply { inSampleSize = sampleSize })
+            }
+        }.getOrNull()
+    }
+
+    private fun runAgentForPrompt(
+        conversationId: String,
+        history: List<AiMessage>,
+        prompt: String,
+        userMessageId: String,
+        attachedImage: Bitmap? = null,
+    ) {
+        viewModelScope.launch {
+            _agentThinking.value = true
+            try {
+                repository.updateAiMessageStatus(
+                    messageId = userMessageId,
+                    status = "sent",
+                )
+                val result = agent.runAutonomousTurn(
+                    userId = LOCAL_USER_ID,
+                    history = history,
+                    prompt = prompt,
+                    modelOption = _selectedModel.value,
+                    attachedImage = attachedImage,
+                )
+                repository.addAiMessage(
+                    conversationId = conversationId,
+                    role = "assistant",
+                    text = result.text,
+                    status = "delivered",
+                    model = result.modelUsed,
+                    toolCalls = result.toolCalls,
+                    codeBlocks = result.codeBlocks,
+                )
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "AI agent timed out", e)
+                repository.addAiMessage(
+                    conversationId = conversationId,
+                    role = "assistant",
+                    text = "Request timed out. Please retry when your connection stabilizes.",
+                    status = "error",
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "AI agent failed", e)
+                repository.addAiMessage(
+                    conversationId = conversationId,
+                    role = "assistant",
+                    text = "Execution error: ${e.localizedMessage ?: "Unable to reach Gemini AI service."}",
+                    status = "error",
+                )
+            } finally {
+                attachedImage?.recycle()
+                _agentThinking.value = false
+                dispatchingQueuedIds.remove(userMessageId)
+            }
+        }
+    }
+
+    // --- MODULES ---
+
+    fun deleteModule(moduleId: String) {
+        viewModelScope.launch {
+            repository.deleteModule(moduleId).onFailure { e ->
+                _bannerMessage.value = e.localizedMessage ?: "Failed to delete module."
+            }
+        }
+    }
+
+    // --- TASKS ---
+
+    fun cycleTaskStatus(task: AutomationTask) {
+        val nextStatus = when (TaskStatus.fromWire(task.status)) {
+            TaskStatus.QUEUED -> TaskStatus.RUNNING
+            TaskStatus.RUNNING -> TaskStatus.COMPLETED
+            TaskStatus.COMPLETED -> TaskStatus.QUEUED
+            TaskStatus.FAILED -> TaskStatus.QUEUED
+        }
+        viewModelScope.launch {
+            repository.updateAutomationTask(
+                userId = LOCAL_USER_ID,
+                taskId = task.id,
+                status = nextStatus.wireValue,
+            ).onFailure { e ->
+                _bannerMessage.value = e.localizedMessage ?: "Failed to update task."
+            }
+        }
+    }
+
+    fun deleteTask(taskId: String) {
+        viewModelScope.launch {
+            repository.deleteTask(taskId).onFailure { e ->
+                _bannerMessage.value = e.localizedMessage ?: "Failed to delete task."
+            }
+        }
+    }
+
+    fun createManualTask(title: String, details: String) {
+        if (title.isBlank()) return
+        viewModelScope.launch {
+            repository.createAutomationTask(
+                userId = LOCAL_USER_ID,
+                title = title,
+                status = TaskStatus.QUEUED.wireValue,
+                details = details.ifBlank { "Created manually in Tasks Monitor." },
+            ).onFailure { e ->
+                _bannerMessage.value = e.localizedMessage ?: "Failed to create task."
+            }
+        }
+    }
+
+    // --- LOCAL PHONE & CONTACTS ---
+
+    fun registerMyPhone(rawPhone: String) {
+        viewModelScope.launch {
+            _phoneSaving.value = true
+            val profile = (userProfile.value as? UiState.Success)?.data
+            val displayName = profile?.displayName?.ifBlank { "Heaven Architect" } ?: "Heaven Architect"
+            repository.registerPhoneNumber(
+                displayName = displayName,
+                rawPhone = rawPhone,
+            ).onSuccess { normalized ->
+                _bannerMessage.value = "Saved phone $normalized on this device."
+            }.onFailure { e ->
+                _bannerMessage.value = e.localizedMessage ?: "Failed to save phone number."
+            }
+            _phoneSaving.value = false
+        }
+    }
+
+    fun searchOrAddContact(name: String, rawPhone: String) {
+        viewModelScope.launch {
+            _contactSearchState.value = UiState.Loading
+            repository.addOrOpenLocalContactChat(name, rawPhone)
+                .onSuccess { chatId ->
+                    _activeDirectChatId.value = chatId
+                    _contactSearchState.value = null
+                }
+                .onFailure { e ->
+                    _contactSearchState.value = UiState.Error(e.localizedMessage ?: "Invalid phone number.")
+                }
+        }
+    }
+
+    fun selectDirectChat(chatId: String?) {
+        _activeDirectChatId.value = chatId
+    }
+
+    fun sendDirectMessage(chat: DirectChat, text: String) {
+        viewModelScope.launch {
+            val profile = (userProfile.value as? UiState.Success)?.data
+            val myName = profile?.displayName?.ifBlank { "Me" } ?: "Me"
+            repository.sendDirectMessage(
+                chatId = chat.id,
+                senderName = myName,
+                text = text,
+            ).onFailure { e ->
+                _bannerMessage.value = e.localizedMessage ?: "Failed to save message."
+            }
+        }
+    }
+
+    // --- EVENING CHECK-IN & DAILY PLAN ---
+
+    fun updatePlannerSchedule(updated: PlannerPreferences) {
+        prefsStore.save(updated)
+        DailyPlannerScheduler.syncDailySchedules(appContext, updated)
+        val eveningLabel = DailyPlannerScheduler.formatTime(updated.eveningHour, updated.eveningMinute)
+        val morningLabel = DailyPlannerScheduler.formatTime(updated.morningHour, updated.morningMinute)
+        _bannerMessage.value = "Igihe cahinduwe: Umugoroba $eveningLabel · Mugitondo $morningLabel"
+    }
+
+    fun sendTestEveningNotification() {
+        if (!DailyPlannerNotifications.hasNotificationPermission(appContext)) {
+            _bannerMessage.value = "Emera amakuru (Notifications) kugira ikwibutse buri mugoroba."
+            return
+        }
+        DailyPlannerNotifications.showEveningCheckIn(appContext)
+        _bannerMessage.value = "Ubutumwa bwo kumugoroba bwarungitswe."
+    }
+
+    fun submitEveningPlan(rawInstructions: String) {
+        val text = rawInstructions.trim()
+        if (text.isEmpty() || _planningInProgress.value) return
+
+        viewModelScope.launch {
+            _planningInProgress.value = true
+            try {
+                val planned = if (isOnline.value) {
+                    try {
+                        val aiItems = agent.planTomorrowActions(text)
+                        if (aiItems.isNotEmpty()) aiItems else agent.parseFallbackActionsOffline(text)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Falling back to offline planner parser", e)
+                        agent.parseFallbackActionsOffline(text)
+                    }
+                } else {
+                    agent.parseFallbackActionsOffline(text)
+                }
+
+                if (planned.isEmpty()) {
+                    _bannerMessage.value = "Andika n'igikorwa kimwe ushaka gukora ejo."
+                    return@launch
+                }
+
+                repository.saveDailyActions(planned).onSuccess { saved ->
+                    prefsStore.saveLastEveningSummary(text)
+                    saved.forEach { action ->
+                        DailyPlannerScheduler.scheduleAction(appContext, action)
+                        // Also mirror into Tasks monitor so everything stays visible in one place
+                        repository.createAutomationTask(
+                            userId = LOCAL_USER_ID,
+                            title = "${action.scheduledTime} · ${action.title}",
+                            status = TaskStatus.QUEUED.wireValue,
+                            details = action.details,
+                        )
+                    }
+                    _bannerMessage.value = "Ibikorwa ${saved.size} vy'ejo vyabitswe kandi vyashizwe ku gihe."
+                }.onFailure { e ->
+                    _bannerMessage.value = e.localizedMessage ?: "Vyaranse kubika ibikorwa."
+                }
+            } finally {
+                _planningInProgress.value = false
+            }
+        }
+    }
+
+    fun executeDueAiActions() {
+        if (!isOnline.value) return
+        viewModelScope.launch {
+            val due = repository.listDueDailyActions(System.currentTimeMillis())
+                .filter {
+                    DailyActionType.fromWire(it.actionType) == DailyActionType.AI_TASK &&
+                        !executingDailyActionIds.contains(it.id)
+                }
+            for (action in due) {
+                executeAiActionInternal(action)
+            }
+        }
+    }
+
+    fun runDailyActionNow(action: DailyAction) {
+        val type = DailyActionType.fromWire(action.actionType)
+        when (type) {
+            DailyActionType.AI_TASK -> {
+                if (!isOnline.value) {
+                    _bannerMessage.value = "Iki gikorwa ca AI gikeneye internet."
+                    return
+                }
+                viewModelScope.launch { executeAiActionInternal(action) }
+            }
+
+            DailyActionType.SMS_DRAFT,
+            DailyActionType.WHATSAPP_DRAFT,
+            DailyActionType.CALL_REMINDER,
+            DailyActionType.OPEN_URL -> {
+                val opened = PhoneActionLauncher.launch(appContext, action)
+                if (opened) {
+                    viewModelScope.launch {
+                        repository.updateDailyActionStatus(action.id, DailyActionStatus.COMPLETED)
+                    }
+                } else {
+                    _bannerMessage.value = "Ntivyakunze gufungura porogaramu isabwa kuri iyi terefone."
+                }
+            }
+
+            DailyActionType.NOTE_REMINDER -> {
+                viewModelScope.launch {
+                    repository.updateDailyActionStatus(action.id, DailyActionStatus.COMPLETED)
+                }
+            }
+        }
+    }
+
+    private suspend fun executeAiActionInternal(action: DailyAction) {
+        if (executingDailyActionIds.contains(action.id)) return
+        executingDailyActionIds.add(action.id)
+        _executingActionId.value = action.id
+        try {
+            repository.updateDailyActionStatus(action.id, DailyActionStatus.RUNNING)
+            val result = agent.executePlannedAiAction(action)
+            if (result.isNotBlank()) {
+                repository.updateDailyActionResult(action.id, DailyActionStatus.READY, result)
+                DailyPlannerNotifications.showActionReady(
+                    appContext,
+                    action.copy(status = DailyActionStatus.READY.wireValue, aiResult = result),
+                )
+            } else {
+                repository.updateDailyActionStatus(action.id, DailyActionStatus.FAILED)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed executing scheduled AI action ${action.id}", e)
+            repository.updateDailyActionStatus(action.id, DailyActionStatus.FAILED)
+            _bannerMessage.value = "Ikosa mu gukora igikorwa: ${e.localizedMessage ?: "AI ntiyashoboye gushika"}"
+        } finally {
+            executingDailyActionIds.remove(action.id)
+            if (_executingActionId.value == action.id) {
+                _executingActionId.value = null
+            }
+        }
+    }
+
+    fun toggleDailyActionDone(action: DailyAction) {
+        val next = if (DailyActionStatus.fromWire(action.status) == DailyActionStatus.COMPLETED) {
+            DailyActionStatus.SCHEDULED
+        } else {
+            DailyActionStatus.COMPLETED
+        }
+        viewModelScope.launch {
+            repository.updateDailyActionStatus(action.id, next)
+            if (next == DailyActionStatus.COMPLETED) {
+                DailyPlannerScheduler.cancelAction(appContext, action.id)
+            } else {
+                DailyPlannerScheduler.scheduleAction(appContext, action)
+            }
+        }
+    }
+
+    fun deleteDailyAction(actionId: String) {
+        DailyPlannerScheduler.cancelAction(appContext, actionId)
+        viewModelScope.launch {
+            repository.deleteDailyAction(actionId).onFailure { e ->
+                _bannerMessage.value = e.localizedMessage ?: "Ntivyakunze gusiba igikorwa."
+            }
+        }
+    }
+
+    // --- STORY TO FILM STUDIO ---
+
+    fun createStoryFilm(
+        storyPrompt: String,
+        style: String,
+        photoUris: List<Uri> = emptyList(),
+    ) {
+        val cleaned = storyPrompt.trim()
+        if ((cleaned.isEmpty() && photoUris.isEmpty()) || _studioPipeline.value.active) return
+
+        viewModelScope.launch {
+            val projectId = "film_${UUID.randomUUID().toString().take(10)}"
+            _studioPipeline.value = StudioPipelineState(
+                active = true,
+                stageLabel = if (photoUris.isNotEmpty()) {
+                    "Iriko irategura amafoto yawe..."
+                } else {
+                    "Iriko irandika inkuru ya filme..."
+                },
+                progress = 0.08f,
+            )
+            try {
+                // Path A: User selected real photos from Gallery (100% FREE — zero Blaze needed!)
+                if (photoUris.isNotEmpty()) {
+                    val savedPaths = storyMovieAgent.importGalleryPhotos(appContext, projectId, photoUris)
+                    if (savedPaths.isEmpty()) {
+                        _studioPipeline.value = StudioPipelineState(
+                            active = false,
+                            errorMessage = "Ntivyakunze gusoma amafoto watoye muri gallery.",
+                        )
+                        return@launch
+                    }
+
+                    val script = if (isOnline.value) {
+                        _studioPipeline.value = StudioPipelineState(
+                            active = true,
+                            stageLabel = "AI iriko irareba amafoto n'inkuru...",
+                            progress = 0.25f,
+                        )
+                        try {
+                            storyMovieAgent.generateScreenplayForPhotos(
+                                story = cleaned,
+                                style = style,
+                                photoPaths = savedPaths,
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Multimodal script failed; using story text directly", e)
+                            buildOfflinePhotoScript(cleaned, savedPaths)
+                        }
+                    } else {
+                        buildOfflinePhotoScript(cleaned, savedPaths)
+                    }
+
+                    val workingProject = StoryProject(
+                        id = projectId,
+                        title = script.title,
+                        storyPrompt = cleaned,
+                        style = style,
+                        caption = script.caption,
+                        hashtags = script.hashtags,
+                        scenes = script.scenes,
+                        status = StoryProjectStatus.RENDERING_MP4.wireValue,
+                    )
+                    repository.saveStoryProject(workingProject)
+
+                    val rendered = CinematicMp4Renderer.renderStoryToMp4(
+                        context = appContext,
+                        projectId = projectId,
+                        title = workingProject.title,
+                        scenes = script.scenes,
+                        sceneSeconds = appSettings.value.videoSceneSeconds,
+                        fps = appSettings.value.videoFps,
+                        onProgress = { pct ->
+                            _studioPipeline.value = StudioPipelineState(
+                                active = true,
+                                stageLabel = "Iriko irakora Video MP4 (${(pct * 100).toInt()}%)...",
+                                progress = 0.45f + pct * 0.55f,
+                            )
+                        },
+                    )
+
+                    repository.saveStoryProject(
+                        workingProject.copy(
+                            videoPath = rendered.filePath,
+                            videoUri = rendered.galleryUri?.toString().orEmpty(),
+                            status = StoryProjectStatus.READY.wireValue,
+                        )
+                    )
+                    _studioPipeline.value = StudioPipelineState()
+                    _bannerMessage.value = "Filme '${workingProject.title}' MP4 irateguwe!"
+                    return@launch
+                }
+
+                // Path B: No gallery photos — generate scenes with Gemini AI (requires Blaze plan)
+                if (!isOnline.value) {
+                    _studioPipeline.value = StudioPipelineState(
+                        active = false,
+                        errorMessage = "Internet irakenewe kugira AI ikore inkuru n'amafoto ya filme.",
+                    )
+                    return@launch
+                }
+
+                val script = storyMovieAgent.generateScreenplay(cleaned, style)
+                var workingProject = StoryProject(
+                    id = projectId,
+                    title = script.title,
+                    storyPrompt = cleaned,
+                    style = style,
+                    caption = script.caption,
+                    hashtags = script.hashtags,
+                    scenes = script.scenes,
+                    status = StoryProjectStatus.GENERATING_FRAMES.wireValue,
+                )
+                repository.saveStoryProject(workingProject)
+
+                val updatedScenes = script.scenes.toMutableList()
+                val totalScenes = updatedScenes.size.coerceAtLeast(1)
+                var imageError: String? = null
+
+                for (i in updatedScenes.indices) {
+                    val scene = updatedScenes[i]
+                    val stageFraction = 0.15f + (i.toFloat() / totalScenes.toFloat()) * 0.55f
+                    _studioPipeline.value = StudioPipelineState(
+                        active = true,
+                        stageLabel = "Ifoto ${i + 1}/$totalScenes (AI Cinema)...",
+                        progress = stageFraction,
+                    )
+                    try {
+                        val path = storyMovieAgent.generateSceneImage(
+                            context = appContext,
+                            projectId = projectId,
+                            scene = scene,
+                            style = style,
+                        )
+                        updatedScenes[i] = scene.copy(imagePath = path)
+                        workingProject = workingProject.copy(scenes = updatedScenes.toList())
+                        repository.saveStoryProject(workingProject)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Scene image generation failed on scene ${scene.sceneNumber}", e)
+                        imageError = e.localizedMessage ?: "AI image generation failed."
+                        break
+                    }
+                }
+
+                val readyFrames = updatedScenes.count { it.imagePath.isNotBlank() && File(it.imagePath).exists() }
+                if (readyFrames == 0) {
+                    val msg = buildString {
+                        append("Inkuru n'ibice vyayo vyabitswe, ariko gukora amafoto ya AI vyanse: ")
+                        append(imageError ?: "No images generated.")
+                        append(" (Gemini image generation requires Firebase Blaze plan / active quota.)")
+                    }
+                    repository.saveStoryProject(
+                        workingProject.copy(status = StoryProjectStatus.FAILED.wireValue)
+                    )
+                    _studioPipeline.value = StudioPipelineState(
+                        active = false,
+                        errorMessage = msg,
+                    )
+                    return@launch
+                }
+
+                _studioPipeline.value = StudioPipelineState(
+                    active = true,
+                    stageLabel = "Iriko irakora Video MP4...",
+                    progress = 0.72f,
+                )
+                workingProject = workingProject.copy(status = StoryProjectStatus.RENDERING_MP4.wireValue)
+                repository.saveStoryProject(workingProject)
+
+                val rendered = CinematicMp4Renderer.renderStoryToMp4(
+                    context = appContext,
+                    projectId = projectId,
+                    title = workingProject.title,
+                    scenes = updatedScenes,
+                    sceneSeconds = appSettings.value.videoSceneSeconds,
+                    fps = appSettings.value.videoFps,
+                    onProgress = { renderPct ->
+                        _studioPipeline.value = StudioPipelineState(
+                            active = true,
+                            stageLabel = "Iriko irakora Video MP4 (${(renderPct * 100).toInt()}%)...",
+                            progress = 0.72f + renderPct * 0.28f,
+                        )
+                    },
+                )
+
+                repository.saveStoryProject(
+                    workingProject.copy(
+                        scenes = updatedScenes.toList(),
+                        videoPath = rendered.filePath,
+                        videoUri = rendered.galleryUri?.toString().orEmpty(),
+                        status = StoryProjectStatus.READY.wireValue,
+                    )
+                )
+
+                _studioPipeline.value = StudioPipelineState(
+                    active = false,
+                    errorMessage = imageError?.let { "Video yakozwe ku bice $readyFrames/$totalScenes. Ikosa ku kindi gice: $it" },
+                )
+                _bannerMessage.value = "Filme '${workingProject.title}' MP4 irateguwe!"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Story film creation failed", e)
+                _studioPipeline.value = StudioPipelineState(
+                    active = false,
+                    errorMessage = e.localizedMessage ?: "Vyaranse gukora filme.",
+                )
+            }
+        }
+    }
+
+    fun attachGalleryPhotosAndRender(project: StoryProject, photoUris: List<Uri>) {
+        if (photoUris.isEmpty() || _studioPipeline.value.active) return
+        viewModelScope.launch {
+            _studioPipeline.value = StudioPipelineState(
+                active = true,
+                stageLabel = "Iriko irashira amafoto muri filme...",
+                progress = 0.12f,
+            )
+            try {
+                val savedPaths = storyMovieAgent.importGalleryPhotos(appContext, project.id, photoUris)
+                if (savedPaths.isEmpty()) {
+                    _studioPipeline.value = StudioPipelineState(
+                        active = false,
+                        errorMessage = "Ntivyakunze gusoma amafoto watoye muri gallery.",
+                    )
+                    return@launch
+                }
+
+                val updatedScenes = savedPaths.mapIndexed { idx, path ->
+                    val existing = project.scenes.getOrNull(idx)
+                    com.example.data.StoryScene(
+                        sceneNumber = idx + 1,
+                        title = existing?.title?.ifBlank { "Scene ${idx + 1}" } ?: "Scene ${idx + 1}",
+                        narration = existing?.narration.orEmpty().ifBlank {
+                            if (idx == 0) project.storyPrompt.take(100) else ""
+                        },
+                        cameraDirection = existing?.cameraDirection.orEmpty(),
+                        visualPrompt = existing?.visualPrompt.orEmpty(),
+                        imagePath = path,
+                    )
+                }
+
+                val updatedProject = project.copy(
+                    scenes = updatedScenes,
+                    status = StoryProjectStatus.RENDERING_MP4.wireValue,
+                )
+                repository.saveStoryProject(updatedProject)
+
+                val rendered = CinematicMp4Renderer.renderStoryToMp4(
+                    context = appContext,
+                    projectId = project.id,
+                    title = updatedProject.title,
+                    scenes = updatedScenes,
+                    sceneSeconds = appSettings.value.videoSceneSeconds,
+                    fps = appSettings.value.videoFps,
+                    onProgress = { pct ->
+                        _studioPipeline.value = StudioPipelineState(
+                            active = true,
+                            stageLabel = "Iriko irakora Video MP4 (${(pct * 100).toInt()}%)...",
+                            progress = 0.2f + pct * 0.8f,
+                        )
+                    },
+                )
+                repository.saveStoryProject(
+                    updatedProject.copy(
+                        videoPath = rendered.filePath,
+                        videoUri = rendered.galleryUri?.toString().orEmpty(),
+                        status = StoryProjectStatus.READY.wireValue,
+                    )
+                )
+                _studioPipeline.value = StudioPipelineState()
+                _bannerMessage.value = "Video MP4 ya '${updatedProject.title}' irateguwe!"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Attaching gallery photos failed", e)
+                _studioPipeline.value = StudioPipelineState(
+                    active = false,
+                    errorMessage = e.localizedMessage ?: "Vyaranse gukora MP4.",
+                )
+            }
+        }
+    }
+
+    private fun buildOfflinePhotoScript(
+        story: String,
+        photoPaths: List<String>,
+    ): com.example.studio.StoryScriptResult {
+        val parts = story.split(Regex("(?<=\\.)\\s+|\\n+"))
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+        val title = story.take(36).ifBlank { "Forever Heaven Film" }
+        val scenes = photoPaths.mapIndexed { idx, path ->
+            com.example.data.StoryScene(
+                sceneNumber = idx + 1,
+                title = "Scene ${idx + 1}",
+                narration = parts.getOrNull(idx).orEmpty().take(110),
+                imagePath = path,
+            )
+        }
+        return com.example.studio.StoryScriptResult(
+            title = title,
+            caption = story.take(300),
+            hashtags = "#ForeverHeaven8 #StoryFilm",
+            scenes = scenes,
+        )
+    }
+
+    fun renderExistingProjectMp4(project: StoryProject) {
+        if (_studioPipeline.value.active) return
+        viewModelScope.launch {
+            _studioPipeline.value = StudioPipelineState(
+                active = true,
+                stageLabel = "Iriko irakora Video MP4...",
+                progress = 0.1f,
+            )
+            try {
+                val rendered = CinematicMp4Renderer.renderStoryToMp4(
+                    context = appContext,
+                    projectId = project.id,
+                    title = project.title,
+                    scenes = project.scenes,
+                    sceneSeconds = appSettings.value.videoSceneSeconds,
+                    fps = appSettings.value.videoFps,
+                    onProgress = { pct ->
+                        _studioPipeline.value = StudioPipelineState(
+                            active = true,
+                            stageLabel = "Iriko irakora Video MP4 (${(pct * 100).toInt()}%)...",
+                            progress = pct,
+                        )
+                    },
+                )
+                repository.saveStoryProject(
+                    project.copy(
+                        videoPath = rendered.filePath,
+                        videoUri = rendered.galleryUri?.toString().orEmpty(),
+                        status = StoryProjectStatus.READY.wireValue,
+                    )
+                )
+                _studioPipeline.value = StudioPipelineState()
+                _bannerMessage.value = "Video MP4 ya '${project.title}' irateguwe!"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Re-render MP4 failed", e)
+                _studioPipeline.value = StudioPipelineState(
+                    active = false,
+                    errorMessage = e.localizedMessage ?: "Vyaranse gukora MP4.",
+                )
+            }
+        }
+    }
+
+    fun updateStorySocialStats(projectId: String, likesCount: Int, viewsCount: Int, notes: String) {
+        viewModelScope.launch {
+            repository.updateStorySocialStats(projectId, likesCount, viewsCount, notes)
+                .onSuccess {
+                    _bannerMessage.value = "Ama likes yabitswe ($likesCount likes · $viewsCount views)."
+                }
+                .onFailure { e ->
+                    _bannerMessage.value = e.localizedMessage ?: "Ntivyakunze kubika."
+                }
+        }
+    }
+
+    fun deleteStoryProject(projectId: String) {
+        viewModelScope.launch {
+            val existing = repository.getStoryProject(projectId)
+            repository.deleteStoryProject(projectId).onSuccess {
+                existing?.videoPath?.takeIf { it.isNotBlank() }?.let { runCatching { File(it).delete() } }
+                runCatching { File(appContext.filesDir, "story_frames/$projectId").deleteRecursively() }
+            }
+        }
+    }
+
+    fun clearStudioError() {
+        _studioPipeline.value = _studioPipeline.value.copy(errorMessage = null)
+    }
+
+    fun clearBanner() {
+        _bannerMessage.value = null
+    }
+}

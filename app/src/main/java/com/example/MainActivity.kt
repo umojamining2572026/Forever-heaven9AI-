@@ -1,0 +1,143 @@
+package com.example
+
+import android.content.Intent
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.ai.ForeverHeavenAgent
+import com.example.data.NetworkMonitor
+import com.example.data.PlannerPreferencesStore
+import com.example.data.WorkspaceRepository
+import com.example.data.configureAppCheck
+import com.example.data.local.LocalWorkspaceDatabase
+import com.example.planner.DailyPlannerNotifications
+import com.example.planner.DailyPlannerScheduler
+import com.example.ui.WorkspaceViewModel
+import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.MainWorkspaceScreen
+import com.example.ui.theme.ForeverHeavenTheme
+
+import android.view.KeyEvent
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.AppSettingsStore
+
+class MainActivity : ComponentActivity() {
+    private var openPlannerRequested by mutableStateOf(false)
+    private var sideButtonPressCount by mutableIntStateOf(0)
+    private var recorderSideButtonActive = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        // STEP 1: Configure App Check with launch intent BEFORE Compose UI, ViewModels, or Firebase AI calls.
+        configureAppCheck(this, intent)
+
+        // STEP 2: Ensure notification channels & daily check-in schedule are registered.
+        DailyPlannerNotifications.ensureChannels(this)
+        DailyPlannerScheduler.syncDailySchedules(this, PlannerPreferencesStore(this).current())
+        openPlannerRequested = intent?.getBooleanExtra(DailyPlannerNotifications.EXTRA_OPEN_PLANNER, false) == true
+
+        // STEP 3: Enable edge-to-edge rendering.
+        enableEdgeToEdge()
+
+        // STEP 4: Render PIN-gated Compose root.
+        setContent {
+            ForeverHeavenTheme {
+                val appSettingsStore = remember { AppSettingsStore(applicationContext) }
+                AppContent(
+                    appSettingsStore = appSettingsStore,
+                    openPlannerOnLaunch = openPlannerRequested,
+                    onPlannerLaunchHandled = { openPlannerRequested = false },
+                    sideButtonPressCount = sideButtonPressCount,
+                    onRecorderSideButtonActive = { active -> recorderSideButtonActive = active },
+                )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(DailyPlannerNotifications.EXTRA_OPEN_PLANNER, false)) {
+            openPlannerRequested = true
+        }
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (
+            recorderSideButtonActive &&
+            event?.repeatCount == 0 &&
+            (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)
+        ) {
+            sideButtonPressCount += 1
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+}
+
+@Composable
+private fun AppContent(
+    appSettingsStore: AppSettingsStore,
+    openPlannerOnLaunch: Boolean,
+    onPlannerLaunchHandled: () -> Unit,
+    sideButtonPressCount: Int,
+    onRecorderSideButtonActive: (Boolean) -> Unit,
+) {
+    var isUnlocked by rememberSaveable { mutableStateOf(false) }
+    val appSettings by appSettingsStore.settings.collectAsStateWithLifecycle()
+
+    if (!isUnlocked) {
+        onRecorderSideButtonActive(false)
+        AuthScreen(
+            customPhotoPath = appSettings.customPhotoPath,
+            onUnlocked = { isUnlocked = true },
+        )
+    } else {
+        val viewModel: WorkspaceViewModel = viewModel(
+            factory = viewModelFactory {
+                initializer {
+                    val app = checkNotNull(this[APPLICATION_KEY]) {
+                        "APPLICATION_KEY missing from CreationExtras"
+                    }
+                    val db = LocalWorkspaceDatabase.getInstance(app)
+                    val repository = WorkspaceRepository(dao = db.dao())
+                    val agent = ForeverHeavenAgent(repository = repository)
+                    val networkMonitor = NetworkMonitor(context = app)
+                    val prefsStore = PlannerPreferencesStore(context = app)
+                    WorkspaceViewModel(
+                        appContext = app,
+                        repository = repository,
+                        agent = agent,
+                        networkMonitor = networkMonitor,
+                        prefsStore = prefsStore,
+                        appSettingsStore = appSettingsStore,
+                    )
+                }
+            }
+        )
+        MainWorkspaceScreen(
+            viewModel = viewModel,
+            onLockApp = {
+                onRecorderSideButtonActive(false)
+                isUnlocked = false
+            },
+            openPlannerOnLaunch = openPlannerOnLaunch,
+            onPlannerLaunchHandled = onPlannerLaunchHandled,
+            sideButtonPressCount = sideButtonPressCount,
+            onRecorderSideButtonActive = onRecorderSideButtonActive,
+        )
+    }
+}

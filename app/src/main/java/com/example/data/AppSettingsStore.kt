@@ -1,0 +1,128 @@
+package com.example.data
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import com.example.ai.GeneratedImageAspect
+import java.io.File
+import java.io.FileOutputStream
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+
+data class AppSettings(
+    val customPhotoPath: String = "",
+    val defaultAiModelId: String = AgentModelOption.HYDROGEN.modelId,
+    val ttsSpeechRate: Float = 1.0f,
+    val videoSceneSeconds: Float = 4.0f,
+    val videoFps: Int = 15,
+    val audioBitrateKbps: Int = 96,
+    val animationSpeedFactor: Float = 1.0f,
+    val defaultImageAspect: String = GeneratedImageAspect.SQUARE.wireValue,
+)
+
+class AppSettingsStore(private val context: Context) {
+    private val prefs = context.getSharedPreferences("fh8_app_settings", Context.MODE_PRIVATE)
+
+    private val _settings = MutableStateFlow(load())
+    val settings: StateFlow<AppSettings> = _settings.asStateFlow()
+
+    fun current(): AppSettings = _settings.value
+
+    private fun load(): AppSettings {
+        val rawPath = prefs.getString(KEY_CUSTOM_PHOTO_PATH, "").orEmpty()
+        val validPath = if (rawPath.isNotBlank() && File(rawPath).exists()) rawPath else ""
+        return AppSettings(
+            customPhotoPath = validPath,
+            defaultAiModelId = prefs.getString(KEY_DEFAULT_AI_MODEL, AgentModelOption.HYDROGEN.modelId)
+                ?: AgentModelOption.HYDROGEN.modelId,
+            ttsSpeechRate = prefs.getFloat(KEY_TTS_RATE, 1.0f).coerceIn(0.5f, 2.0f),
+            videoSceneSeconds = prefs.getFloat(KEY_VIDEO_SCENE_SEC, 4.0f).coerceIn(2.0f, 8.0f),
+            videoFps = prefs.getInt(KEY_VIDEO_FPS, 15).let { if (it in listOf(12, 15, 24)) it else 15 },
+            audioBitrateKbps = prefs.getInt(KEY_AUDIO_BITRATE, 96).let { if (it in listOf(64, 96, 192)) it else 96 },
+            animationSpeedFactor = prefs.getFloat(KEY_ANIM_SPEED, 1.0f).coerceIn(0.5f, 1.5f),
+            defaultImageAspect = prefs.getString(KEY_IMAGE_ASPECT, GeneratedImageAspect.SQUARE.wireValue)
+                ?: GeneratedImageAspect.SQUARE.wireValue,
+        )
+    }
+
+    fun update(transform: (AppSettings) -> AppSettings) {
+        val raw = transform(_settings.value)
+        val updated = raw.copy(
+            ttsSpeechRate = raw.ttsSpeechRate.coerceIn(0.5f, 2.0f),
+            videoSceneSeconds = raw.videoSceneSeconds.coerceIn(2.0f, 8.0f),
+            videoFps = raw.videoFps.let { if (it in listOf(12, 15, 24)) it else 15 },
+            audioBitrateKbps = raw.audioBitrateKbps.let { if (it in listOf(64, 96, 192)) it else 96 },
+            animationSpeedFactor = raw.animationSpeedFactor.coerceIn(0.5f, 1.5f),
+        )
+        prefs.edit()
+            .putString(KEY_CUSTOM_PHOTO_PATH, updated.customPhotoPath)
+            .putString(KEY_DEFAULT_AI_MODEL, updated.defaultAiModelId)
+            .putFloat(KEY_TTS_RATE, updated.ttsSpeechRate)
+            .putFloat(KEY_VIDEO_SCENE_SEC, updated.videoSceneSeconds)
+            .putInt(KEY_VIDEO_FPS, updated.videoFps)
+            .putInt(KEY_AUDIO_BITRATE, updated.audioBitrateKbps)
+            .putFloat(KEY_ANIM_SPEED, updated.animationSpeedFactor)
+            .putString(KEY_IMAGE_ASPECT, updated.defaultImageAspect)
+            .apply()
+        _settings.value = updated
+    }
+
+    suspend fun setCustomPhotoFromUri(uri: Uri): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, bounds)
+            }
+            require(bounds.outWidth > 0 && bounds.outHeight > 0) {
+                "Ntivyakunze gusoma iyi foto."
+            }
+            var sampleSize = 1
+            val longest = maxOf(bounds.outWidth, bounds.outHeight)
+            while (longest / sampleSize > 1024) sampleSize *= 2
+            val bmp = context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, BitmapFactory.Options().apply { inSampleSize = sampleSize })
+            } ?: throw IllegalStateException("Ntivyakunze gufungura iyi foto.")
+            try {
+                val dir = File(context.filesDir, "branding").apply { mkdirs() }
+                // Use unique timestamped filename so Coil refreshes immediately without stale cache
+                dir.listFiles()?.forEach { runCatching { it.delete() } }
+                val outFile = File(dir, "app_cover_${System.currentTimeMillis()}.jpg")
+                FileOutputStream(outFile).use { fos ->
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 92, fos)
+                }
+                update { it.copy(customPhotoPath = outFile.absolutePath) }
+                outFile.absolutePath
+            } finally {
+                bmp.recycle()
+            }
+        }
+    }
+
+    fun resetCustomPhoto() {
+        val existing = _settings.value.customPhotoPath
+        if (existing.isNotBlank()) runCatching { File(existing).delete() }
+        update { it.copy(customPhotoPath = "") }
+    }
+
+    fun resetAllDefaults() {
+        resetCustomPhoto()
+        val defaults = AppSettings()
+        prefs.edit().clear().apply()
+        _settings.value = defaults
+    }
+
+    companion object {
+        private const val KEY_CUSTOM_PHOTO_PATH = "custom_photo_path"
+        private const val KEY_DEFAULT_AI_MODEL = "default_ai_model"
+        private const val KEY_TTS_RATE = "tts_rate"
+        private const val KEY_VIDEO_SCENE_SEC = "video_scene_sec"
+        private const val KEY_VIDEO_FPS = "video_fps"
+        private const val KEY_AUDIO_BITRATE = "audio_bitrate"
+        private const val KEY_ANIM_SPEED = "anim_speed"
+        private const val KEY_IMAGE_ASPECT = "image_aspect"
+    }
+}

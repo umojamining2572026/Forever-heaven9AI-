@@ -1,0 +1,6 @@
+{
+  "name": "Forever Heaven 8",
+  "description": "PIN-locked local AI workspace with Gemini multimodal console, voice input and read-aloud, evening-to-morning daily planner, Story-to-MP4 film studio with gallery photos, code modules, and local contacts.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
