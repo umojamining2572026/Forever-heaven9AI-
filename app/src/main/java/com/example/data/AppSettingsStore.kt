@@ -18,15 +18,29 @@ data class AppSettings(
     val customPhotoPath: String = "",
     val defaultAiModelId: String = AgentModelOption.HYDROGEN.modelId,
     val ttsSpeechRate: Float = 1.0f,
-    val videoSceneSeconds: Float = 4.0f,
-    val videoFps: Int = 15,
+    val videoSceneSeconds: Float = 4.2f,
+    val videoFps: Int = 24,
     val audioBitrateKbps: Int = 96,
     val animationSpeedFactor: Float = 1.0f,
     val defaultImageAspect: String = GeneratedImageAspect.SQUARE.wireValue,
     val renderBackendUrl: String = BuildConfig.RENDER_BACKEND_URL.trim().trimEnd('/'),
     val proactiveOverlayEnabled: Boolean = true,
     val appLanguage: String = "rn",
-)
+    val autoReplyWhileAwayEnabled: Boolean = false,
+    val allowedSocialApps: Set<String> = DEFAULT_SOCIAL_APPS,
+    val awayReplyNote: String = "",
+) {
+    companion object {
+        val DEFAULT_SOCIAL_APPS: Set<String> = setOf(
+            "whatsapp",
+            "messenger",
+            "facebook",
+            "instagram",
+            "sms",
+            "telegram",
+        )
+    }
+}
 
 class AppSettingsStore(private val context: Context) {
     private val prefs = context.getSharedPreferences("fh8_app_settings", Context.MODE_PRIVATE)
@@ -56,6 +70,11 @@ class AppSettingsStore(private val context: Context) {
                 ?: BuildConfig.RENDER_BACKEND_URL.trim().trimEnd('/'),
             proactiveOverlayEnabled = prefs.getBoolean(KEY_PROACTIVE_OVERLAY, true),
             appLanguage = prefs.getString(KEY_APP_LANGUAGE, "rn") ?: "rn",
+            autoReplyWhileAwayEnabled = prefs.getBoolean(KEY_AUTO_REPLY_AWAY, false),
+            allowedSocialApps = prefs.getStringSet(KEY_ALLOWED_SOCIAL_APPS, null)
+                ?.toSet()
+                ?: AppSettings.DEFAULT_SOCIAL_APPS,
+            awayReplyNote = prefs.getString(KEY_AWAY_REPLY_NOTE, "").orEmpty(),
         )
     }
 
@@ -80,6 +99,9 @@ class AppSettingsStore(private val context: Context) {
             .putString(KEY_RENDER_BACKEND_URL, updated.renderBackendUrl.trim().trimEnd('/'))
             .putBoolean(KEY_PROACTIVE_OVERLAY, updated.proactiveOverlayEnabled)
             .putString(KEY_APP_LANGUAGE, updated.appLanguage)
+            .putBoolean(KEY_AUTO_REPLY_AWAY, updated.autoReplyWhileAwayEnabled)
+            .putStringSet(KEY_ALLOWED_SOCIAL_APPS, updated.allowedSocialApps)
+            .putString(KEY_AWAY_REPLY_NOTE, updated.awayReplyNote.take(180))
             .apply()
         _settings.value = updated
     }
@@ -140,5 +162,8 @@ class AppSettingsStore(private val context: Context) {
         private const val KEY_RENDER_BACKEND_URL = "render_backend_url"
         private const val KEY_PROACTIVE_OVERLAY = "proactive_overlay_enabled"
         private const val KEY_APP_LANGUAGE = "app_language"
+        private const val KEY_AUTO_REPLY_AWAY = "auto_reply_while_away"
+        private const val KEY_ALLOWED_SOCIAL_APPS = "allowed_social_apps"
+        private const val KEY_AWAY_REPLY_NOTE = "away_reply_note"
     }
 }

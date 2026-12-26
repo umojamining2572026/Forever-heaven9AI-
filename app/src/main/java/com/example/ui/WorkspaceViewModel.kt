@@ -52,9 +52,12 @@ import com.example.planner.DailyPlannerScheduler
 import com.example.planner.PhoneActionLauncher
 import com.example.social.SocialBackendClient
 import com.example.studio.CinematicMp4Renderer
+import com.example.studio.SoundtrackMood
 import com.example.studio.StoryMovieAgent
+import com.example.studio.VideoAspectPreset
 import com.example.ui.screens.StudioPipelineState
 import java.io.File
+import java.net.UnknownHostException
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -70,6 +73,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 
 private const val TAG = "WorkspaceViewModel"
 private const val STOP_TIMEOUT_MS = 5000L
@@ -907,9 +911,13 @@ class WorkspaceViewModel(
         storyPrompt: String,
         style: String,
         photoUris: List<Uri> = emptyList(),
+        aspectPreset: VideoAspectPreset = VideoAspectPreset.CINEMA_16_9,
+        soundtrackMood: SoundtrackMood = SoundtrackMood.EPIC_DRAMA,
     ) {
         val cleaned = storyPrompt.trim()
         if ((cleaned.isEmpty() && photoUris.isEmpty()) || _studioPipeline.value.active) return
+        val directorName = (userProfile.value as? UiState.Success)?.data?.displayName
+            ?.trim()?.ifBlank { "Delphine" } ?: "Delphine"
 
         viewModelScope.launch {
             val projectId = "film_${UUID.randomUUID().toString().take(10)}"
@@ -973,13 +981,22 @@ class WorkspaceViewModel(
                         projectId = projectId,
                         title = workingProject.title,
                         scenes = script.scenes,
+                        style = style,
                         sceneSeconds = appSettings.value.videoSceneSeconds,
                         fps = appSettings.value.videoFps,
+                        aspectPreset = aspectPreset,
+                        soundtrackMood = soundtrackMood,
+                        directorName = directorName,
                         onProgress = { pct ->
+                            val label = when {
+                                pct < 0.88f -> "Iriko irakora Filme HD (${(pct * 100).toInt()}%)..."
+                                pct < 0.96f -> "Iriko irashiramwo umuziki wa cinema..."
+                                else -> "Iriko irabika Filme muri Gallery..."
+                            }
                             _studioPipeline.value = StudioPipelineState(
                                 active = true,
-                                stageLabel = "Iriko irakora Video MP4 (${(pct * 100).toInt()}%)...",
-                                progress = 0.45f + pct * 0.55f,
+                                stageLabel = label,
+                                progress = 0.40f + pct * 0.60f,
                             )
                         },
                     )
@@ -1079,13 +1096,22 @@ class WorkspaceViewModel(
                     projectId = projectId,
                     title = workingProject.title,
                     scenes = updatedScenes,
+                    style = style,
                     sceneSeconds = appSettings.value.videoSceneSeconds,
                     fps = appSettings.value.videoFps,
+                    aspectPreset = aspectPreset,
+                    soundtrackMood = soundtrackMood,
+                    directorName = directorName,
                     onProgress = { renderPct ->
+                        val label = when {
+                            renderPct < 0.88f -> "Iriko irakora Filme HD (${(renderPct * 100).toInt()}%)..."
+                            renderPct < 0.96f -> "Iriko irashiramwo umuziki wa cinema..."
+                            else -> "Iriko irabika Filme muri Gallery..."
+                        }
                         _studioPipeline.value = StudioPipelineState(
                             active = true,
-                            stageLabel = "Iriko irakora Video MP4 (${(renderPct * 100).toInt()}%)...",
-                            progress = 0.72f + renderPct * 0.28f,
+                            stageLabel = label,
+                            progress = 0.70f + renderPct * 0.30f,
                         )
                     },
                 )
@@ -1106,6 +1132,12 @@ class WorkspaceViewModel(
                 _bannerMessage.value = "Filme '${workingProject.title}' MP4 irateguwe!"
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: UnknownHostException) {
+                Log.e(TAG, "Cannot resolve Render backend host", e)
+                _studioPipeline.value = StudioPipelineState(
+                    active = false,
+                    errorMessage = "Internet canke Render Backend URL ntiriko iraboneka (${e.localizedMessage}). Suzuma Wi-Fi/Data canke Settings → Render Backend URL, canke utore amafoto kuri Gallery kugira ukore filme offline!",
+                )
             } catch (e: Exception) {
                 Log.e(TAG, "Story film creation failed", e)
                 _studioPipeline.value = StudioPipelineState(
@@ -1154,17 +1186,26 @@ class WorkspaceViewModel(
                 )
                 repository.saveStoryProject(updatedProject)
 
+                val directorName = (userProfile.value as? UiState.Success)?.data?.displayName
+                    ?.trim()?.ifBlank { "Delphine" } ?: "Delphine"
                 val rendered = CinematicMp4Renderer.renderStoryToMp4(
                     context = appContext,
                     projectId = project.id,
                     title = updatedProject.title,
                     scenes = updatedScenes,
+                    style = updatedProject.style,
                     sceneSeconds = appSettings.value.videoSceneSeconds,
                     fps = appSettings.value.videoFps,
+                    directorName = directorName,
                     onProgress = { pct ->
+                        val label = when {
+                            pct < 0.88f -> "Iriko irakora Filme HD (${(pct * 100).toInt()}%)..."
+                            pct < 0.96f -> "Iriko irashiramwo umuziki wa cinema..."
+                            else -> "Iriko irabika Filme muri Gallery..."
+                        }
                         _studioPipeline.value = StudioPipelineState(
                             active = true,
-                            stageLabel = "Iriko irakora Video MP4 (${(pct * 100).toInt()}%)...",
+                            stageLabel = label,
                             progress = 0.2f + pct * 0.8f,
                         )
                     },
@@ -1223,17 +1264,26 @@ class WorkspaceViewModel(
                 progress = 0.1f,
             )
             try {
+                val directorName = (userProfile.value as? UiState.Success)?.data?.displayName
+                    ?.trim()?.ifBlank { "Delphine" } ?: "Delphine"
                 val rendered = CinematicMp4Renderer.renderStoryToMp4(
                     context = appContext,
                     projectId = project.id,
                     title = project.title,
                     scenes = project.scenes,
+                    style = project.style,
                     sceneSeconds = appSettings.value.videoSceneSeconds,
                     fps = appSettings.value.videoFps,
+                    directorName = directorName,
                     onProgress = { pct ->
+                        val label = when {
+                            pct < 0.88f -> "Iriko irakora Filme HD (${(pct * 100).toInt()}%)..."
+                            pct < 0.96f -> "Iriko irashiramwo umuziki wa cinema..."
+                            else -> "Iriko irabika Filme muri Gallery..."
+                        }
                         _studioPipeline.value = StudioPipelineState(
                             active = true,
-                            stageLabel = "Iriko irakora Video MP4 (${(pct * 100).toInt()}%)...",
+                            stageLabel = label,
                             progress = pct,
                         )
                     },
@@ -1558,6 +1608,31 @@ class WorkspaceViewModel(
             "Nafunguye \"$clean\" kuri YouTube."
         } else {
             "Ntivyakunze gufungura YouTube."
+        }
+    }
+
+    suspend fun draftSocialReply(
+        appLabel: String,
+        sender: String,
+        message: String,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val awayNote = appSettings.value.awayReplyNote.trim()
+            val extraNote = if (awayNote.isNotBlank()) "\nOwner's away note: \"$awayNote\"." else ""
+            val prompt = buildString {
+                append("You are Dolphin AI drafting a reply for Delphine.\n")
+                append("App: $appLabel | Sender: $sender\n")
+                append("Incoming message: \"$message\"$extraNote\n")
+                append("Write ONLY a polite, warm, natural 1-sentence reply (max 30 words) in the SAME language as the incoming message (default to Kirundi if unclear). Do not include quotes or prefixes.")
+            }
+            val payload = JSONObject().apply {
+                put("prompt", prompt)
+                put("model", appSettings.value.defaultAiModelId)
+            }
+            val raw = backendClient.postJson(RenderBackendClient.CHAT_ENDPOINT, payload, readTimeoutMs = 20_000)
+            val reply = RenderBackendClient.extractTextFromResponse(raw).trim().trim('"').take(240)
+            require(reply.isNotBlank()) { "AI ntiyashoboye gutegura igisubizo." }
+            reply
         }
     }
 

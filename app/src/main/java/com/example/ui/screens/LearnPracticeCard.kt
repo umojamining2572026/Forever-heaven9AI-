@@ -15,11 +15,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Lightbulb
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Send
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -31,6 +35,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -68,11 +73,15 @@ fun LearnPracticeCard(
     onCompleteSession: (scorePercent: Int) -> Unit,
     onCloseSession: () -> Unit,
     lastAwardedXp: Int?,
+    speakingKey: String? = null,
+    onToggleSpeak: (key: String, text: String) -> Unit = { _, _ -> },
 ) {
     var currentIndex by remember(session) { mutableIntStateOf(0) }
     var totalScorePoints by remember(session) { mutableIntStateOf(0) }
+    var answeredCount by remember(session) { mutableIntStateOf(0) }
     var selectedOptionIndex by remember(session, currentIndex) { mutableStateOf<Int?>(null) }
     var openDraft by remember(session, currentIndex) { mutableStateOf("") }
+    var showSampleHint by remember(session, currentIndex) { mutableStateOf(false) }
     var finishedScore by remember(session) { mutableStateOf<Int?>(null) }
 
     Surface(
@@ -98,8 +107,13 @@ fun LearnPracticeCard(
                         style = MaterialTheme.typography.titleMedium,
                         color = Cyan400,
                     )
+                    val runningPct = if (answeredCount > 0) (totalScorePoints / answeredCount).coerceIn(0, 100) else null
                     Text(
-                        text = session.topic,
+                        text = if (runningPct != null) {
+                            "${session.topic} · Amanota: $runningPct%"
+                        } else {
+                            session.topic
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -142,12 +156,10 @@ fun LearnPracticeCard(
                             fontFamily = JetBrainsMonoFontFamily,
                         )
                         Text(
-                            text = if (pct >= 75) {
-                                "Vyiza cane cane! Uratera imbere rwose."
-                            } else if (pct >= 50) {
-                                "Wagerageje neza! Subira umenyereze ejo uzorushaho."
-                            } else {
-                                "Ntucike intege! Subira usome isomo hama wongere."
+                            text = when {
+                                pct >= 85 -> "Wabikoze neza cane! Uri imbere rwose."
+                                pct >= 60 -> "Vyiza! Subira umenyereze ejo uzoshika kuri 100%."
+                                else -> "Ntucike intege! Subira usome insiguro hama wongere."
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface,
@@ -211,21 +223,41 @@ fun LearnPracticeCard(
                     .clip(RoundedCornerShape(999.dp)),
             )
 
-            Text(
-                text = q.prompt,
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
+            // Question row with crisp DolphinVoiceEngine audio read-aloud
+            val qSpeakKey = "practice_q_${currentIndex}"
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = q.prompt,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(
+                    onClick = { onToggleSpeak(qSpeakKey, q.prompt) },
+                    modifier = Modifier.testTag("practice_speak_question_button"),
+                ) {
+                    Icon(
+                        imageVector = if (speakingKey == qSpeakKey) Icons.Rounded.Stop else Icons.AutoMirrored.Rounded.VolumeUp,
+                        contentDescription = if (speakingKey == qSpeakKey) "Hagarika ijwi" else "Umva ikibazo",
+                        tint = if (speakingKey == qSpeakKey) Rose400 else Cyan400,
+                    )
+                }
+            }
 
             val canAdvance: Boolean
             val pointsForThisQuestion: Int
 
             if (q.type == "mcq") {
+                val safeCorrectIdx = q.correctIndex.coerceIn(0, (q.options.size - 1).coerceAtLeast(0))
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     q.options.forEachIndexed { idx, opt ->
                         val picked = selectedOptionIndex
                         val isSelected = picked == idx
-                        val isCorrect = idx == q.correctIndex
+                        val isCorrect = idx == safeCorrectIdx
                         val bgColor = when {
                             picked == null -> Obsidian800
                             isCorrect -> Emerald500.copy(alpha = 0.22f)
@@ -298,24 +330,66 @@ fun LearnPracticeCard(
                     }
                 }
 
-                if (selectedOptionIndex != null && q.explanation.isNotBlank()) {
-                    val right = selectedOptionIndex == q.correctIndex
+                if (selectedOptionIndex != null) {
+                    val right = selectedOptionIndex == safeCorrectIdx
+                    val correctOpt = q.options.getOrNull(safeCorrectIdx).orEmpty()
+                    val correctLetter = ('A' + safeCorrectIdx).toString()
+                    val feedbackKey = "practice_fb_$currentIndex"
+                    val spokenFeedback = buildString {
+                        if (right) append("Vyiza cane! Igisubizo cawe n'ukuri. ")
+                        else append("Igisubizo c'ukuri ni $correctLetter: $correctOpt. ")
+                        if (q.explanation.isNotBlank()) append(q.explanation)
+                    }
+
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = if (right) Emerald500.copy(alpha = 0.14f) else Amber400.copy(alpha = 0.12f),
-                        modifier = Modifier.fillMaxWidth(),
+                        color = if (right) Emerald500.copy(alpha = 0.14f) else Amber400.copy(alpha = 0.14f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(
+                                1.dp,
+                                if (right) Emerald400.copy(alpha = 0.5f) else Amber400.copy(alpha = 0.5f),
+                                RoundedCornerShape(12.dp),
+                            ),
                     ) {
-                        Text(
-                            text = (if (right) "Vyiza cane! " else "Insiguro: ") + q.explanation,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface,
+                        Row(
                             modifier = Modifier.padding(12.dp),
-                        )
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = if (right) "Vyiza cane! (100%)" else "Igisubizo c'ukuri: $correctLetter · $correctOpt",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (right) Emerald400 else Amber400,
+                                )
+                                if (q.explanation.isNotBlank()) {
+                                    Text(
+                                        text = q.explanation,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = { onToggleSpeak(feedbackKey, spokenFeedback) },
+                                modifier = Modifier.testTag("practice_speak_feedback_button"),
+                            ) {
+                                Icon(
+                                    imageVector = if (speakingKey == feedbackKey) Icons.Rounded.Stop else Icons.AutoMirrored.Rounded.VolumeUp,
+                                    contentDescription = "Umva ikosora",
+                                    tint = if (speakingKey == feedbackKey) Rose400 else Emerald400,
+                                )
+                            }
+                        }
                     }
                 }
 
                 canAdvance = selectedOptionIndex != null
-                pointsForThisQuestion = if (selectedOptionIndex == q.correctIndex) 100 else 0
+                pointsForThisQuestion = if (selectedOptionIndex == safeCorrectIdx) 100 else 0
             } else {
                 OutlinedTextField(
                     value = openDraft,
@@ -330,51 +404,112 @@ fun LearnPracticeCard(
                 )
 
                 if (lastOpenGrade == null) {
-                    Button(
-                        onClick = {
-                            if (openDraft.isNotBlank()) onGradeOpenAnswer(currentIndex, openDraft)
-                        },
-                        enabled = openDraft.isNotBlank() && !gradingOpenAnswer,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Sapphire400,
-                            contentColor = Obsidian950,
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("practice_grade_button"),
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (gradingOpenAnswer) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = Obsidian950,
+                        Button(
+                            onClick = {
+                                if (openDraft.isNotBlank()) onGradeOpenAnswer(currentIndex, openDraft)
+                            },
+                            enabled = openDraft.isNotBlank() && !gradingOpenAnswer,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Sapphire400,
+                                contentColor = Obsidian950,
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("practice_grade_button"),
+                        ) {
+                            if (gradingOpenAnswer) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = Obsidian950,
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Iriko irakosora...")
+                            } else {
+                                Icon(Icons.Rounded.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Kosora na AI")
+                            }
+                        }
+                        if (q.sampleAnswer.isNotBlank()) {
+                            IconButton(
+                                onClick = { showSampleHint = !showSampleHint },
+                                modifier = Modifier.testTag("practice_hint_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Lightbulb,
+                                    contentDescription = "Raba igisubizo c'akarorero",
+                                    tint = if (showSampleHint) Amber400 else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+
+                    if (showSampleHint && q.sampleAnswer.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Obsidian800,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "Akarorero k'igisubizo: ${q.sampleAnswer}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Amber400,
+                                modifier = Modifier.padding(12.dp),
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Dolphin AI iriko irakosora...")
-                        } else {
-                            Icon(Icons.Rounded.Send, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Kosora na Dolphin AI")
                         }
                     }
                 } else {
+                    val gradeSpeakKey = "practice_grade_$currentIndex"
+                    val spokenGrade = buildString {
+                        append("Amanota yawe ni ${lastOpenGrade.score} kw'ijana. ")
+                        if (lastOpenGrade.feedback.isNotBlank()) append(lastOpenGrade.feedback + " ")
+                        if (lastOpenGrade.betterAnswer.isNotBlank()) append("Igisubizo ciza: ${lastOpenGrade.betterAnswer}")
+                    }
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = if (lastOpenGrade.passed) Emerald500.copy(alpha = 0.16f) else Amber400.copy(alpha = 0.14f),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(
+                                1.dp,
+                                if (lastOpenGrade.passed) Emerald400.copy(alpha = 0.5f) else Amber400.copy(alpha = 0.5f),
+                                RoundedCornerShape(12.dp),
+                            ),
                     ) {
                         Column(
                             modifier = Modifier.padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Text(
-                                text = "Amanota: ${lastOpenGrade.score}%",
-                                fontFamily = JetBrainsMonoFontFamily,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = if (lastOpenGrade.passed) Emerald400 else Amber400,
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "Amanota: ${lastOpenGrade.score}% · ${if (lastOpenGrade.passed) "Watsinze!" else "Subira ugerageze"}",
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = if (lastOpenGrade.passed) Emerald400 else Amber400,
+                                )
+                                IconButton(
+                                    onClick = { onToggleSpeak(gradeSpeakKey, spokenGrade) },
+                                    modifier = Modifier.testTag("practice_speak_grade_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = if (speakingKey == gradeSpeakKey) Icons.Rounded.Stop else Icons.AutoMirrored.Rounded.VolumeUp,
+                                        contentDescription = "Umva ikosora",
+                                        tint = if (speakingKey == gradeSpeakKey) Rose400 else Cyan400,
+                                    )
+                                }
+                            }
                             if (lastOpenGrade.feedback.isNotBlank()) {
                                 Text(
                                     text = lastOpenGrade.feedback,
@@ -383,17 +518,34 @@ fun LearnPracticeCard(
                                 )
                             }
                             if (lastOpenGrade.betterAnswer.isNotBlank()) {
-                                Text(
-                                    text = "Igisubizo ciza: ${lastOpenGrade.betterAnswer}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Cyan400,
-                                )
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = Obsidian800,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = "Igisubizo ciza: ${lastOpenGrade.betterAnswer}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Cyan400,
+                                        modifier = Modifier.padding(8.dp),
+                                    )
+                                }
+                            }
+                            TextButton(
+                                onClick = {
+                                    onClearOpenGrade()
+                                },
+                                modifier = Modifier.testTag("practice_retry_open_button"),
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp), tint = Amber400)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Subira ugerageze guhindura igisubizo", color = Amber400)
                             }
                         }
                     }
                 }
 
-                canAdvance = lastOpenGrade != null
+                canAdvance = lastOpenGrade != null || showSampleHint
                 pointsForThisQuestion = lastOpenGrade?.score ?: 0
             }
 
@@ -409,9 +561,11 @@ fun LearnPracticeCard(
                             onCompleteSession(avg)
                         } else {
                             totalScorePoints = updatedTotal
+                            answeredCount += 1
                             currentIndex += 1
                             selectedOptionIndex = null
                             openDraft = ""
+                            showSampleHint = false
                         }
                     },
                     shape = RoundedCornerShape(12.dp),

@@ -2,7 +2,7 @@ package com.example.ui.screens
 
 import android.Manifest
 import android.os.Build
-import android.speech.tts.TextToSpeech
+import com.example.audio.DolphinVoiceEngine
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -134,35 +134,31 @@ fun LearnTab(
         if (granted) onTestReminder()
     }
 
-    val tts = remember(context) {
-        var instance: TextToSpeech? = null
-        instance = TextToSpeech(context) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                instance?.language = Locale.getDefault()
-            }
+    val voiceEngine = remember(context) {
+        DolphinVoiceEngine(context) { finishedKey ->
+            if (speakingLessonKey == finishedKey) speakingLessonKey = null
         }
-        instance
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(voiceEngine) {
         onDispose {
-            runCatching {
-                tts.stop()
-                tts.shutdown()
-            }
+            voiceEngine.release()
         }
     }
 
-    fun toggleSpeak(key: String, text: String) {
+    fun toggleSpeak(key: String, text: String, language: String = selectedLang) {
         if (speakingLessonKey == key) {
-            runCatching { tts.stop() }
+            voiceEngine.stop()
             speakingLessonKey = null
         } else {
-            runCatching {
-                tts.setSpeechRate(ttsSpeechRate.coerceIn(0.5f, 2.0f))
-                tts.speak(text.take(3500), TextToSpeech.QUEUE_FLUSH, null, key)
-            }
             speakingLessonKey = key
+            val started = voiceEngine.speak(
+                rawText = text,
+                utteranceId = key,
+                preferredLanguage = language,
+                speechRate = ttsSpeechRate,
+            )
+            if (!started) speakingLessonKey = null
         }
     }
 
@@ -258,6 +254,8 @@ fun LearnTab(
                     onCompleteSession = { score -> onCompletePractice(activeCourse.id, score) },
                     onCloseSession = onClosePractice,
                     lastAwardedXp = lastAwardedXp,
+                    speakingKey = speakingLessonKey,
+                    onToggleSpeak = { key, text -> toggleSpeak(key, text, activeCourse.language) },
                 )
             }
         }

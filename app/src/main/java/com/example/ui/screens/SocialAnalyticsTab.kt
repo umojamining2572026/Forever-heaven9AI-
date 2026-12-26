@@ -18,15 +18,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Analytics
 import androidx.compose.material.icons.rounded.AutoMode
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -39,6 +38,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -51,7 +51,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.AppSettings
 import com.example.overlay.DolphinNotificationStore
 import com.example.overlay.DolphinPermissionsHelper
 import com.example.social.AdminDashboardSnapshot
@@ -75,10 +79,32 @@ import kotlinx.coroutines.launch
 fun SocialAnalyticsTab(
     socialClient: SocialBackendClient,
     isOnline: Boolean,
+    appSettings: AppSettings,
+    onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
+    onDraftSocialReply: suspend (appLabel: String, sender: String, message: String) -> Result<String>,
     onShowMessage: (String) -> Unit,
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
+
+    var notificationAccessGranted by remember {
+        mutableStateOf(DolphinPermissionsHelper.isNotificationListenerEnabled(context))
+    }
+    var overlayGranted by remember {
+        mutableStateOf(DolphinPermissionsHelper.canDrawOverlays(context))
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                notificationAccessGranted = DolphinPermissionsHelper.isNotificationListenerEnabled(context)
+                overlayGranted = DolphinPermissionsHelper.canDrawOverlays(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     var fbStatus by remember { mutableStateOf<FacebookPageStatus?>(null) }
     var fbAnalytics by remember { mutableStateOf<FacebookAnalytics?>(null) }
@@ -133,6 +159,17 @@ fun SocialAnalyticsTab(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        // 0. Social Apps Permissions & Auto-Reply Control Center
+        item {
+            SocialControlCard(
+                appSettings = appSettings,
+                notificationAccessGranted = notificationAccessGranted,
+                overlayGranted = overlayGranted,
+                onUpdateSettings = onUpdateSettings,
+                onShowMessage = onShowMessage,
+            )
+        }
+
         // 1. Autonomous Mode ("Run While Away")
         item {
             Surface(
@@ -339,7 +376,7 @@ fun SocialAnalyticsTab(
                         if (publishing) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Obsidian950)
                         } else {
-                            Icon(Icons.Rounded.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
                             Text("Publish Now")
                         }
@@ -365,7 +402,7 @@ fun SocialAnalyticsTab(
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Icon(Icons.Rounded.NotificationsActive, contentDescription = null, tint = Amber400)
-                            Text("Unreplied & Activity Tracker (${notifications.count { !it.handled }})", style = MaterialTheme.typography.titleSmall)
+                            Text("Ubutumwa & Auto-Reply (${notifications.count { !it.handled }})", style = MaterialTheme.typography.titleSmall)
                         }
                         if (notifications.isNotEmpty()) {
                             IconButton(
@@ -378,48 +415,22 @@ fun SocialAnalyticsTab(
                     }
 
                     if (notifications.isEmpty()) {
-                        val enabled = DolphinPermissionsHelper.isNotificationListenerEnabled(context)
                         Text(
-                            text = if (enabled) {
-                                "Notification Listener is active. Incoming messages & reminders from other apps will appear here."
+                            text = if (notificationAccessGranted) {
+                                "Notification Listener irakora. Ubutumwa bwinjiye kuri WhatsApp, Messenger, Facebook, Instagram, SMS na Telegram buzohita buboneka hano."
                             } else {
-                                "Enable Notification Access in Settings so Dolphin AI can alert you about unreplied messages and unfinished tasks."
+                                "Emera Uburenganzira bw'Ubutumwa hejuru kugira Dolphin AI ikwereke ubutumwa kandi igufashe kubusubiza."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     } else {
-                        notifications.take(8).forEach { n ->
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = Obsidian800,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "${n.senderTitle} · ${n.appLabel}",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = if (n.handled) MaterialTheme.colorScheme.onSurfaceVariant else Cyan400,
-                                        )
-                                        Text(
-                                            text = n.messageText,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 2,
-                                        )
-                                    }
-                                    if (!n.handled) {
-                                        IconButton(onClick = { DolphinNotificationStore.markHandled(context, n.id) }) {
-                                            Icon(Icons.Rounded.CheckCircle, contentDescription = "Mark done", tint = Emerald400)
-                                        }
-                                    }
-                                }
-                            }
+                        notifications.take(15).forEach { n ->
+                            SocialInboxNotificationRow(
+                                item = n,
+                                onDraftSocialReply = onDraftSocialReply,
+                                onShowMessage = onShowMessage,
+                            )
                         }
                     }
                 }

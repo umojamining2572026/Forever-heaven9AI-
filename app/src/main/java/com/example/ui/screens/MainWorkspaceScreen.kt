@@ -451,6 +451,7 @@ fun MainWorkspaceScreen(
                             agentThinking = agentThinking,
                             imageGenerating = imageGenerating,
                             ttsSpeechRate = appSettings.ttsSpeechRate,
+                            preferredLanguage = appSettings.appLanguage,
                             defaultImageAspect = defaultAspect,
                             onSelectModel = viewModel::selectModel,
                             onSelectConversation = viewModel::selectConversation,
@@ -538,6 +539,9 @@ fun MainWorkspaceScreen(
                         WorkspaceTab.SOCIAL -> SocialAnalyticsTab(
                             socialClient = viewModel.socialClient,
                             isOnline = isOnline,
+                            appSettings = appSettings,
+                            onUpdateSettings = viewModel::updateAppSettings,
+                            onDraftSocialReply = viewModel::draftSocialReply,
                             onShowMessage = { msg -> viewModel.showInfoBanner(msg) },
                         )
 

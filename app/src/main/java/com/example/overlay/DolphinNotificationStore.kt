@@ -1,6 +1,11 @@
 package com.example.overlay
 
+import android.app.PendingIntent
+import android.app.RemoteInput
 import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -11,18 +16,28 @@ data class CapturedNotification(
     val id: String,
     val packageName: String,
     val appLabel: String,
+    val appKey: String = "other",
     val senderTitle: String,
     val messageText: String,
     val timestampMs: Long,
     val needsReply: Boolean,
     val isCommitmentOrReminder: Boolean,
     val handled: Boolean = false,
+    val canDirectReply: Boolean = false,
+    val wasAutoReplied: Boolean = false,
+    val lastReplyText: String = "",
+)
+
+data class ReplyActionHandle(
+    val pendingIntent: PendingIntent,
+    val remoteInput: RemoteInput,
 )
 
 object DolphinNotificationStore {
     private const val PREFS_NAME = "dolphin_notifications_store"
     private const val KEY_ITEMS = "items_json"
-    private const val MAX_ITEMS = 40
+    private const val MAX_ITEMS = 50
+    private const val AUTO_REPLY_COOLDOWN_MS = 120_000L
 
     private val _notifications = MutableStateFlow<List<CapturedNotification>>(emptyList())
     val notifications: StateFlow<List<CapturedNotification>> = _notifications.asStateFlow()
@@ -32,6 +47,9 @@ object DolphinNotificationStore {
 
     private val _overlayRunning = MutableStateFlow(false)
     val overlayRunning: StateFlow<Boolean> = _overlayRunning.asStateFlow()
+
+    private val replyHandles = ConcurrentHashMap<String, ReplyActionHandle>()
+    private val lastAutoReplyBySender = ConcurrentHashMap<String, Long>()
 
     fun setListenerConnected(connected: Boolean) {
         _listenerConnected.value = connected
@@ -49,29 +67,99 @@ object DolphinNotificationStore {
             val arr = JSONArray(raw)
             (0 until arr.length()).mapNotNull { i ->
                 val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+                val id = obj.optString("id")
                 CapturedNotification(
-                    id = obj.optString("id"),
+                    id = id,
                     packageName = obj.optString("packageName"),
                     appLabel = obj.optString("appLabel"),
+                    appKey = obj.optString("appKey", "other"),
                     senderTitle = obj.optString("senderTitle"),
                     messageText = obj.optString("messageText"),
                     timestampMs = obj.optLong("timestampMs"),
                     needsReply = obj.optBoolean("needsReply"),
                     isCommitmentOrReminder = obj.optBoolean("isCommitmentOrReminder"),
                     handled = obj.optBoolean("handled"),
+                    canDirectReply = replyHandles.containsKey(id),
+                    wasAutoReplied = obj.optBoolean("wasAutoReplied", false),
+                    lastReplyText = obj.optString("lastReplyText", ""),
                 )
             }
         }.getOrDefault(emptyList())
         _notifications.value = list
     }
 
-    fun record(context: Context, item: CapturedNotification) {
+    fun record(
+        context: Context,
+        item: CapturedNotification,
+        replyHandle: ReplyActionHandle? = null,
+    ) {
         hydrate(context)
-        val updated = (listOf(item) + _notifications.value.filterNot {
-            it.packageName == item.packageName &&
-                it.senderTitle == item.senderTitle &&
-                it.messageText == item.messageText
+        if (replyHandle != null) {
+            replyHandles[item.id] = replyHandle
+        }
+        val storedItem = item.copy(canDirectReply = replyHandle != null || replyHandles.containsKey(item.id))
+        val updated = (listOf(storedItem) + _notifications.value.filterNot {
+            it.packageName == storedItem.packageName &&
+                it.senderTitle == storedItem.senderTitle &&
+                it.messageText == storedItem.messageText
         }).take(MAX_ITEMS)
+        _notifications.value = updated
+        persist(context, updated)
+    }
+
+    fun hasReplyHandle(id: String): Boolean = replyHandles.containsKey(id)
+
+    fun canAutoReplySender(appKey: String, senderTitle: String): Boolean {
+        val key = "$appKey::${senderTitle.lowercase().trim()}"
+        val last = lastAutoReplyBySender[key] ?: 0L
+        val now = System.currentTimeMillis()
+        if (now - last < AUTO_REPLY_COOLDOWN_MS) return false
+        lastAutoReplyBySender[key] = now
+        return true
+    }
+
+    /**
+     * Sends a real reply to WhatsApp / Messenger / Instagram / SMS / Telegram
+     * through Android's official RemoteInput notification action.
+     */
+    fun sendDirectReply(
+        context: Context,
+        notificationId: String,
+        replyText: String,
+        autoReplied: Boolean = false,
+    ): Boolean {
+        val clean = replyText.trim()
+        if (clean.isEmpty()) return false
+        val handle = replyHandles[notificationId] ?: return false
+
+        return runCatching {
+            val intent = Intent()
+            val bundle = Bundle().apply {
+                putCharSequence(handle.remoteInput.resultKey, clean)
+            }
+            RemoteInput.addResultsToIntent(arrayOf(handle.remoteInput), intent, bundle)
+            handle.pendingIntent.send(context, 0, intent)
+            recordReplySent(context, notificationId, clean, autoReplied)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun recordReplySent(
+        context: Context,
+        id: String,
+        replyText: String,
+        autoReplied: Boolean,
+    ) {
+        hydrate(context)
+        val updated = _notifications.value.map {
+            if (it.id == id) {
+                it.copy(
+                    handled = true,
+                    wasAutoReplied = autoReplied || it.wasAutoReplied,
+                    lastReplyText = replyText.take(240),
+                )
+            } else it
+        }
         _notifications.value = updated
         persist(context, updated)
     }
@@ -84,6 +172,7 @@ object DolphinNotificationStore {
     }
 
     fun clearAll(context: Context) {
+        replyHandles.clear()
         _notifications.value = emptyList()
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().remove(KEY_ITEMS).apply()
     }
@@ -112,12 +201,15 @@ object DolphinNotificationStore {
                     .put("id", n.id)
                     .put("packageName", n.packageName)
                     .put("appLabel", n.appLabel)
+                    .put("appKey", n.appKey)
                     .put("senderTitle", n.senderTitle)
                     .put("messageText", n.messageText)
                     .put("timestampMs", n.timestampMs)
                     .put("needsReply", n.needsReply)
                     .put("isCommitmentOrReminder", n.isCommitmentOrReminder)
                     .put("handled", n.handled)
+                    .put("wasAutoReplied", n.wasAutoReplied)
+                    .put("lastReplyText", n.lastReplyText)
             )
         }
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

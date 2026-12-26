@@ -36,8 +36,10 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
@@ -75,7 +77,9 @@ import com.example.R
 import com.example.data.StoryProject
 import com.example.data.StoryProjectStatus
 import com.example.data.UiState
+import com.example.studio.SoundtrackMood
 import com.example.studio.StoryShareHelper
+import com.example.studio.VideoAspectPreset
 import com.example.ui.theme.Amber400
 import com.example.ui.theme.Amber900
 import com.example.ui.theme.Cyan400
@@ -98,6 +102,7 @@ private val FILM_STYLES = listOf(
     "African Cinema",
     "Sci-Fi Thriller",
     "Documentary",
+    "Noir Classic",
 )
 
 data class StudioPipelineState(
@@ -111,7 +116,7 @@ data class StudioPipelineState(
 fun StoryStudioTab(
     projectsState: UiState<List<StoryProject>>,
     pipelineState: StudioPipelineState,
-    onCreateFilm: (String, String, List<Uri>) -> Unit,
+    onCreateFilm: (String, String, List<Uri>, VideoAspectPreset, SoundtrackMood) -> Unit,
     onAttachPhotosAndRender: (StoryProject, List<Uri>) -> Unit,
     onRenderProjectMp4: (StoryProject) -> Unit,
     onUpdateStats: (String, Int, Int, String) -> Unit,
@@ -121,6 +126,8 @@ fun StoryStudioTab(
     val context = LocalContext.current
     var storyInput by remember { mutableStateOf("") }
     var selectedStyle by remember { mutableStateOf(FILM_STYLES.first()) }
+    var selectedAspect by remember { mutableStateOf(VideoAspectPreset.CINEMA_16_9) }
+    var selectedMood by remember { mutableStateOf(SoundtrackMood.EPIC_DRAMA) }
     var selectedPhotoUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var pendingAttachProject by remember { mutableStateOf<StoryProject?>(null) }
     var editingStatsProject by remember { mutableStateOf<StoryProject?>(null) }
@@ -248,6 +255,91 @@ fun StoryStudioTab(
                         }
                     }
 
+                    // Format selector (Cinema 16:9 / Reels 9:16 / Square 1:1)
+                    Text(
+                        text = "Ingano ya Video (Format)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        VideoAspectPreset.entries.forEach { preset ->
+                            val selected = selectedAspect == preset
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) Sapphire900 else Obsidian800,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .border(
+                                        1.dp,
+                                        if (selected) Cyan400 else MaterialTheme.colorScheme.outlineVariant,
+                                        RoundedCornerShape(10.dp),
+                                    )
+                                    .clickable { selectedAspect = preset }
+                                    .testTag("aspect_chip_${preset.wireValue.replace(':', '_')}"),
+                            ) {
+                                Text(
+                                    text = preset.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (selected) Cyan400 else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    // Built-in Cinema Soundtrack selector
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MusicNote,
+                            contentDescription = null,
+                            tint = Emerald400,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = "Umuziki wa Cinema (Soundtrack)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SoundtrackMood.entries.forEach { mood ->
+                            val selected = selectedMood == mood
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) Emerald900 else Obsidian800,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .border(
+                                        1.dp,
+                                        if (selected) Emerald400 else MaterialTheme.colorScheme.outlineVariant,
+                                        RoundedCornerShape(10.dp),
+                                    )
+                                    .clickable { selectedMood = mood }
+                                    .testTag("soundtrack_chip_${mood.wireValue}"),
+                            ) {
+                                Text(
+                                    text = mood.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (selected) Emerald400 else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                )
+                            }
+                        }
+                    }
+
                     // Zero-permission Android Photo Picker button
                     OutlinedButton(
                         onClick = {
@@ -331,7 +423,7 @@ fun StoryStudioTab(
                             val prompt = storyInput.trim()
                             if (prompt.isNotEmpty() || selectedPhotoUris.isNotEmpty()) {
                                 val chosen = selectedPhotoUris
-                                onCreateFilm(prompt, selectedStyle, chosen)
+                                onCreateFilm(prompt, selectedStyle, chosen, selectedAspect, selectedMood)
                                 storyInput = ""
                                 selectedPhotoUris = emptyList()
                             }
@@ -385,7 +477,7 @@ fun StoryStudioTab(
                     }
 
                     Text(
-                        text = "Ushobora gutora amafoto kuri Gallery yawe (ku buntu, ata Blaze) AI ikayareba ikandika amajambo ya cinema hama ikayakoramwo video MP4 nyayo!",
+                        text = "Filme yose irakorwa muri HD 24fps hamwe n'izina ry'itanguriro, amabara ya cinema, amatara ya bokeh, camera igenda neza, umuziki wa filme, amajambo hasi n'ishikirizwa rya 'THE END'!",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -765,6 +857,19 @@ private fun StoryProjectCard(
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("Share")
+                    }
+                    if (hasFrames) {
+                        IconButton(
+                            onClick = onRenderMp4,
+                            enabled = !busy,
+                            modifier = Modifier.testTag("rerender_mp4_${project.id}"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Re-render Cinema HD",
+                                tint = Cyan400,
+                            )
+                        }
                     }
                 } else if (hasFrames) {
                     OutlinedButton(

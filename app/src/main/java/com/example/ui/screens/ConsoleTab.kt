@@ -6,11 +6,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Handler
-import android.os.Looper
 import android.speech.RecognizerIntent
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
+import com.example.audio.DolphinVoiceEngine
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -130,6 +127,7 @@ fun ConsoleTab(
     agentThinking: Boolean,
     imageGenerating: Boolean = false,
     ttsSpeechRate: Float = 1.0f,
+    preferredLanguage: String = "rn",
     defaultImageAspect: GeneratedImageAspect = GeneratedImageAspect.SQUARE,
     onSelectModel: (AgentModelOption) -> Unit,
     onSelectConversation: (String) -> Unit,
@@ -154,52 +152,14 @@ fun ConsoleTab(
         selectedAspect = defaultImageAspect
     }
 
-    val tts = remember {
-        var instance: TextToSpeech? = null
-        instance = TextToSpeech(context) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                instance?.language = Locale.getDefault()
-            }
+    val voiceEngine = remember(context) {
+        DolphinVoiceEngine(context) { finishedId ->
+            if (speakingMessageId == finishedId) speakingMessageId = null
         }
-        instance
     }
-    val mainHandler = remember { Handler(Looper.getMainLooper()) }
-    LaunchedEffect(ttsSpeechRate) {
-        tts.setSpeechRate(ttsSpeechRate.coerceIn(0.5f, 2.0f))
-    }
-    DisposableEffect(tts) {
-        tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) = Unit
-
-            override fun onDone(utteranceId: String?) {
-                mainHandler.post {
-                    if (speakingMessageId == utteranceId) speakingMessageId = null
-                }
-            }
-
-            @Deprecated("Deprecated in Java")
-            override fun onError(utteranceId: String?) {
-                mainHandler.post {
-                    if (speakingMessageId == utteranceId) speakingMessageId = null
-                }
-            }
-
-            override fun onError(utteranceId: String?, errorCode: Int) {
-                mainHandler.post {
-                    if (speakingMessageId == utteranceId) speakingMessageId = null
-                }
-            }
-
-            override fun onStop(utteranceId: String?, interrupted: Boolean) {
-                mainHandler.post {
-                    if (speakingMessageId == utteranceId) speakingMessageId = null
-                }
-            }
-        })
+    DisposableEffect(voiceEngine) {
         onDispose {
-            tts.setOnUtteranceProgressListener(null)
-            tts.stop()
-            tts.shutdown()
+            voiceEngine.release()
         }
     }
 
@@ -463,18 +423,17 @@ fun ConsoleTab(
                                 isSpeaking = isSpeaking,
                                 onToggleSpeak = {
                                     if (isSpeaking) {
-                                        tts.stop()
+                                        voiceEngine.stop()
                                         speakingMessageId = null
                                     } else {
                                         speakingMessageId = msg.id
-                                        tts.setSpeechRate(ttsSpeechRate.coerceIn(0.5f, 2.0f))
-                                        val result = tts.speak(
-                                            msg.text.take(2_500),
-                                            TextToSpeech.QUEUE_FLUSH,
-                                            null,
-                                            msg.id,
+                                        val started = voiceEngine.speak(
+                                            rawText = msg.text,
+                                            utteranceId = msg.id,
+                                            preferredLanguage = preferredLanguage,
+                                            speechRate = ttsSpeechRate,
                                         )
-                                        if (result == TextToSpeech.ERROR) {
+                                        if (!started) {
                                             speakingMessageId = null
                                         }
                                     }
