@@ -58,8 +58,8 @@ class AppSettingsStore(private val context: Context) {
             defaultAiModelId = prefs.getString(KEY_DEFAULT_AI_MODEL, AgentModelOption.HYDROGEN.modelId)
                 ?: AgentModelOption.HYDROGEN.modelId,
             ttsSpeechRate = prefs.getFloat(KEY_TTS_RATE, 1.0f).coerceIn(0.5f, 2.0f),
-            videoSceneSeconds = prefs.getFloat(KEY_VIDEO_SCENE_SEC, 4.0f).coerceIn(2.0f, 8.0f),
-            videoFps = prefs.getInt(KEY_VIDEO_FPS, 15).let { if (it in listOf(12, 15, 24)) it else 15 },
+            videoSceneSeconds = prefs.getFloat(KEY_VIDEO_SCENE_SEC, 4.2f).coerceIn(2.0f, 8.0f),
+            videoFps = prefs.getInt(KEY_VIDEO_FPS, 24).let { if (it in listOf(12, 15, 24)) it else 24 },
             audioBitrateKbps = prefs.getInt(KEY_AUDIO_BITRATE, 96).let { if (it in listOf(64, 96, 192)) it else 96 },
             animationSpeedFactor = prefs.getFloat(KEY_ANIM_SPEED, 1.0f).coerceIn(0.5f, 1.5f),
             defaultImageAspect = prefs.getString(KEY_IMAGE_ASPECT, GeneratedImageAspect.SQUARE.wireValue)
@@ -83,7 +83,7 @@ class AppSettingsStore(private val context: Context) {
         val updated = raw.copy(
             ttsSpeechRate = raw.ttsSpeechRate.coerceIn(0.5f, 2.0f),
             videoSceneSeconds = raw.videoSceneSeconds.coerceIn(2.0f, 8.0f),
-            videoFps = raw.videoFps.let { if (it in listOf(12, 15, 24)) it else 15 },
+            videoFps = raw.videoFps.let { if (it in listOf(12, 15, 24)) it else 24 },
             audioBitrateKbps = raw.audioBitrateKbps.let { if (it in listOf(64, 96, 192)) it else 96 },
             animationSpeedFactor = raw.animationSpeedFactor.coerceIn(0.5f, 1.5f),
         )

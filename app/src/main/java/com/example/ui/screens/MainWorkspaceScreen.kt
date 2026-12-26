@@ -93,7 +93,9 @@ import com.example.ui.theme.Obsidian850
 import com.example.ui.theme.Obsidian900
 import com.example.ui.theme.Obsidian950
 import com.example.ui.theme.Sapphire400
+import com.example.ui.theme.Sapphire500
 import com.example.ui.theme.Sapphire900
+import com.example.ui.theme.Slate50
 
 enum class WorkspaceTab(
     val labelRes: Int,
@@ -361,9 +363,9 @@ fun MainWorkspaceScreen(
                                     },
                                     label = { Text(stringResource(tab.labelRes), maxLines = 1) },
                                     colors = NavigationBarItemDefaults.colors(
-                                        selectedIconColor = Sapphire400,
+                                        selectedIconColor = Slate50,
                                         selectedTextColor = Sapphire400,
-                                        indicatorColor = Sapphire900,
+                                        indicatorColor = Sapphire500,
                                         unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                         unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                     ),
@@ -399,9 +401,9 @@ fun MainWorkspaceScreen(
                                 },
                                 label = { Text(stringResource(tab.labelRes)) },
                                 colors = NavigationRailItemDefaults.colors(
-                                    selectedIconColor = Sapphire400,
+                                    selectedIconColor = Slate50,
                                     selectedTextColor = Sapphire400,
-                                    indicatorColor = Sapphire900,
+                                    indicatorColor = Sapphire500,
                                     unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                     unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                 ),

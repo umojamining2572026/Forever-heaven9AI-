@@ -162,8 +162,8 @@ class DolphinOverlayService : Service() {
         val root = FrameLayout(this).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#0EA5E9"))
-                setStroke(dp(2), Color.parseColor("#38BDF8"))
+                setColor(Color.parseColor("#2563EB"))
+                setStroke(dp(2), Color.parseColor("#60A5FA"))
             }
             elevation = dp(8).toFloat()
         }
@@ -238,8 +238,8 @@ class DolphinOverlayService : Service() {
             setPadding(dp(16), dp(14), dp(16), dp(14))
             background = GradientDrawable().apply {
                 cornerRadius = dp(20).toFloat()
-                setColor(Color.parseColor("#0F172A"))
-                setStroke(dp(1), Color.parseColor("#38BDF8"))
+                setColor(Color.parseColor("#3A1F16"))
+                setStroke(dp(2), Color.parseColor("#60A5FA"))
             }
             elevation = dp(12).toFloat()
         }
@@ -251,14 +251,14 @@ class DolphinOverlayService : Service() {
         }
         val title = TextView(this).apply {
             text = "Dolphin AI · Proactive"
-            setTextColor(Color.parseColor("#38BDF8"))
+            setTextColor(Color.parseColor("#60A5FA"))
             textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         val openAppBtn = Button(this).apply {
             text = "App"
-            setTextColor(Color.parseColor("#E2E8F0"))
+            setTextColor(Color.parseColor("#F2DFD5"))
             textSize = 12f
             setBackgroundColor(Color.TRANSPARENT)
             setOnClickListener {
@@ -271,7 +271,7 @@ class DolphinOverlayService : Service() {
         }
         val closeBtn = Button(this).apply {
             text = "Funga"
-            setTextColor(Color.parseColor("#FB7185"))
+            setTextColor(Color.parseColor("#FF858F"))
             textSize = 12f
             setBackgroundColor(Color.TRANSPARENT)
             setOnClickListener { removeCard() }
@@ -290,7 +290,7 @@ class DolphinOverlayService : Service() {
         }
         val msgView = TextView(this).apply {
             text = lastMessageText
-            setTextColor(Color.parseColor("#F1F5F9"))
+            setTextColor(Color.parseColor("#FFF5F0"))
             textSize = 14f
             maxLines = 8
         }
@@ -305,23 +305,23 @@ class DolphinOverlayService : Service() {
         }
         val replyInput = EditText(this).apply {
             hint = "Ishura Dolphin AI..."
-            setHintTextColor(Color.parseColor("#94A3B8"))
+            setHintTextColor(Color.parseColor("#C9ADA0"))
             setTextColor(Color.WHITE)
             textSize = 14f
             setPadding(dp(12), dp(10), dp(12), dp(10))
             background = GradientDrawable().apply {
                 cornerRadius = dp(12).toFloat()
-                setColor(Color.parseColor("#1E293B"))
+                setColor(Color.parseColor("#5D3324"))
             }
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         val sendBtn = Button(this).apply {
             text = "Ohereza"
-            setTextColor(Color.parseColor("#0B1120"))
+            setTextColor(Color.parseColor("#FFF8F3"))
             textSize = 13f
             background = GradientDrawable().apply {
                 cornerRadius = dp(12).toFloat()
-                setColor(Color.parseColor("#10B981"))
+                setColor(Color.parseColor("#2563EB"))
             }
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(48)).apply {
                 marginStart = dp(8)

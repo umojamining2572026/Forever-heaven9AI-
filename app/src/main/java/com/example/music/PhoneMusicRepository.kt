@@ -10,6 +10,7 @@ import android.os.Build
 import android.provider.MediaStore
 import androidx.core.content.ContextCompat
 import java.text.Normalizer
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -196,7 +197,7 @@ object PhoneMusicRepository {
         val totalSec = (ms / 1000L).coerceAtLeast(0L)
         val min = totalSec / 60L
         val sec = totalSec % 60L
-        return String.format("%02d:%02d", min, sec)
+        return String.format(Locale.US, "%02d:%02d", min, sec)
     }
 
     private fun normalize(raw: String): String {

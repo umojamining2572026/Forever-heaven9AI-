@@ -7,6 +7,7 @@ import android.content.Intent
 import com.example.data.DailyAction
 import com.example.data.PlannerPreferences
 import java.util.Calendar
+import java.util.Locale
 
 object DailyPlannerScheduler {
 
@@ -168,7 +169,7 @@ object DailyPlannerScheduler {
     }
 
     fun formatTime(hour: Int, minute: Int): String =
-        String.format("%02d:%02d", hour.coerceIn(0, 23), minute.coerceIn(0, 59))
+        String.format(Locale.US, "%02d:%02d", hour.coerceIn(0, 23), minute.coerceIn(0, 59))
 
     fun parseTime(raw: String): Pair<Int, Int> {
         val parts = raw.trim().split(":")
