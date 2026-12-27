@@ -248,13 +248,22 @@ class StoryMovieAgent(
             put("aspectRatio", "16:9")
         }
 
-        val (bitmap, _) = withTimeout(IMAGE_TIMEOUT_MS) {
-            val rawResponse = backendClient.postJson(
-                endpointPath = RenderBackendClient.STUDIO_SCENE_IMAGE_ENDPOINT,
-                payload = payload,
-                readTimeoutMs = RenderBackendClient.getImageReadTimeoutMs(),
-            )
-            backendClient.resolveBitmapFromResponse(rawResponse)
+        val bitmap = withTimeout(IMAGE_TIMEOUT_MS) {
+            try {
+                val rawResponse = backendClient.postJson(
+                    endpointPath = RenderBackendClient.STUDIO_SCENE_IMAGE_ENDPOINT,
+                    payload = payload,
+                    readTimeoutMs = RenderBackendClient.getImageReadTimeoutMs(),
+                )
+                backendClient.resolveBitmapFromResponse(rawResponse).first
+            } catch (backendErr: Exception) {
+                val msg = backendErr.message.orEmpty().lowercase()
+                val isDeprecatedModel404 = ("404" in msg || "not_found" in msg || "is not found" in msg) &&
+                    fullPrompt.isNotBlank()
+                if (!isDeprecatedModel404) throw backendErr
+                val encoded = java.net.URLEncoder.encode("$fullPrompt, $style, cinematic movie frame, no text", "UTF-8")
+                backendClient.fetchImageBitmap("https://image.pollinations.ai/prompt/$encoded?width=1280&height=720&nologo=true")
+            }
         }
 
         return withContext(Dispatchers.IO) {

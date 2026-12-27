@@ -59,13 +59,32 @@ class AiImageGenerator(
             }
         }
 
-        val (bitmap, metaObj) = withTimeout(IMAGE_TIMEOUT_MS) {
-            val rawResponse = backendClient.postJson(
-                endpointPath = RenderBackendClient.IMAGE_ENDPOINT,
-                payload = payload,
-                readTimeoutMs = RenderBackendClient.getImageReadTimeoutMs(),
-            )
-            backendClient.resolveBitmapFromResponse(rawResponse)
+        val (bitmap, metaObj, fallbackModel) = withTimeout(IMAGE_TIMEOUT_MS) {
+            try {
+                val rawResponse = backendClient.postJson(
+                    endpointPath = RenderBackendClient.IMAGE_ENDPOINT,
+                    payload = payload,
+                    readTimeoutMs = RenderBackendClient.getImageReadTimeoutMs(),
+                )
+                val (bmp, meta) = backendClient.resolveBitmapFromResponse(rawResponse)
+                Triple(bmp, meta, null)
+            } catch (backendErr: Exception) {
+                val msg = backendErr.message.orEmpty().lowercase()
+                val isDeprecatedModel404 = ("404" in msg || "not_found" in msg || "is not found" in msg) &&
+                    sourceImage == null && finalPrompt.isNotBlank()
+                if (!isDeprecatedModel404) throw backendErr
+
+                Log.w(TAG, "Render image model returned 404; trying fallback generator", backendErr)
+                val (w, h) = when (aspect) {
+                    GeneratedImageAspect.LANDSCAPE -> 1280 to 720
+                    GeneratedImageAspect.PORTRAIT -> 720 to 1280
+                    GeneratedImageAspect.SQUARE -> 1024 to 1024
+                }
+                val encoded = java.net.URLEncoder.encode(finalPrompt, "UTF-8")
+                val fallbackUrl = "https://image.pollinations.ai/prompt/$encoded?width=$w&height=$h&nologo=true"
+                val fallbackBmp = backendClient.fetchImageBitmap(fallbackUrl)
+                Triple(fallbackBmp, null, "image-fallback")
+            }
         }
 
         val filePath = withContext(Dispatchers.IO) {
@@ -89,7 +108,8 @@ class AiImageGenerator(
                 "Ifoto yawe yakozwe (${aspect.label})."
             }
         }
-        val modelUsed = metaObj?.optString("model")?.trim().orEmpty().ifBlank { "render-gemini-image" }
+        val modelUsed = fallbackModel
+            ?: metaObj?.optString("model")?.trim().orEmpty().ifBlank { "render-gemini-image" }
         return GeneratedImageResult(
             filePath = filePath,
             modelUsed = modelUsed,

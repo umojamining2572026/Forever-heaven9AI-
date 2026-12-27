@@ -10,7 +10,52 @@ const GEMINI_TEXT_MODEL =
     ? "gemini-3.5-flash-lite"
     : RAW_GEMINI_MODEL;
 const GEMINI_REASONING_MODEL = (process.env.GEMINI_REASONING_MODEL || "gemini-3.8-flash").trim();
-const GEMINI_IMAGE_MODEL = (process.env.GEMINI_IMAGE_MODEL || "gemini-2.5-flash-image-preview").trim();
+const RAW_GEMINI_IMAGE_MODEL = (process.env.GEMINI_IMAGE_MODEL || "").trim();
+const GEMINI_IMAGE_MODEL =
+  !RAW_GEMINI_IMAGE_MODEL || RAW_GEMINI_IMAGE_MODEL === "gemini-2.5-flash-image-preview"
+    ? "gemini-2.5-flash-image"
+    : RAW_GEMINI_IMAGE_MODEL;
+const IMAGE_MODEL_FALLBACK_CHAIN = Array.from(
+  new Set([
+    GEMINI_IMAGE_MODEL,
+    "gemini-2.5-flash-image",
+    "gemini-3.1-flash-image",
+    "gemini-3-pro-image",
+    "gemini-2.0-flash-exp-image-generation",
+  ])
+);
+let cachedDiscoveredImageModels: string[] = [];
+let cachedDiscoveredImageModelsAtMs = 0;
+
+async function discoverImageModelsFromApi(): Promise<string[]> {
+  if (!GEMINI_API_KEY) return [];
+  const now = Date.now();
+  if (cachedDiscoveredImageModels.length > 0 && now - cachedDiscoveredImageModelsAtMs < 10 * 60 * 1000) {
+    return cachedDiscoveredImageModels;
+  }
+  try {
+    const res = await fetchWithTimeout(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(GEMINI_API_KEY)}`,
+      8000
+    );
+    if (!res.ok) return [];
+    const json = (await res.json()) as any;
+    const models = Array.isArray(json?.models) ? json.models : [];
+    const found = models
+      .filter((m: any) => {
+        const name = String(m?.name || "").toLowerCase();
+        const methods = Array.isArray(m?.supportedGenerationMethods) ? m.supportedGenerationMethods : [];
+        return name.includes("image") && methods.includes("generateContent");
+      })
+      .map((m: any) => String(m.name).replace(/^models\//, "").trim())
+      .filter(Boolean);
+    cachedDiscoveredImageModels = found;
+    cachedDiscoveredImageModelsAtMs = now;
+    return found;
+  } catch {
+    return [];
+  }
+}
 const FB_PAGE_ID = (process.env.FB_PAGE_ID || "").trim();
 const FB_ACCESS_TOKEN = (process.env.FB_ACCESS_TOKEN || "").trim();
 const FB_GRAPH_VERSION = "v21.0";
@@ -333,9 +378,13 @@ async function callGeminiGenerateContent(
   isImageRequest = false,
   timeoutMs?: number
 ): Promise<{ data: any; modelUsed: string }> {
-  const candidates = isImageRequest
-    ? [primaryModel]
+  const baseCandidates = isImageRequest
+    ? Array.from(new Set([primaryModel, ...IMAGE_MODEL_FALLBACK_CHAIN]))
     : Array.from(new Set([primaryModel, ...TEXT_MODEL_FALLBACK_CHAIN])).slice(0, 3);
+  const discovered = isImageRequest ? await discoverImageModelsFromApi() : [];
+  const candidates = isImageRequest
+    ? Array.from(new Set([...baseCandidates, ...discovered])).slice(0, 6)
+    : baseCandidates;
 
   const effectiveTimeout = timeoutMs ?? (isImageRequest ? 35000 : 14000);
   let lastError: Error = new Error("All Gemini models failed to respond.");

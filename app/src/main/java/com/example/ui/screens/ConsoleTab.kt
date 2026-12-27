@@ -724,6 +724,7 @@ fun ConsoleTab(
                                 input = ""
                                 attachedImageUri = null
                                 editSourceFilePath = null
+                                imageMode = false
                                 if (generateMode) {
                                     onGenerateImage(prompt, ratio, photoUri, photoFile)
                                 } else {

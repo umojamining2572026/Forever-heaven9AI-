@@ -159,6 +159,7 @@ class RenderBackendClient(
             requestMethod = "GET"
             connectTimeout = DEFAULT_CONNECT_TIMEOUT_MS
             readTimeout = IMAGE_READ_TIMEOUT_MS
+            instanceFollowRedirects = true
         }
         try {
             val status = conn.responseCode
