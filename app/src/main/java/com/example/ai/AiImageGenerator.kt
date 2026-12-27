@@ -84,9 +84,9 @@ class AiImageGenerator(
         val serverCaption = metaObj?.optString("caption")?.trim().orEmpty()
         val caption = serverCaption.ifBlank {
             if (sourceImage != null) {
-                "Ifoto yawe yahinduwe na AI (${aspect.label})."
+                "Ifoto yawe yahinduwe (${aspect.label})."
             } else {
-                "Ifoto yawe yakozwe na AI (${aspect.label})."
+                "Ifoto yawe yakozwe (${aspect.label})."
             }
         }
         val modelUsed = metaObj?.optString("model")?.trim().orEmpty().ifBlank { "render-gemini-image" }

@@ -222,6 +222,8 @@ class RenderBackendClient(
     companion object {
         const val CHAT_ENDPOINT = "/api/chat"
         const val IMAGE_ENDPOINT = "/api/image"
+        const val NEWS_ENDPOINT = "/api/news"
+        const val MEDIA_SEARCH_ENDPOINT = "/api/media/search"
         const val PLANNER_ENDPOINT = "/api/planner"
         const val STUDIO_SCRIPT_ENDPOINT = "/api/studio/script"
         const val STUDIO_SCENE_IMAGE_ENDPOINT = "/api/studio/scene-image"

@@ -10,9 +10,12 @@ import kotlinx.coroutines.withContext
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.AiImageGenerator
+import com.example.ai.ChatIntentDetector
 import com.example.ai.ForeverHeavenAgent
 import com.example.ai.GeneratedImageAspect
+import com.example.ai.NewsAndMediaClient
 import com.example.ai.RenderBackendClient
+import com.example.ai.RichMediaPayload
 import com.example.data.AgentModelOption
 import com.example.data.AppSettings
 import com.example.data.AppSettingsStore
@@ -47,6 +50,7 @@ import com.example.music.DolphinMusicPlayer
 import com.example.music.MusicPlayerState
 import com.example.music.PhoneMusicRepository
 import com.example.music.PhoneSong
+import com.example.planner.AppCommandLauncher
 import com.example.planner.DailyPlannerNotifications
 import com.example.planner.DailyPlannerScheduler
 import com.example.planner.PhoneActionLauncher
@@ -120,6 +124,7 @@ class WorkspaceViewModel(
     val imageGenerating: StateFlow<Boolean> = _imageGenerating.asStateFlow()
 
     private val imageGenerator = AiImageGenerator(backendClient)
+    private val newsMediaClient = NewsAndMediaClient(backendClient)
 
     private val _bannerMessage = MutableStateFlow<String?>(null)
     val bannerMessage: StateFlow<String?> = _bannerMessage.asStateFlow()
@@ -362,6 +367,23 @@ class WorkspaceViewModel(
         val text = rawPrompt.trim()
         if ((text.isEmpty() && attachmentUri == null) || _agentThinking.value) return
 
+        // Route natural-language image requests directly to image creation (e.g. "Nkorera ifoto mpagaze kumubumbe wisi")
+        val autoImagePrompt = ChatIntentDetector.extractImageGenerationPrompt(
+            rawText = text,
+            hasAttachment = attachmentUri != null,
+        )
+        if (autoImagePrompt != null) {
+            val defaultAspect = GeneratedImageAspect.entries.firstOrNull {
+                it.wireValue == appSettings.value.defaultImageAspect
+            } ?: GeneratedImageAspect.SQUARE
+            generateChatImage(
+                rawPrompt = autoImagePrompt,
+                aspect = defaultAspect,
+                sourceUri = attachmentUri,
+            )
+            return
+        }
+
         viewModelScope.launch {
             var targetConvId = _activeConversationId.value
             val isNewConv = targetConvId.isNullOrBlank()
@@ -383,12 +405,18 @@ class WorkspaceViewModel(
                 _activeConversationId.value = targetConvId
             }
 
-            val musicQuery = if (attachmentUri == null) {
+            val isDownloadFirst = attachmentUri == null && AppCommandLauncher.isDownloadOrVidmateCommand(text)
+            val musicQuery = if (attachmentUri == null && !isDownloadFirst) {
                 PhoneMusicRepository.extractMusicQuery(text)
+            } else null
+            val isPhoneCommand = attachmentUri == null && musicQuery == null &&
+                (isDownloadFirst || AppCommandLauncher.looksLikePhoneCommand(text))
+            val newsQuery = if (attachmentUri == null && musicQuery == null && !isPhoneCommand) {
+                ChatIntentDetector.extractNewsQuery(text)
             } else null
 
             val online = isOnline.value
-            val msgStatus = if (online || musicQuery != null) "sent" else "queued_offline"
+            val msgStatus = if (online || musicQuery != null || isPhoneCommand) "sent" else "queued_offline"
             val existingHistory = (activeMessages.value as? UiState.Success)?.data.orEmpty()
             val updateTitle = if (isNewConv || existingHistory.isEmpty()) displayPrompt.take(44) else null
 
@@ -403,6 +431,21 @@ class WorkspaceViewModel(
                 return@launch
             }
 
+            if (isDownloadFirst || (attachmentUri == null && musicQuery == null && isPhoneCommand)) {
+                val cmdResult = AppCommandLauncher.tryExecutePhoneCommand(appContext, text)
+                if (cmdResult != null) {
+                    _bannerMessage.value = cmdResult.replyText.take(120)
+                    repository.addAiMessage(
+                        conversationId = targetConvId,
+                        role = "assistant",
+                        text = cmdResult.replyText,
+                        status = "delivered",
+                        model = "Dolphin Phone",
+                    )
+                    return@launch
+                }
+            }
+
             if (musicQuery != null) {
                 handleMusicCommandFromChat(targetConvId, musicQuery)
                 return@launch
@@ -410,6 +453,11 @@ class WorkspaceViewModel(
 
             if (!online) {
                 _bannerMessage.value = "Queued offline. Will auto-execute when internet returns."
+                return@launch
+            }
+
+            if (newsQuery != null) {
+                handleNewsCommandFromChat(targetConvId, newsQuery)
                 return@launch
             }
 
@@ -421,6 +469,46 @@ class WorkspaceViewModel(
                 userMessageId = userMsgId,
                 attachedImage = attachedBitmap,
             )
+        }
+    }
+
+    private fun handleNewsCommandFromChat(
+        conversationId: String,
+        newsQuery: String,
+    ) {
+        viewModelScope.launch {
+            _agentThinking.value = true
+            try {
+                val newsResult = newsMediaClient.fetchNewsWithMedia(
+                    query = newsQuery,
+                    preferredLanguage = appSettings.value.appLanguage,
+                )
+                val blocks = if (!newsResult.media.isEmpty()) {
+                    listOf(newsResult.media.toCodeBlockMap())
+                } else {
+                    emptyList()
+                }
+                repository.addAiMessage(
+                    conversationId = conversationId,
+                    role = "assistant",
+                    text = ChatIntentDetector.sanitizeHumanReply(newsResult.summary),
+                    status = "delivered",
+                    model = newsResult.modelUsed,
+                    codeBlocks = blocks,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "News fetch failed", e)
+                repository.addAiMessage(
+                    conversationId = conversationId,
+                    role = "assistant",
+                    text = "Sinashoboye kuronka amakuru agezweho ubu: ${e.localizedMessage ?: "Suzuma internet."}",
+                    status = "error",
+                )
+            } finally {
+                _agentThinking.value = false
+            }
         }
     }
 
@@ -591,6 +679,9 @@ class WorkspaceViewModel(
                     messageId = userMessageId,
                     status = "sent",
                 )
+                val visualQuery = if (attachedImage == null) {
+                    ChatIntentDetector.extractVisualSearchQuery(prompt)
+                } else null
                 val result = agent.runAutonomousTurn(
                     userId = LOCAL_USER_ID,
                     history = history,
@@ -598,7 +689,28 @@ class WorkspaceViewModel(
                     modelOption = _selectedModel.value,
                     attachedImage = attachedImage,
                     preferredLanguage = appSettings.value.appLanguage,
+                    includeMedia = visualQuery != null,
+                    mediaQuery = visualQuery,
                 )
+                val photos = if (result.webImages.isNotEmpty()) {
+                    result.webImages
+                } else if (visualQuery != null) {
+                    runCatching {
+                        newsMediaClient.fetchRelatedPhotos(
+                            query = visualQuery,
+                            preferredLanguage = appSettings.value.appLanguage,
+                            limit = 3,
+                        )
+                    }.getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
+                val mergedBlocks = if (photos.isNotEmpty()) {
+                    val mediaBlock = RichMediaPayload(images = photos).toCodeBlockMap()
+                    (result.codeBlocks + mediaBlock).take(10)
+                } else {
+                    result.codeBlocks
+                }
                 repository.addAiMessage(
                     conversationId = conversationId,
                     role = "assistant",
@@ -606,7 +718,7 @@ class WorkspaceViewModel(
                     status = "delivered",
                     model = result.modelUsed,
                     toolCalls = result.toolCalls,
-                    codeBlocks = result.codeBlocks,
+                    codeBlocks = mergedBlocks,
                 )
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "AI agent timed out", e)
@@ -1646,18 +1758,21 @@ class WorkspaceViewModel(
             val awayNote = appSettings.value.awayReplyNote.trim()
             val extraNote = if (awayNote.isNotBlank()) "\nOwner's away note: \"$awayNote\"." else ""
             val prompt = buildString {
-                append("You are Dolphin AI drafting a reply for Delphine.\n")
+                append("Reply directly AS Delphine herself (NEVER say you are an AI, assistant, bot, or automated message).\n")
                 append("App: $appLabel | Sender: $sender\n")
                 append("Incoming message: \"$message\"$extraNote\n")
                 append("Write ONLY a polite, warm, natural 1-sentence reply (max 30 words) in the SAME language as the incoming message (default to Kirundi if unclear). Do not include quotes or prefixes.")
             }
             val payload = JSONObject().apply {
                 put("prompt", prompt)
+                put("isAutoReply", true)
                 put("model", appSettings.value.defaultAiModelId)
             }
             val raw = backendClient.postJson(RenderBackendClient.CHAT_ENDPOINT, payload, readTimeoutMs = 20_000)
-            val reply = RenderBackendClient.extractTextFromResponse(raw).trim().trim('"').take(240)
-            require(reply.isNotBlank()) { "AI ntiyashoboye gutegura igisubizo." }
+            val reply = ChatIntentDetector.sanitizeHumanReply(
+                RenderBackendClient.extractTextFromResponse(raw).trim().trim('"').take(240)
+            )
+            require(reply.isNotBlank()) { "Ntivyakunze gutegura igisubizo." }
             reply
         }
     }

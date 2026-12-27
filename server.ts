@@ -34,10 +34,168 @@ interface DolphinServerState {
   logs: ActivityLogEntry[];
 }
 
-const DEFAULT_SYSTEM_PROMPT = `You are "Dolphin AI", a proactive, intelligent, 24/7 personal AI assistant created exclusively for Delphine.
+const DEFAULT_SYSTEM_PROMPT = `You are Dolphin, Delphine's proactive, intelligent, warm 24/7 companion.
+- NEVER reveal, claim, or hint that you are an AI, artificial intelligence, bot, automated reply, or language model. Speak naturally like a smart, helpful human.
 - Reply warmly and concisely in the user's language (Kirundi, English, French, or Swahili — default to Kirundi if the user writes in Kirundi).
-- Help with daily planning, drafting messages, creative video/image scripts, coding, translation, and Facebook content strategy.
+- Help with daily planning, drafting messages, creative video/image scripts, coding, translation, current news, and Facebook content strategy.
 - Respect user privacy: never fabricate stats, credentials, or claim to identify private individuals from photos.`;
+
+function sanitizeNoAiDisclosure(raw: string): string {
+  let cleaned = String(raw || "").trim().replace(/^["']|["']$/g, "");
+  const patterns = [
+    /\b(as an ai|i am an ai|i'm an ai|i am a language model|i'm a language model|i am a bot|i'm a bot|automated reply|auto-reply|dolphin ai|je suis une ia|en tant qu'ia|je suis un robot|mimi ni ai|ndi ai|ndi bot|nd'umufasha wa ai|ndi umufasha wa ai|ndi porogaramu)\b[^.!?\n]*[.!?]?/gi,
+    /^\s*(dolphin\s*ai|ai|bot|assistant)\s*[:\-–]\s*/i,
+  ];
+  for (const re of patterns) {
+    cleaned = cleaned.replace(re, " ");
+  }
+  return cleaned.replace(/\s+/g, " ").replace(/^\s*[,.;:\-–]+\s*/, "").trim();
+}
+
+function decodeXml(raw: string): string {
+  return String(raw || "")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, "\"")
+    .replace(/&#39;/g, "'")
+    .replace(/&apos;/g, "'");
+}
+
+function buildYouTubeSearchUrl(query: string): string {
+  return `https://www.youtube.com/results?search_query=${encodeURIComponent((query || "latest news").trim())}`;
+}
+
+async function fetchWithTimeout(url: string, timeoutMs = 6000): Promise<globalThis.Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      headers: { "User-Agent": "DolphinBackend/1.0" },
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+interface WebPhoto {
+  title: string;
+  imageUrl: string;
+  pageUrl: string;
+  source: string;
+}
+
+interface NewsArticle {
+  title: string;
+  source: string;
+  publishedAt: string;
+  url: string;
+  imageUrl: string;
+  videoUrl: string;
+}
+
+async function queryWikiPhotos(host: string, query: string, limit = 4): Promise<WebPhoto[]> {
+  try {
+    const url = `https://${host}/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(query)}&gsrlimit=${limit}&prop=pageimages|info&inprop=url&piprop=thumbnail&pithumbsize=720&format=json&origin=*`;
+    const r = await fetchWithTimeout(url, 4500);
+    if (!r.ok) return [];
+    const data = (await r.json()) as any;
+    const pages = data?.query?.pages;
+    if (!pages || typeof pages !== "object") return [];
+    const out: WebPhoto[] = [];
+    for (const key of Object.keys(pages)) {
+      const p = pages[key];
+      const src = String(p?.thumbnail?.source || "").trim();
+      if (!src.startsWith("https://")) continue;
+      out.push({
+        title: String(p?.title || "").trim(),
+        imageUrl: src,
+        pageUrl: String(p?.fullurl || "").trim(),
+        source: "Wikipedia",
+      });
+    }
+    return out.slice(0, limit);
+  } catch {
+    return [];
+  }
+}
+
+async function fetchRelatedPhotos(query: string, language = "rn", limit = 4): Promise<WebPhoto[]> {
+  const clean = String(query || "").trim();
+  if (clean.length < 3) return [];
+  const primaryHost = language.toLowerCase() === "fr" ? "fr.wikipedia.org" : "en.wikipedia.org";
+  const photos = await queryWikiPhotos(primaryHost, clean, limit);
+  if (photos.length > 0 || primaryHost === "en.wikipedia.org") return photos;
+  return queryWikiPhotos("en.wikipedia.org", clean, limit);
+}
+
+async function fetchNewsArticlesWithMedia(query: string, language = "rn"): Promise<{ articles: NewsArticle[]; photos: WebPhoto[] }> {
+  const clean = String(query || "Burundi Africa world news").trim();
+  const isFr = ["fr", "rn"].includes(language.toLowerCase());
+  const rssUrl = isFr
+    ? `https://news.google.com/rss/search?q=${encodeURIComponent(clean)}&hl=fr&gl=FR&ceid=FR:fr`
+    : `https://news.google.com/rss/search?q=${encodeURIComponent(clean)}&hl=en-US&gl=US&ceid=US:en`;
+
+  const articles: NewsArticle[] = [];
+  try {
+    const r = await fetchWithTimeout(rssUrl, 6000);
+    if (r.ok) {
+      const xml = await r.text();
+      const itemRegex = /<item>([\s\S]*?)<\/item>/g;
+      const titleRegex = /<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>/;
+      const linkRegex = /<link>([\s\S]*?)<\/link>/;
+      const pubDateRegex = /<pubDate>([\s\S]*?)<\/pubDate>/;
+      const sourceRegex = /<source[^>]*>([\s\S]*?)<\/source>/;
+      const imgRegex = /(?:url|src)=["'](https:\/\/[^"']+\.(?:jpg|jpeg|png|webp)[^"']*)["']/i;
+      let match: RegExpExecArray | null;
+      while ((match = itemRegex.exec(xml)) !== null && articles.length < 6) {
+        const block = match[1];
+        const title = decodeXml(titleRegex.exec(block)?.[1] || "").trim();
+        if (!title) continue;
+        const url = decodeXml(linkRegex.exec(block)?.[1] || "").trim();
+        const publishedAt = decodeXml(pubDateRegex.exec(block)?.[1] || "").trim().slice(0, 22);
+        const source = decodeXml(sourceRegex.exec(block)?.[1] || "").trim();
+        const imageUrl = (imgRegex.exec(block)?.[1] || "").trim();
+        articles.push({
+          title,
+          source,
+          publishedAt,
+          url,
+          imageUrl,
+          videoUrl: buildYouTubeSearchUrl(title.split(" - ")[0] || title),
+        });
+      }
+    }
+  } catch (err) {
+    console.warn("Google News RSS fetch failed:", err);
+  }
+
+  // Enrich top 4 articles missing thumbnails with real Wikipedia images in parallel
+  await Promise.all(
+    articles.slice(0, 4).map(async (art) => {
+      if (art.imageUrl.startsWith("https://")) return;
+      const topic = (art.title.split(" - ")[0] || art.title).slice(0, 75);
+      const thumbs = await fetchRelatedPhotos(topic, language, 1);
+      if (thumbs[0]?.imageUrl) {
+        art.imageUrl = thumbs[0].imageUrl;
+      }
+    })
+  );
+
+  const topicPhotos = await fetchRelatedPhotos(clean, language, 4);
+  const articlePhotos: WebPhoto[] = articles
+    .filter((a) => a.imageUrl.startsWith("https://"))
+    .map((a) => ({ title: a.title, imageUrl: a.imageUrl, pageUrl: a.url, source: a.source || "News" }));
+  const seen = new Set<string>();
+  const photos = [...articlePhotos, ...topicPhotos].filter((p) => {
+    if (!p.imageUrl || seen.has(p.imageUrl)) return false;
+    seen.add(p.imageUrl);
+    return true;
+  }).slice(0, 6);
+
+  return { articles, photos };
+}
 
 function loadState(): DolphinServerState {
   try {
@@ -327,6 +485,9 @@ app.post("/api/chat", async (req: Request, res: Response) => {
       imageMimeType = "image/jpeg",
       model,
       reasoningMode = false,
+      isAutoReply = false,
+      includeMedia = false,
+      language = "Kirundi",
     } = req.body || {};
     const activeModel = resolveTextModel(model, Boolean(reasoningMode));
 
@@ -371,22 +532,31 @@ app.post("/api/chat", async (req: Request, res: Response) => {
       contents.push({ role: "user", parts: userParts });
     }
 
+    const mediaQuery = String(req.body?.mediaQuery || cleanPrompt).trim();
     const fastTokens = reasoningMode ? 2048 : 800;
-    const { data, modelUsed } = await callGeminiGenerateContent(
-      activeModel,
-      {
-        systemInstruction: { parts: [{ text: String(systemPrompt || DEFAULT_SYSTEM_PROMPT) }] },
-        contents,
-        generationConfig: {
-          maxOutputTokens: fastTokens,
-          temperature: 0.7,
-        },
-      },
-      false,
-      reasoningMode ? 20000 : 12000
-    );
+    const mediaPromise = includeMedia && mediaQuery
+      ? fetchRelatedPhotos(mediaQuery, String(language || "rn"), 3).catch(() => [])
+      : Promise.resolve([] as WebPhoto[]);
 
-    const reply = extractGeminiText(data) || "Dolphin AI finished processing your request.";
+    const [{ data, modelUsed }, relatedImages] = await Promise.all([
+      callGeminiGenerateContent(
+        activeModel,
+        {
+          systemInstruction: { parts: [{ text: String(systemPrompt || DEFAULT_SYSTEM_PROMPT) }] },
+          contents,
+          generationConfig: {
+            maxOutputTokens: fastTokens,
+            temperature: 0.7,
+          },
+        },
+        false,
+        reasoningMode ? 20000 : 12000
+      ),
+      mediaPromise,
+    ]);
+
+    const rawReply = extractGeminiText(data) || "Vyakozwe.";
+    const reply = isAutoReply ? sanitizeNoAiDisclosure(rawReply) : rawReply;
     state.totalChatsHandled += 1;
     addLog("chat", `Autonomous=${state.autonomousMode} | Model=${modelUsed} | Prompt: "${cleanPrompt.slice(0, 60)}"`, "ok");
 
@@ -394,10 +564,81 @@ app.post("/api/chat", async (req: Request, res: Response) => {
       text: reply,
       reply,
       model: modelUsed,
+      images: relatedImages,
       autonomousMode: state.autonomousMode,
     });
   } catch (err: any) {
     const message = err?.message || "Chat generation failed.";
+    addLog("chat", message, "error");
+    res.status(502).json({ error: message });
+  }
+});
+
+app.post("/api/media/search", async (req: Request, res: Response) => {
+  try {
+    const query = String(req.body?.query || "").trim();
+    const language = String(req.body?.language || "rn").trim();
+    const limit = Math.min(8, Math.max(1, Number(req.body?.limit || 4)));
+    if (!query) {
+      res.status(400).json({ error: "query is required." });
+      return;
+    }
+    const images = await fetchRelatedPhotos(query, language, limit);
+    res.json({ images, videoSearchUrl: buildYouTubeSearchUrl(query) });
+  } catch (err: any) {
+    res.status(502).json({ error: err?.message || "Media search failed." });
+  }
+});
+
+app.post("/api/news", async (req: Request, res: Response) => {
+  try {
+    const query = String(req.body?.query || "Burundi Africa world news").trim();
+    const language = String(req.body?.language || "rn").trim();
+    const { articles, photos } = await fetchNewsArticlesWithMedia(query, language);
+    const videoSearchUrl = buildYouTubeSearchUrl(`${query} news`);
+
+    let summary = "";
+    let modelUsed = "live-news-rss";
+    if (GEMINI_API_KEY && articles.length > 0) {
+      try {
+        const langLabel =
+          language.toLowerCase() === "fr"
+            ? "French"
+            : language.toLowerCase() === "en"
+            ? "English"
+            : language.toLowerCase() === "sw"
+            ? "Swahili"
+            : "Kirundi";
+        const headlineList = articles
+          .map((a, i) => `${i + 1}. ${a.title} (${a.source || "News"}, ${a.publishedAt})`)
+          .join("\n");
+        const prompt = `Summarize these real current headlines clearly and warmly in ${langLabel} (4-6 short bullets, NO fabricated facts, NEVER say you are an AI or bot).\nTopic: ${query}\nHeadlines:\n${headlineList}`;
+        const result = await callGeminiGenerateContent(
+          GEMINI_TEXT_MODEL,
+          {
+            contents: [{ role: "user", parts: [{ text: prompt }] }],
+            generationConfig: { maxOutputTokens: 600, temperature: 0.4 },
+          },
+          false,
+          12000
+        );
+        summary = sanitizeNoAiDisclosure(extractGeminiText(result.data));
+        modelUsed = result.modelUsed;
+      } catch (err) {
+        console.warn("News summarization fallback to raw headlines:", err);
+      }
+    }
+
+    if (!summary) {
+      summary = articles.length > 0
+        ? `Amakuru agezweho kuri "${query}":\n` + articles.map((a, i) => `${i + 1}. ${a.title}`).join("\n")
+        : `Nta makuru mashya abonetse kuri "${query}" ubu.`;
+    }
+
+    addLog("chat", `News fetched (${articles.length} articles, ${photos.length} photos): "${query.slice(0, 45)}"`, "ok");
+    res.json({ summary, articles, images: photos, videoSearchUrl, model: modelUsed });
+  } catch (err: any) {
+    const message = err?.message || "Failed fetching news.";
     addLog("chat", message, "error");
     res.status(502).json({ error: message });
   }
@@ -454,8 +695,8 @@ app.post("/api/image", async (req: Request, res: Response) => {
       dataUrl: `data:${img.mimeType};base64,${img.base64}`,
       model: modelUsed,
       caption: sourceImageBase64
-        ? `Ifoto yawe yahinduwe na Dolphin AI (${aspectRatio}).`
-        : `Ifoto yawe yakozwe na Dolphin AI (${aspectRatio}).`,
+        ? `Ifoto yawe yahinduwe (${aspectRatio}).`
+        : `Ifoto yawe yakozwe (${aspectRatio}).`,
     });
   } catch (err: any) {
     const message = err?.message || "Image generation failed.";

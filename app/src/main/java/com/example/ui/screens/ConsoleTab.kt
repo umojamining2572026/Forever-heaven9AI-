@@ -96,6 +96,8 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.ai.AiImageGenerator
 import com.example.ai.GeneratedImageAspect
+import com.example.ai.RICH_MEDIA_BLOCK_LANGUAGE
+import com.example.ai.RichMediaPayload
 import java.io.File
 import java.util.Locale
 import com.example.data.AgentModelOption
@@ -771,9 +773,10 @@ private fun ConsoleEmptyState(
     modifier: Modifier = Modifier,
 ) {
     val starters = listOf(
-        "Create & save a Kotlin invoice parser module",
-        "Plan an offline-first API sync task checklist",
-        "Andika module ya Python y'isuzuma ry'amafaranga",
+        "Amakuru agezweho y'uyu munsi",
+        "Nkorera ifoto mpagaze kumubumbe wisi",
+        "Sobanura iby'umubumbe wa Mars",
+        "Fungura WhatsApp",
     )
 
     Column(
@@ -1009,11 +1012,25 @@ private fun AiMessageBubble(
                     }
                 }
 
-                // Extracted copyable code blocks
-                if (message.codeBlocks.isNotEmpty()) {
+                val richMedia = remember(message.codeBlocks) {
+                    RichMediaPayload.fromCodeBlocks(message.codeBlocks)
+                }
+                if (richMedia != null) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    RichMediaBubbleSection(
+                        media = richMedia,
+                        messageId = message.id,
+                    )
+                }
+
+                // Extracted copyable code blocks (excluding internal rich media block)
+                val visibleCodeBlocks = remember(message.codeBlocks) {
+                    message.codeBlocks.filter { it["language"] != RICH_MEDIA_BLOCK_LANGUAGE }
+                }
+                if (visibleCodeBlocks.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(10.dp))
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        message.codeBlocks.forEach { block ->
+                        visibleCodeBlocks.forEach { block ->
                             val lang = block["language"].orEmpty().ifBlank { "code" }
                             val code = block["code"].orEmpty()
                             CodeSnippetCard(

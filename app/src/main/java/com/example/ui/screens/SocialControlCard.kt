@@ -17,7 +17,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -81,6 +83,8 @@ fun SocialControlCard(
     appSettings: AppSettings,
     notificationAccessGranted: Boolean,
     overlayGranted: Boolean,
+    batteryUnrestricted: Boolean = false,
+    installedAppsCount: Int = 0,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onShowMessage: (String) -> Unit,
 ) {
@@ -138,6 +142,45 @@ fun SocialControlCard(
                 buttonTag = "grant_overlay_permission_button",
                 onClick = { DolphinPermissionsHelper.openOverlayPermissionSettings(context) },
             )
+            PermissionRow(
+                icon = Icons.Rounded.BatteryChargingFull,
+                title = "Gukora Skrini Izimije (Battery Unrestricted)",
+                granted = batteryUnrestricted,
+                buttonTag = "grant_battery_unrestricted_button",
+                onClick = { DolphinPermissionsHelper.openBatteryOptimizationSettings(context) },
+            )
+
+            // Installed phone apps launchable summary
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Obsidian800,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Apps,
+                        contentDescription = null,
+                        tint = Cyan400,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Applications zo muri phone zishobora gufungurwa: $installedAppsCount",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = "Vuga muri chat ngo \"fungura WhatsApp\" canke \"genda kuri vidmate download <indirimbo>\".",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
 
             // Master Auto-Reply Switch
             Surface(
@@ -279,7 +322,7 @@ fun SocialControlCard(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(
-                    text = "Icyitonderwa: Dolphin AI ikoresha uburyo bwemewe bwa Android (Notification RemoteInput) kugira ibone kandi yishure ubutumwa bwa WhatsApp, Messenger, Instagram, SMS na Telegram. Ku mvo z'umutekano, Android ntiyemerera application gufungura telephone ubwayo canke gufyonda ama button atari mu butumwa.",
+                    text = "Icyitonderwa: Dolphin AI ikoresha Notification RemoteInput + WakeLock kugira yishure ubutumwa bwa buri kibazo ikurikira ivyo mwandikirana nawo muntu naho skrini yoba izimije (emera Battery Unrestricted hejuru). Ishobora kandi gufungura applications zose zo muri phone yawe no gutegura izina ry'ururirimbo muri clipboard/search kuri VidMate. Ku mvo z'umutekano, Android ntiyemerera app gufyonda buto ya Download ubwayo imbere muri VidMate utavyemeje.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(10.dp),

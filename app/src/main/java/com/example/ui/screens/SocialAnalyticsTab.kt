@@ -58,6 +58,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.AppSettings
 import com.example.overlay.DolphinNotificationStore
 import com.example.overlay.DolphinPermissionsHelper
+import com.example.planner.AppCommandLauncher
 import com.example.social.AdminDashboardSnapshot
 import com.example.social.FacebookAnalytics
 import com.example.social.FacebookPageStatus
@@ -94,12 +95,20 @@ fun SocialAnalyticsTab(
     var overlayGranted by remember {
         mutableStateOf(DolphinPermissionsHelper.canDrawOverlays(context))
     }
+    var batteryUnrestricted by remember {
+        mutableStateOf(DolphinPermissionsHelper.isIgnoringBatteryOptimizations(context))
+    }
+    var installedAppsCount by remember {
+        mutableStateOf(AppCommandLauncher.listInstalledApps(context).size)
+    }
 
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 notificationAccessGranted = DolphinPermissionsHelper.isNotificationListenerEnabled(context)
                 overlayGranted = DolphinPermissionsHelper.canDrawOverlays(context)
+                batteryUnrestricted = DolphinPermissionsHelper.isIgnoringBatteryOptimizations(context)
+                installedAppsCount = AppCommandLauncher.listInstalledApps(context).size
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -165,6 +174,8 @@ fun SocialAnalyticsTab(
                 appSettings = appSettings,
                 notificationAccessGranted = notificationAccessGranted,
                 overlayGranted = overlayGranted,
+                batteryUnrestricted = batteryUnrestricted,
+                installedAppsCount = installedAppsCount,
                 onUpdateSettings = onUpdateSettings,
                 onShowMessage = onShowMessage,
             )

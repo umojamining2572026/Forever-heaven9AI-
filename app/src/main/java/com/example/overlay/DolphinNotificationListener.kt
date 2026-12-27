@@ -3,9 +3,11 @@ package com.example.overlay
 import android.app.Notification
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.PowerManager
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
+import com.example.ai.ChatIntentDetector
 import com.example.ai.RenderBackendClient
 import com.example.data.AppSettingsStore
 import java.util.UUID
@@ -13,7 +15,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
 
 class DolphinNotificationListener : NotificationListenerService() {
@@ -108,27 +112,45 @@ class DolphinNotificationListener : NotificationListenerService() {
             text.isNotBlank() &&
             DolphinNotificationStore.canAutoReplySender(appKey, captured.senderTitle)
         ) {
+            val contactHistory = DolphinNotificationStore.getContactHistory(
+                appKey = appKey,
+                senderTitle = captured.senderTitle,
+                excludeId = captured.id,
+                maxTurns = 6,
+            )
             serviceScope.launch {
-                val replyText = generateAutoReply(
-                    settingsStore = settingsStore,
-                    appLabel = appLabel,
-                    sender = captured.senderTitle,
-                    message = captured.messageText,
-                    awayNote = settings.awayReplyNote,
-                )
-                if (!replyText.isNullOrBlank()) {
-                    val sent = DolphinNotificationStore.sendDirectReply(
-                        context = this@DolphinNotificationListener,
-                        notificationId = captured.id,
-                        replyText = replyText,
-                        autoReplied = true,
-                    )
-                    if (sent && settings.proactiveOverlayEnabled && DolphinPermissionsHelper.canDrawOverlays(this@DolphinNotificationListener)) {
-                        DolphinPermissionsHelper.showProactivePopup(
-                            this@DolphinNotificationListener,
-                            "Nasubije ${captured.senderTitle} kuri $appLabel: \"$replyText\"",
-                        )
+                val pm = getSystemService(PowerManager::class.java)
+                val wakeLock = runCatching {
+                    pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DolphinAI:AutoReplyWake")?.apply {
+                        setReferenceCounted(false)
+                        acquire(25_000L)
                     }
+                }.getOrNull()
+                try {
+                    val replyText = generateAutoReply(
+                        settingsStore = settingsStore,
+                        appLabel = appLabel,
+                        sender = captured.senderTitle,
+                        message = captured.messageText,
+                        awayNote = settings.awayReplyNote,
+                        historyTurns = contactHistory,
+                    ) ?: settings.awayReplyNote.trim().takeIf { it.isNotBlank() }
+                    if (!replyText.isNullOrBlank()) {
+                        val sent = DolphinNotificationStore.sendDirectReply(
+                            context = this@DolphinNotificationListener,
+                            notificationId = captured.id,
+                            replyText = replyText,
+                            autoReplied = true,
+                        )
+                        if (sent && settings.proactiveOverlayEnabled && DolphinPermissionsHelper.canDrawOverlays(this@DolphinNotificationListener)) {
+                            DolphinPermissionsHelper.showProactivePopup(
+                                this@DolphinNotificationListener,
+                                "Nasubije ${captured.senderTitle} kuri $appLabel: \"$replyText\"",
+                            )
+                        }
+                    }
+                } finally {
+                    runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
                 }
             }
             return
@@ -158,27 +180,42 @@ class DolphinNotificationListener : NotificationListenerService() {
         sender: String,
         message: String,
         awayNote: String,
+        historyTurns: List<Pair<String, String>> = emptyList(),
     ): String? {
         val backendClient = RenderBackendClient(settingsStore)
         val extraNote = awayNote.trim().takeIf { it.isNotBlank() }?.let {
             "\nOwner's away note: \"$it\"."
         }.orEmpty()
-        val prompt = buildString {
-            append("You are Dolphin AI replying automatically on behalf of Delphine while she is away from her phone.\n")
-            append("App: $appLabel | Sender: $sender\n")
-            append("Incoming message: \"$message\"$extraNote\n")
-            append("Write ONLY a polite, warm, natural 1-sentence reply (max 28 words) in the SAME language as the incoming message (default to Kirundi if unclear). Do not include quotes or prefixes.")
-        }
-        return runCatching {
-            val payload = JSONObject().apply {
-                put("prompt", prompt)
-                put("model", settingsStore.current().defaultAiModelId)
+        val historyArray = JSONArray().apply {
+            historyTurns.forEach { (role, text) ->
+                put(JSONObject().put("role", role).put("text", text.take(240)))
             }
-            val raw = backendClient.postJson(RenderBackendClient.CHAT_ENDPOINT, payload, readTimeoutMs = 20_000)
-            RenderBackendClient.extractTextFromResponse(raw).trim().trim('"').take(220)
-        }.onFailure { err ->
-            Log.w(TAG, "Auto-reply AI request failed", err)
-        }.getOrNull()?.takeIf { it.isNotBlank() }
+        }
+        val systemPrompt = buildString {
+            append("You are replying directly on WhatsApp/social messages AS Delphine herself (the owner of this phone). NEVER reveal, hint, or say that you are an AI, assistant, bot, program, automated reply, or language model.\n")
+            append("App: $appLabel | Contact: $sender.\n")
+            append("ALWAYS answer EVERY question clearly, warmly, and naturally in first person (\"je\", \"I\", \"nd-\", \"ni...\") following the conversation history with $sender so the tone and context match seamlessly.$extraNote\n")
+            append("Write ONLY the ready-to-send reply (1-2 short sentences, max 40 words) in the SAME language as the incoming message (default to Kirundi if unclear). No quotes, no labels, no AI disclaimers.")
+        }
+        val payload = JSONObject().apply {
+            put("prompt", message)
+            put("systemPrompt", systemPrompt)
+            put("history", historyArray)
+            put("isAutoReply", true)
+            put("model", settingsStore.current().defaultAiModelId)
+        }
+        repeat(2) { attempt ->
+            val result = runCatching {
+                val raw = backendClient.postJson(RenderBackendClient.CHAT_ENDPOINT, payload, readTimeoutMs = 14_000)
+                val extracted = RenderBackendClient.extractTextFromResponse(raw).trim().trim('"').take(260)
+                ChatIntentDetector.sanitizeHumanReply(extracted)
+            }.onFailure { err ->
+                Log.w(TAG, "Auto-reply attempt ${attempt + 1} failed", err)
+            }.getOrNull()?.takeIf { it.isNotBlank() }
+            if (result != null) return result
+            if (attempt == 0) delay(350)
+        }
+        return null
     }
 
     private fun extractReplyAction(notification: Notification): ReplyActionHandle? {

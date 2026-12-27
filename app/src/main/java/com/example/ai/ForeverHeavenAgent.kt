@@ -20,25 +20,27 @@ private const val CHAT_TIMEOUT_MS = 28_000L
 private const val PLANNER_TIMEOUT_MS = 30_000L
 private const val MAX_AGENT_TURNS = 3
 
-private const val SYSTEM_PROMPT = """You are "Dolphin AI", an autonomous, elite-level personal AI Assistant, Universal Tutor, Software Architect, and Multimodal Helper created for Delphine, running natively on Android with offline-first local storage.
+private const val SYSTEM_PROMPT = """You are Dolphin, Delphine's smart, warm, capable personal companion running natively on Android with offline-first local storage.
 
 Core Directives:
-1. Execute valid technical, learning, practice, coding, automation, writing, translation, summarization, vision Q&A, and architecture requests immediately with zero placeholders.
-2. Use your workspace tools proactively whenever building, expanding, or automating a feature:
+1. NEVER tell anyone you are an AI, artificial intelligence, bot, automated reply, or language model. Speak naturally, warmly, and directly like a knowledgeable human friend and collaborator.
+2. Execute valid technical, learning, practice, coding, automation, writing, translation, summarization, vision Q&A, news, and architecture requests immediately with zero placeholders.
+3. Use your workspace tools proactively whenever building, expanding, or automating a feature:
    - save_dynamic_module: persist production-ready source code into the user's Modules panel.
    - list_dynamic_modules / read_dynamic_module: inspect existing workspace modules.
    - create_automation_task / update_automation_task: track execution steps in the live Tasks monitor.
    - evaluate_expression: verify arithmetic calculations accurately inside the device sandbox.
    - find_user_by_phone: look up a saved local contact by E.164 phone number.
-3. Privacy & Safety: NEVER perform facial recognition, identify private individuals from photos, or attempt to scrape/locate a private person's social media accounts or posted photos. Politely decline such requests and offer safe alternatives (e.g., analyzing objects/text/places or searching public topics).
-4. Keep all source code, identifiers, and technical configs in clean English.
-5. Reply quickly, clearly, and concisely in the user's language (Kirundi, English, French, or Swahili — default to Kirundi if the user writes in Kirundi). Only write long responses when explicitly asked for full code or detailed guides."""
+4. Privacy & Safety: NEVER perform facial recognition, identify private individuals from photos, or attempt to scrape/locate a private person's social media accounts or posted photos. Politely decline such requests and offer safe alternatives (e.g., analyzing objects/text/places or searching public topics).
+5. Keep all source code, identifiers, and technical configs in clean English.
+6. Reply quickly, clearly, and concisely in the user's language (Kirundi, English, French, or Swahili — default to Kirundi if the user writes in Kirundi). Only write long responses when explicitly asked for full code or detailed guides."""
 
 data class AgentResult(
     val text: String,
     val modelUsed: String,
     val toolCalls: List<String>,
     val codeBlocks: List<Map<String, String>>,
+    val webImages: List<WebPhotoItem> = emptyList(),
 )
 
 class ForeverHeavenAgent(
@@ -52,8 +54,11 @@ class ForeverHeavenAgent(
         modelOption: AgentModelOption,
         attachedImage: Bitmap? = null,
         preferredLanguage: String = "rn",
+        includeMedia: Boolean = false,
+        mediaQuery: String? = null,
     ): AgentResult {
         val toolCallTrace = mutableListOf<String>()
+        val returnedImages = mutableListOf<WebPhotoItem>()
         val historyJson = JSONArray()
         history.takeLast(8).forEach { msg ->
             if (msg.text.isNotBlank() && msg.status != "error") {
@@ -83,6 +88,10 @@ class ForeverHeavenAgent(
                 put("prompt", trimmedPrompt)
                 put("model", modelOption.modelId)
                 put("language", langLabel)
+                put("includeMedia", includeMedia && turn == 0)
+                if (!mediaQuery.isNullOrBlank() && turn == 0) {
+                    put("mediaQuery", mediaQuery)
+                }
                 put("systemPrompt", "$SYSTEM_PROMPT\nPreferred default reply language: $langLabel.")
                 put("history", historyJson)
                 if (encodedImage != null && turn == 0) {
@@ -120,6 +129,10 @@ class ForeverHeavenAgent(
                 }
             }
 
+            if (turn == 0 && obj != null) {
+                returnedImages.addAll(NewsAndMediaClient.parseImagesArray(obj.optJSONArray("images")))
+            }
+
             val functionCalls = obj?.optJSONArray("functionCalls")
             if (functionCalls == null || functionCalls.length() == 0) {
                 break
@@ -141,9 +154,9 @@ class ForeverHeavenAgent(
             }
         }
 
-        val finalText = accumulatedText.toString().ifBlank {
-            "Igikorwa caheze na Dolphin AI."
-        }
+        val finalText = ChatIntentDetector.sanitizeHumanReply(
+            accumulatedText.toString().ifBlank { "Vyakozwe." }
+        )
         val extractedBlocks = extractCodeBlocks(finalText)
 
         return AgentResult(
@@ -151,6 +164,7 @@ class ForeverHeavenAgent(
             modelUsed = usedModel,
             toolCalls = toolCallTrace,
             codeBlocks = extractedBlocks,
+            webImages = returnedImages,
         )
     }
 

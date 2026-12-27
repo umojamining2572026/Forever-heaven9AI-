@@ -366,12 +366,12 @@ class DolphinOverlayService : Service() {
                         put("model", settings.defaultAiModelId)
                         put(
                             "systemPrompt",
-                            "You are Dolphin AI floating assistant for Delphine. Reply briefly and helpfully in $langName. Previous overlay context: ${previousContext.take(240)}"
+                            "You are replying directly and warmly for Delphine. NEVER say you are an AI, bot, or language model. Reply briefly and helpfully in $langName. Previous context: ${previousContext.take(240)}"
                         )
                     },
                 )
                 val reply = RenderBackendClient.extractTextFromResponse(raw)
-                    .ifBlank { "Dolphin AI yakiriye ubutumwa bwawe." }
+                    .ifBlank { "Vyakiriwe." }
                 lastMessageText = reply
                 messageTextView?.text = reply
             } catch (e: Exception) {

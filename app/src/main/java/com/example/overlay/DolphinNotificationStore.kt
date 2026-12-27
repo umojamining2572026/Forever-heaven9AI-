@@ -36,8 +36,8 @@ data class ReplyActionHandle(
 object DolphinNotificationStore {
     private const val PREFS_NAME = "dolphin_notifications_store"
     private const val KEY_ITEMS = "items_json"
-    private const val MAX_ITEMS = 50
-    private const val AUTO_REPLY_COOLDOWN_MS = 120_000L
+    private const val MAX_ITEMS = 120
+    private const val AUTO_REPLY_COOLDOWN_MS = 4_000L
 
     private val _notifications = MutableStateFlow<List<CapturedNotification>>(emptyList())
     val notifications: StateFlow<List<CapturedNotification>> = _notifications.asStateFlow()
@@ -116,6 +116,36 @@ object DolphinNotificationStore {
         if (now - last < AUTO_REPLY_COOLDOWN_MS) return false
         lastAutoReplyBySender[key] = now
         return true
+    }
+
+    /**
+     * Returns chronological conversation history (role to text) with a specific contact
+     * so Dolphin AI replies consistently with past chats with that person.
+     */
+    fun getContactHistory(
+        appKey: String,
+        senderTitle: String,
+        excludeId: String = "",
+        maxTurns: Int = 6,
+    ): List<Pair<String, String>> {
+        val targetSender = senderTitle.lowercase().trim()
+        val items = _notifications.value
+            .filter {
+                it.id != excludeId &&
+                    it.appKey == appKey &&
+                    it.senderTitle.lowercase().trim() == targetSender &&
+                    it.messageText.isNotBlank()
+            }
+            .sortedBy { it.timestampMs }
+            .takeLast(maxTurns)
+        val turns = mutableListOf<Pair<String, String>>()
+        items.forEach { n ->
+            turns.add("user" to n.messageText)
+            if (n.lastReplyText.isNotBlank()) {
+                turns.add("model" to n.lastReplyText)
+            }
+        }
+        return turns
     }
 
     /**
