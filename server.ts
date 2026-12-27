@@ -65,7 +65,7 @@ const STATE_FILE = path.join(DATA_DIR, "dolphin-state.json");
 interface ActivityLogEntry {
   id: string;
   timestamp: string;
-  category: "chat" | "image" | "studio" | "planner" | "facebook" | "autonomous" | "learn" | "system";
+  category: "chat" | "image" | "studio" | "planner" | "facebook" | "autonomous" | "learn" | "social" | "system";
   summary: string;
   status: "ok" | "error" | "info";
 }
@@ -1085,6 +1085,121 @@ Note: score must be an integer from 0 to 100. passed is true when score >= 60.`;
   } catch (err: any) {
     const message = err?.message || "Failed grading answer.";
     addLog("learn", message, "error");
+    res.status(502).json({ error: message });
+  }
+});
+
+// Public Photo / Reverse Image Lookup (extracts visible text, handles, public cues & related public photos)
+app.post("/api/photo-search", async (req: Request, res: Response) => {
+  try {
+    const rawBase64 = String(req.body?.imageBase64 || "").trim();
+    const mimeType = String(req.body?.mimeType || "image/jpeg").trim();
+    const hintQuery = String(req.body?.hintQuery || "").trim().slice(0, 120);
+    const language = String(req.body?.language || "rn").trim().toLowerCase();
+
+    if (!rawBase64 && !hintQuery) {
+      res.status(400).json({ error: "imageBase64 or hintQuery is required." });
+      return;
+    }
+    if (rawBase64.length > 8_500_000) {
+      res.status(413).json({ error: "Image is too large (max ~6MB)." });
+      return;
+    }
+
+    const langName =
+      language === "en" ? "English" : language === "fr" ? "French" : language === "sw" ? "Swahili" : "Kirundi";
+
+    let summary = "";
+    let visibleHints: string[] = [];
+    let searchQueries: string[] = [];
+    let publicName = "";
+
+    if (rawBase64 && GEMINI_API_KEY) {
+      const prompt = `Analyze this image carefully to help the user find PUBLIC web/social results.
+User hint: "${hintQuery || "none"}"
+
+Rules (STRICT):
+1. Do NOT invent, guess, or fabricate the real name or phone number of a private individual from their face.
+2. DO extract every visible clue: readable text, usernames/@handles, watermarks, website URLs, brand/logo names, sports jerseys, event banners, landmarks, or clearly famous public figures/celebrities.
+3. Suggest concise web/social search queries based strictly on visible clues and the user hint.
+4. Explain honestly in ${langName} what you see and note briefly that private WhatsApp/imo accounts cannot be scanned automatically.
+
+Return ONLY valid raw JSON (no markdown fences):
+{
+  "summary": "Short clear explanation in ${langName}",
+  "publicName": "Only if a clearly famous public figure, brand, or visible name/handle appears, otherwise empty string",
+  "visibleHints": ["clue 1", "clue 2"],
+  "searchQueries": ["query 1", "query 2"]
+}`;
+
+      const activeModel = resolveTextModel(req.body?.model);
+      const { data } = await callGeminiGenerateContent(activeModel, {
+        contents: [
+          {
+            role: "user",
+            parts: [
+              { text: prompt },
+              {
+                inlineData: {
+                  mimeType: mimeType.startsWith("image/") ? mimeType : "image/jpeg",
+                  data: rawBase64,
+                },
+              },
+            ],
+          },
+        ],
+        generationConfig: { responseMimeType: "application/json" },
+      });
+
+      const rawText = extractGeminiText(data);
+      const start = rawText.indexOf("{");
+      const end = rawText.lastIndexOf("}");
+      const parsed = start !== -1 && end > start ? JSON.parse(rawText.slice(start, end + 1)) : {};
+      summary = sanitizeNoAiDisclosure(String(parsed.summary || ""));
+      publicName = String(parsed.publicName || "").trim().slice(0, 80);
+      visibleHints = Array.isArray(parsed.visibleHints)
+        ? parsed.visibleHints.map((v: any) => String(v || "").trim()).filter(Boolean).slice(0, 8)
+        : [];
+      searchQueries = Array.isArray(parsed.searchQueries)
+        ? parsed.searchQueries.map((v: any) => String(v || "").trim()).filter(Boolean).slice(0, 6)
+        : [];
+    }
+
+    const primaryQuery = (hintQuery || publicName || searchQueries[0] || visibleHints[0] || "").trim();
+    const relatedPhotos = primaryQuery.length >= 2 ? await fetchRelatedPhotos(primaryQuery, language, 6) : [];
+    const encoded = encodeURIComponent(primaryQuery);
+
+    const socialLinks = primaryQuery
+      ? [
+          { platform: "Facebook", url: `https://www.facebook.com/search/people/?q=${encoded}` },
+          { platform: "Instagram", url: `https://www.google.com/search?q=${encodeURIComponent(`site:instagram.com "${primaryQuery}"`)}` },
+          { platform: "X", url: `https://x.com/search?q=${encoded}&f=user` },
+          { platform: "TikTok", url: `https://www.tiktok.com/search/user?q=${encoded}` },
+          { platform: "LinkedIn", url: `https://www.linkedin.com/search/results/people/?keywords=${encoded}` },
+          { platform: "YouTube", url: `https://www.youtube.com/results?search_query=${encoded}` },
+          { platform: "Google Images", url: `https://www.google.com/search?tbm=isch&q=${encoded}` },
+        ]
+      : [];
+
+    if (!summary) {
+      summary = primaryQuery
+        ? `Nteguye ibikorwa vyo kurondera "${primaryQuery}" kuri Facebook, Instagram, X, TikTok, LinkedIn na Google Images.`
+        : "Koresha Google Lens kugira urondere iyi foto kuri internet yose (Facebook, Instagram, X, n'izindi).";
+    }
+
+    addLog("social", `Photo search analyzed (query="${primaryQuery || "image-only"}")`, "ok");
+    res.json({
+      summary,
+      primaryQuery,
+      publicName,
+      visibleHints,
+      searchQueries,
+      relatedPhotos,
+      socialLinks,
+    });
+  } catch (err: any) {
+    const message = err?.message || "Photo search failed.";
+    addLog("social", message, "error");
     res.status(502).json({ error: message });
   }
 });

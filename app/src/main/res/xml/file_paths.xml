@@ -15,4 +15,7 @@
     <files-path
         name="captured_media"
         path="captured_media/" />
+    <cache-path
+        name="photo_search"
+        path="photo_search/" />
 </paths>

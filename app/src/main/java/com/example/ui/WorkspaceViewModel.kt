@@ -93,7 +93,7 @@ class WorkspaceViewModel(
     private val appContext: Context,
     private val repository: WorkspaceRepository,
     private val agent: ForeverHeavenAgent,
-    private val backendClient: RenderBackendClient,
+    val backendClient: RenderBackendClient,
     private val networkMonitor: NetworkMonitor,
     private val prefsStore: PlannerPreferencesStore,
     private val appSettingsStore: AppSettingsStore,

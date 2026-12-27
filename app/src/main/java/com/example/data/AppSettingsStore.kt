@@ -18,6 +18,10 @@ data class AppSettings(
     val customPhotoPath: String = "",
     val defaultAiModelId: String = AgentModelOption.HYDROGEN.modelId,
     val ttsSpeechRate: Float = 0.86f,
+    val ttsPitch: Float = 1.04f,
+    val voiceLanguageCode: String = "auto",
+    val voiceGenderPref: String = "female",
+    val voiceName: String = "",
     val videoSceneSeconds: Float = 4.2f,
     val videoFps: Int = 24,
     val audioBitrateKbps: Int = 96,
@@ -58,7 +62,7 @@ class AppSettingsStore(private val context: Context) {
             defaultAiModelId = prefs.getString(KEY_DEFAULT_AI_MODEL, AgentModelOption.HYDROGEN.modelId)
                 ?: AgentModelOption.HYDROGEN.modelId,
             ttsSpeechRate = if (prefs.getBoolean(KEY_TTS_CALM_DEFAULT_APPLIED, false)) {
-                prefs.getFloat(KEY_TTS_RATE, 0.86f).coerceIn(0.5f, 2.0f)
+                prefs.getFloat(KEY_TTS_RATE, 0.86f).coerceIn(0.4f, 2.0f)
             } else {
                 prefs.edit()
                     .putFloat(KEY_TTS_RATE, 0.86f)
@@ -66,6 +70,10 @@ class AppSettingsStore(private val context: Context) {
                     .apply()
                 0.86f
             },
+            ttsPitch = prefs.getFloat(KEY_TTS_PITCH, 1.04f).coerceIn(0.6f, 1.5f),
+            voiceLanguageCode = prefs.getString(KEY_VOICE_LANG_CODE, "auto")?.ifBlank { "auto" } ?: "auto",
+            voiceGenderPref = prefs.getString(KEY_VOICE_GENDER_PREF, "female")?.ifBlank { "female" } ?: "female",
+            voiceName = prefs.getString(KEY_VOICE_NAME, "").orEmpty(),
             videoSceneSeconds = prefs.getFloat(KEY_VIDEO_SCENE_SEC, 4.2f).coerceIn(2.0f, 8.0f),
             videoFps = prefs.getInt(KEY_VIDEO_FPS, 24).let { if (it in listOf(12, 15, 24)) it else 24 },
             audioBitrateKbps = prefs.getInt(KEY_AUDIO_BITRATE, 96).let { if (it in listOf(64, 96, 192)) it else 96 },
@@ -93,7 +101,10 @@ class AppSettingsStore(private val context: Context) {
     fun update(transform: (AppSettings) -> AppSettings) {
         val raw = transform(_settings.value)
         val updated = raw.copy(
-            ttsSpeechRate = raw.ttsSpeechRate.coerceIn(0.5f, 2.0f),
+            ttsSpeechRate = raw.ttsSpeechRate.coerceIn(0.4f, 2.0f),
+            ttsPitch = raw.ttsPitch.coerceIn(0.6f, 1.5f),
+            voiceLanguageCode = raw.voiceLanguageCode.ifBlank { "auto" },
+            voiceGenderPref = raw.voiceGenderPref.ifBlank { "female" },
             videoSceneSeconds = raw.videoSceneSeconds.coerceIn(2.0f, 8.0f),
             videoFps = raw.videoFps.let { if (it in listOf(12, 15, 24)) it else 24 },
             audioBitrateKbps = raw.audioBitrateKbps.let { if (it in listOf(64, 96, 192)) it else 96 },
@@ -103,6 +114,10 @@ class AppSettingsStore(private val context: Context) {
             .putString(KEY_CUSTOM_PHOTO_PATH, updated.customPhotoPath)
             .putString(KEY_DEFAULT_AI_MODEL, updated.defaultAiModelId)
             .putFloat(KEY_TTS_RATE, updated.ttsSpeechRate)
+            .putFloat(KEY_TTS_PITCH, updated.ttsPitch)
+            .putString(KEY_VOICE_LANG_CODE, updated.voiceLanguageCode)
+            .putString(KEY_VOICE_GENDER_PREF, updated.voiceGenderPref)
+            .putString(KEY_VOICE_NAME, updated.voiceName)
             .putBoolean(KEY_TTS_CALM_DEFAULT_APPLIED, true)
             .putFloat(KEY_VIDEO_SCENE_SEC, updated.videoSceneSeconds)
             .putInt(KEY_VIDEO_FPS, updated.videoFps)
@@ -168,6 +183,10 @@ class AppSettingsStore(private val context: Context) {
         private const val KEY_CUSTOM_PHOTO_PATH = "custom_photo_path"
         private const val KEY_DEFAULT_AI_MODEL = "default_ai_model"
         private const val KEY_TTS_RATE = "tts_rate"
+        private const val KEY_TTS_PITCH = "tts_pitch"
+        private const val KEY_VOICE_LANG_CODE = "voice_lang_code"
+        private const val KEY_VOICE_GENDER_PREF = "voice_gender_pref"
+        private const val KEY_VOICE_NAME = "voice_name"
         private const val KEY_TTS_CALM_DEFAULT_APPLIED = "tts_calm_default_applied_v1"
         private const val KEY_VIDEO_SCENE_SEC = "video_scene_sec"
         private const val KEY_VIDEO_FPS = "video_fps"

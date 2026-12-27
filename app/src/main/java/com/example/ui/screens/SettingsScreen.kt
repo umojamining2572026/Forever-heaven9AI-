@@ -79,7 +79,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.ai.GeneratedImageAspect
-import com.example.audio.DolphinVoiceEngine
 import com.example.overlay.DolphinNotificationStore
 import com.example.overlay.DolphinPermissionsHelper
 import com.example.data.AgentModelOption
@@ -119,12 +118,6 @@ fun SettingsScreen(
     var canOverlay by remember { mutableStateOf(DolphinPermissionsHelper.canDrawOverlays(context)) }
     var notifAccess by remember { mutableStateOf(DolphinPermissionsHelper.isNotificationListenerEnabled(context)) }
     val overlayRunning by DolphinNotificationStore.overlayRunning.collectAsStateWithLifecycle()
-
-    val voiceEngine = remember(context) { DolphinVoiceEngine(context) }
-
-    DisposableEffect(voiceEngine) {
-        onDispose { voiceEngine.release() }
-    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -502,43 +495,19 @@ fun SettingsScreen(
                 }
             }
 
-            // 3. Voice / TTS Read-Aloud Speed
+            // 3. Full Global Voice Settings
             item {
-                SettingsSectionCard(
-                    icon = Icons.AutoMirrored.Rounded.VolumeUp,
-                    title = "Umuvuduko w'Ijwi (Soma)",
-                    subtitle = "Ijwi ry'umukobwa risoma buhoro, ryitonze, kandi neza cane mu congereza no mu zindi ndimi.",
-                ) {
-                    SpeedSliderRow(
-                        label = "TTS Speech Rate",
-                        valueText = String.format(Locale.US, "%.2fx", settings.ttsSpeechRate),
-                        value = settings.ttsSpeechRate,
-                        range = 0.5f..2.0f,
-                        testTag = "tts_speed_slider",
-                        onValueChange = { v -> onUpdateSettings { it.copy(ttsSpeechRate = v) } },
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    OutlinedButton(
-                        onClick = {
-                            voiceEngine.speak(
-                                rawText = "Hello! I am speaking slowly and clearly in English, so every single word is easy to understand.",
-                                utteranceId = "settings_voice_preview",
-                                preferredLanguage = "en",
-                                speechRate = settings.ttsSpeechRate,
-                                pitch = DolphinVoiceEngine.DEFAULT_FEMALE_PITCH,
-                            )
-                        },
-                        modifier = Modifier.testTag("tts_preview_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
-                            contentDescription = "Umva ijwi",
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Umva ijwi (English)")
-                    }
-                }
+                VoiceSettingsCard(
+                    settings = settings,
+                    onUpdateSettings = onUpdateSettings,
+                )
+            }
+
+            // 3b. Transparent Anti-Intrusion PIN Security & Alert Log
+            item {
+                IntruderSecurityCard(
+                    settings = settings,
+                )
             }
 
             // 4. Story-to-Film MP4 Video Speed

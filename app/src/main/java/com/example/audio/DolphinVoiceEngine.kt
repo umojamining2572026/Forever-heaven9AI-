@@ -1,25 +1,37 @@
 package com.example.audio
 
 import android.content.Context
+import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
+import com.example.data.AppSettings
 import java.util.Locale
 
+data class InstalledVoiceInfo(
+    val name: String,
+    val displayLabel: String,
+    val localeTag: String,
+    val languageLabel: String,
+    val qualityLabel: String,
+    val isFemaleHint: Boolean?,
+    val isNetworkRequired: Boolean,
+)
+
 /**
- * Shared high-quality Text-to-Speech engine for Dolphin AI.
- * Selects the clearest installed neural/natural voice, strips markdown noise,
- * tunes warm pitch & natural cadence, and reports completion safely on the main thread.
+ * Shared Text-to-Speech engine supporting ANY world language installed on the device,
+ * user-selected voice model, gender preference (auto/female/male), custom pitch, and speed.
  */
 class DolphinVoiceEngine(
     context: Context,
+    private val onReady: () -> Unit = {},
     private val onUtteranceFinished: (String?) -> Unit = {},
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var ready = false
-    private var lastVoiceKey: String? = null
+    private var lastVoiceSignature: String? = null
     private var pendingSpeak: (() -> Unit)? = null
 
     private var tts: TextToSpeech? = null
@@ -50,8 +62,8 @@ class DolphinVoiceEngine(
                         mainHandler.post { onUtteranceFinished(utteranceId) }
                     }
                 })
-                applyBestVoice(engine, lastVoiceKey ?: "en_female", preferFemale = true)
                 mainHandler.post {
+                    onReady()
                     pendingSpeak?.invoke()
                     pendingSpeak = null
                 }
@@ -60,12 +72,120 @@ class DolphinVoiceEngine(
         tts = engine
     }
 
+    fun isReady(): Boolean = ready
+
+    /**
+     * Lists all languages currently installed in the device's TTS engine, merged cleanly
+     * with our curated list of major world languages so users can pick any language globally.
+     */
+    fun getAllSelectableLanguages(): List<Pair<String, String>> {
+        val map = LinkedHashMap<String, String>()
+        map["auto"] = "Auto (Ikurikira ururimi)"
+        WORLD_VOICE_LANGUAGES.forEach { (code, label) ->
+            map[code] = label
+        }
+        val engine = tts
+        if (engine != null && ready) {
+            val voices = runCatching { engine.voices?.toList().orEmpty() }.getOrDefault(emptyList())
+            voices
+                .mapNotNull { it.locale }
+                .distinctBy { it.toLanguageTag() }
+                .sortedBy { it.getDisplayName(Locale.ENGLISH) }
+                .forEach { loc ->
+                    val tag = loc.toLanguageTag()
+                    if (tag.isNotBlank() && !map.containsKey(tag)) {
+                        val display = loc.getDisplayName(Locale.ENGLISH).ifBlank { tag }
+                        map[tag] = display
+                    }
+                }
+        }
+        return map.entries.map { it.key to it.value }
+    }
+
+    /**
+     * Returns actual installed Android TTS voices, optionally filtered by BCP-47 language tag.
+     */
+    fun listInstalledVoices(filterLanguageTag: String? = null): List<InstalledVoiceInfo> {
+        val engine = tts
+        if (engine == null || !ready) return emptyList()
+        val filter = filterLanguageTag?.trim()?.takeIf { it.isNotBlank() && !it.equals("auto", ignoreCase = true) }
+        val filterLocale = filter?.let { Locale.forLanguageTag(it) }
+        val voices = runCatching { engine.voices?.toList().orEmpty() }.getOrDefault(emptyList())
+
+        return voices
+            .filter { voice ->
+                val vLoc = voice.locale ?: return@filter false
+                if (filterLocale == null) return@filter true
+                vLoc.language.equals(filterLocale.language, ignoreCase = true)
+            }
+            .map { voice ->
+                val vLoc = voice.locale ?: Locale.ENGLISH
+                val combined = "${voice.name} ${runCatching { voice.features?.joinToString(" ").orEmpty() }.getOrDefault("")}"
+                    .lowercase(Locale.ROOT)
+                val female = when {
+                    isFemaleVoiceId(combined) -> true
+                    isMaleVoiceId(combined) -> false
+                    else -> null
+                }
+                val genderTag = when (female) {
+                    true -> "Umukobwa"
+                    false -> "Umuhungu"
+                    null -> "Ijwi"
+                }
+                val qualityLabel = when (voice.quality) {
+                    Voice.QUALITY_VERY_HIGH -> "HD+"
+                    Voice.QUALITY_HIGH -> "HD"
+                    Voice.QUALITY_NORMAL -> "Normal"
+                    else -> "Basic"
+                }
+                val langLabel = vLoc.getDisplayName(Locale.ENGLISH).ifBlank { vLoc.toLanguageTag() }
+                val shortCode = voice.name.substringAfterLast("-").take(12)
+                val netTag = if (voice.isNetworkConnectionRequired) " · Online" else ""
+                InstalledVoiceInfo(
+                    name = voice.name,
+                    displayLabel = "$genderTag ($shortCode) · $qualityLabel$netTag",
+                    localeTag = vLoc.toLanguageTag(),
+                    languageLabel = langLabel,
+                    qualityLabel = qualityLabel,
+                    isFemaleHint = female,
+                    isNetworkRequired = voice.isNetworkConnectionRequired,
+                )
+            }
+            .sortedWith(
+                compareByDescending<InstalledVoiceInfo> { !it.isNetworkRequired }
+                    .thenBy { it.languageLabel }
+                    .thenByDescending { it.qualityLabel }
+                    .thenBy { it.displayLabel }
+            )
+    }
+
+    fun speakWithSettings(
+        rawText: String,
+        utteranceId: String,
+        settings: AppSettings,
+        fallbackLanguage: String = settings.appLanguage,
+    ): Boolean {
+        return speak(
+            rawText = rawText,
+            utteranceId = utteranceId,
+            preferredLanguage = fallbackLanguage,
+            speechRate = settings.ttsSpeechRate,
+            pitch = settings.ttsPitch,
+            voiceLanguageOverride = settings.voiceLanguageCode,
+            voiceGenderPref = settings.voiceGenderPref,
+            selectedVoiceName = settings.voiceName,
+        )
+    }
+
     fun speak(
         rawText: String,
         utteranceId: String,
         preferredLanguage: String = "en",
         speechRate: Float = DEFAULT_SPEECH_RATE,
         pitch: Float = DEFAULT_FEMALE_PITCH,
+        voiceLanguageOverride: String = "auto",
+        voiceGenderPref: String = "female",
+        selectedVoiceName: String = "",
     ): Boolean {
         val cleaned = cleanTextForSpeech(rawText)
         if (cleaned.isBlank()) {
@@ -76,28 +196,34 @@ class DolphinVoiceEngine(
         val action: () -> Unit = {
             val engine = tts
             if (engine != null && ready) {
+                val cleanOverride = voiceLanguageOverride.trim()
+                val useExplicitLang = cleanOverride.isNotBlank() && !cleanOverride.equals("auto", ignoreCase = true)
                 val langKey = preferredLanguage.lowercase(Locale.ROOT).trim()
-                val looksEnglish = langKey.startsWith("en") || isMostlyEnglish(cleaned)
-                val effectiveLang = if (looksEnglish) "en" else langKey
-                val preferFemale = pitch >= 0.95f
-                val voiceKey = "${effectiveLang}_${if (preferFemale) "f" else "m"}"
+                val looksEnglish = !useExplicitLang && (langKey.startsWith("en") || isMostlyEnglish(cleaned))
+                val effectiveLang = when {
+                    useExplicitLang -> cleanOverride
+                    looksEnglish -> "en-US"
+                    else -> langKey
+                }
+                val genderMode = voiceGenderPref.lowercase(Locale.ROOT).trim().ifBlank { "auto" }
+                val signature = "${effectiveLang}|${genderMode}|${selectedVoiceName.trim()}"
 
-                if (lastVoiceKey != voiceKey) {
-                    applyBestVoice(engine, effectiveLang, preferFemale = preferFemale)
-                    lastVoiceKey = voiceKey
+                if (lastVoiceSignature != signature) {
+                    applyBestVoice(
+                        engine = engine,
+                        preferredLang = effectiveLang,
+                        genderPref = genderMode,
+                        selectedVoiceName = selectedVoiceName.trim(),
+                    )
+                    lastVoiceSignature = signature
                 }
 
-                // Warm, natural female tone and careful, unhurried articulation
-                val appliedPitch = if (preferFemale) {
-                    pitch.coerceIn(0.98f, 1.15f)
-                } else {
-                    pitch.coerceIn(0.65f, 1.50f)
-                }
-                val articulationFactor = if (looksEnglish) 0.85f else 0.90f
-                val tunedRate = (speechRate * articulationFactor).coerceIn(0.58f, 1.30f)
+                // Respect exact user slider values cleanly
+                val appliedPitch = pitch.coerceIn(0.60f, 1.50f)
+                val appliedRate = speechRate.coerceIn(0.40f, 2.00f)
 
                 engine.setPitch(appliedPitch)
-                engine.setSpeechRate(tunedRate)
+                engine.setSpeechRate(appliedRate)
 
                 val result = engine.speak(
                     cleaned.take(3_600),
@@ -139,12 +265,22 @@ class DolphinVoiceEngine(
     private fun applyBestVoice(
         engine: TextToSpeech?,
         preferredLang: String,
-        preferFemale: Boolean,
+        genderPref: String,
+        selectedVoiceName: String,
     ) {
         engine ?: return
-        val candidateLocales = candidateLocalesFor(preferredLang)
         val installedVoices = runCatching { engine.voices?.toList().orEmpty() }.getOrDefault(emptyList())
 
+        // 1. Honor exact voice chosen by user in Settings
+        if (selectedVoiceName.isNotBlank()) {
+            val exact = installedVoices.firstOrNull { it.name == selectedVoiceName }
+            if (exact != null) {
+                val applied = runCatching { engine.setVoice(exact) == TextToSpeech.SUCCESS }.getOrDefault(false)
+                if (applied) return
+            }
+        }
+
+        val candidateLocales = candidateLocalesFor(preferredLang)
         var bestVoice: Voice? = null
         var bestScore = Int.MIN_VALUE
 
@@ -166,7 +302,6 @@ class DolphinVoiceEngine(
             }.getOrDefault("")
             val combined = "$nameLower $featuresLower"
 
-            // Strongly prefer local neural/enhanced natural voices over older robotic ones
             val naturalBonus = when {
                 "neural" in combined || "wavenet" in combined || "natural" in combined -> 35
                 "network" in nameLower && !voice.isNetworkConnectionRequired -> 20
@@ -176,28 +311,22 @@ class DolphinVoiceEngine(
 
             val isFemale = isFemaleVoiceId(combined)
             val isMale = !isFemale && isMaleVoiceId(combined)
-            val genderScore = if (preferFemale) {
-                when {
-                    isFemale -> 55
-                    isMale -> -65
+            val genderScore = when (genderPref) {
+                "female" -> when {
+                    isFemale -> 60
+                    isMale -> -70
                     else -> 0
                 }
-            } else {
-                when {
-                    isMale -> 35
-                    isFemale -> -20
+                "male" -> when {
+                    isMale -> 60
+                    isFemale -> -70
                     else -> 0
                 }
+                else -> 0
             }
 
-            // Slight preference for clear neutral US/GB accents when speaking English
-            val clarityAccentBonus = if (
-                preferredLang.startsWith("en") &&
-                (vLocale.country.equals("US", ignoreCase = true) || vLocale.country.equals("GB", ignoreCase = true))
-            ) 14 else 0
-
-            val networkPenalty = if (voice.isNetworkConnectionRequired) -28 else 0
-            val score = localeRank * 10 + qualityScore + naturalBonus + genderScore + clarityAccentBonus + networkPenalty
+            val networkPenalty = if (voice.isNetworkConnectionRequired) -25 else 0
+            val score = localeRank * 10 + qualityScore + naturalBonus + genderScore + networkPenalty
 
             if (score > bestScore) {
                 bestScore = score
@@ -210,7 +339,6 @@ class DolphinVoiceEngine(
             if (applied) return
         }
 
-        // Fallback to best available Locale
         for (loc in candidateLocales) {
             val res = runCatching { engine.isLanguageAvailable(loc) }.getOrDefault(TextToSpeech.LANG_MISSING_DATA)
             if (res >= TextToSpeech.LANG_AVAILABLE) {
@@ -218,7 +346,7 @@ class DolphinVoiceEngine(
                 return
             }
         }
-        runCatching { engine.language = Locale.forLanguageTag("en-US") }
+        runCatching { engine.language = Locale.forLanguageTag(preferredLang) }
     }
 
     private fun isFemaleVoiceId(text: String): Boolean {
@@ -233,54 +361,64 @@ class DolphinVoiceEngine(
     }
 
     private fun candidateLocalesFor(lang: String): List<Locale> {
-        val clean = lang.lowercase(Locale.ROOT).trim()
+        val clean = lang.trim()
+        val lower = clean.lowercase(Locale.ROOT)
         return when {
-            clean.startsWith("fr") -> listOf(
+            lower.startsWith("rn") || lower.contains("kirundi") -> listOf(
+                Locale.forLanguageTag("rn-BI"),
+                Locale.forLanguageTag("rn"),
+                Locale.forLanguageTag("sw-KE"),
                 Locale.forLanguageTag("fr-FR"),
-                Locale.forLanguageTag("fr-BE"),
-                Locale.FRENCH,
                 Locale.forLanguageTag("en-US"),
             )
-            clean.startsWith("sw") -> listOf(
+            lower.startsWith("rw") -> listOf(
+                Locale.forLanguageTag("rw-RW"),
+                Locale.forLanguageTag("rw"),
+                Locale.forLanguageTag("sw-KE"),
+                Locale.forLanguageTag("fr-FR"),
+                Locale.forLanguageTag("en-US"),
+            )
+            lower.startsWith("sw") -> listOf(
                 Locale.forLanguageTag("sw-KE"),
                 Locale.forLanguageTag("sw-TZ"),
                 Locale.forLanguageTag("sw"),
                 Locale.forLanguageTag("en-GB"),
                 Locale.forLanguageTag("en-US"),
             )
-            clean.startsWith("en") -> listOf(
+            lower.startsWith("en-gb") -> listOf(
+                Locale.forLanguageTag("en-GB"),
+                Locale.forLanguageTag("en-US"),
+                Locale.ENGLISH,
+            )
+            lower.startsWith("en") -> listOf(
                 Locale.forLanguageTag("en-US"),
                 Locale.forLanguageTag("en-GB"),
                 Locale.ENGLISH,
             )
-            // Android devices rarely ship native Kirundi (rn) TTS; fallback cleanly
-            clean.startsWith("rn") || clean.contains("kirundi") -> listOf(
-                Locale.forLanguageTag("rn-BI"),
-                Locale.forLanguageTag("rn"),
-                Locale.forLanguageTag("sw-KE"),
-                Locale.forLanguageTag("sw"),
+            lower.startsWith("fr") -> listOf(
                 Locale.forLanguageTag("fr-FR"),
-                Locale.forLanguageTag("en-GB"),
-                Locale.forLanguageTag("en-US"),
+                Locale.forLanguageTag("fr-BE"),
+                Locale.forLanguageTag("fr-CA"),
+                Locale.FRENCH,
             )
-            else -> listOf(
-                Locale.forLanguageTag("en-US"),
-                Locale.forLanguageTag("en-GB"),
-                Locale.getDefault(),
-            )
+            else -> {
+                val explicit = Locale.forLanguageTag(clean)
+                val base = Locale(explicit.language)
+                listOf(explicit, base, Locale.forLanguageTag("en-US"))
+            }
         }
     }
 
     private fun localeMatchRank(voiceLocale: Locale, targets: List<Locale>): Int {
         for (i in targets.indices) {
             val target = targets[i]
-            val priority = (targets.size - i) * 3
+            val priority = (targets.size - i) * 4
             if (
                 voiceLocale.language.equals(target.language, ignoreCase = true) &&
                 target.country.isNotBlank() &&
                 voiceLocale.country.equals(target.country, ignoreCase = true)
             ) {
-                return priority + 2
+                return priority + 3
             }
             if (voiceLocale.language.equals(target.language, ignoreCase = true)) {
                 return priority
@@ -293,14 +431,102 @@ class DolphinVoiceEngine(
         const val DEFAULT_SPEECH_RATE = 0.86f
         const val DEFAULT_FEMALE_PITCH = 1.04f
 
-        // Verified Google Speech Services & common OEM female voice identifiers
+        val WORLD_VOICE_LANGUAGES: List<Pair<String, String>> = listOf(
+            "en-US" to "English (US)",
+            "en-GB" to "English (UK)",
+            "rn-BI" to "Kirundi (Burundi)",
+            "rw-RW" to "Kinyarwanda (Rwanda)",
+            "sw-KE" to "Kiswahili (East Africa)",
+            "fr-FR" to "Français (France)",
+            "es-ES" to "Español (Spanish)",
+            "pt-BR" to "Português (Brasil)",
+            "pt-PT" to "Português (Portugal)",
+            "ar-SA" to "العربية (Arabic)",
+            "hi-IN" to "हिन्दी (Hindi)",
+            "zh-CN" to "中文 (Chinese Simplified)",
+            "zh-TW" to "中文 (Traditional)",
+            "ja-JP" to "日本語 (Japanese)",
+            "ko-KR" to "한국어 (Korean)",
+            "de-DE" to "Deutsch (German)",
+            "it-IT" to "Italiano (Italian)",
+            "nl-NL" to "Nederlands (Dutch)",
+            "ru-RU" to "Русский (Russian)",
+            "tr-TR" to "Türkçe (Turkish)",
+            "am-ET" to "አማርኛ (Amharic)",
+            "so-SO" to "Soomaali (Somali)",
+            "lg-UG" to "Luganda (Uganda)",
+            "ha-NG" to "Hausa",
+            "yo-NG" to "Yorùbá",
+            "ig-NG" to "Igbo",
+            "zu-ZA" to "isiZulu",
+            "af-ZA" to "Afrikaans",
+            "id-ID" to "Bahasa Indonesia",
+            "ms-MY" to "Bahasa Melayu",
+            "fil-PH" to "Filipino / Tagalog",
+            "vi-VN" to "Tiếng Việt (Vietnamese)",
+            "th-TH" to "ไทย (Thai)",
+            "bn-BD" to "বাংলা (Bengali)",
+            "ur-PK" to "اردو (Urdu)",
+            "ta-IN" to "தமிழ் (Tamil)",
+            "te-IN" to "తెలుగు (Telugu)",
+            "fa-IR" to "فارسی (Persian)",
+            "he-IL" to "עברית (Hebrew)",
+            "pl-PL" to "Polski (Polish)",
+            "uk-UA" to "Українська (Ukrainian)",
+            "el-GR" to "Ελληνικά (Greek)",
+            "sv-SE" to "Svenska (Swedish)",
+            "nb-NO" to "Norsk (Norwegian)",
+            "da-DK" to "Dansk (Danish)",
+            "fi-FI" to "Suomi (Finnish)",
+            "cs-CZ" to "Čeština (Czech)",
+            "ro-RO" to "Română (Romanian)",
+            "hu-HU" to "Magyar (Hungarian)",
+        )
+
+        fun sampleSentenceFor(langCode: String): String {
+            val l = langCode.lowercase(Locale.ROOT)
+            return when {
+                l.startsWith("fr") -> "Bonjour ! Je parle lentement et clairement pour que chaque mot soit facile à comprendre."
+                l.startsWith("sw") -> "Habari! Ninazungumza polepole na kwa uwazi ili kila neno lieleweke vizuri."
+                l.startsWith("rn") -> "Mwaramutse! Ndiriko ndavuga buhoro kandi neza kugira ngo wumve ijambo ryose."
+                l.startsWith("rw") -> "Muraho! Ndi kuvuga buhoro kandi neza kugira ngo wumve neza buri jambo."
+                l.startsWith("es") -> "¡Hola! Estoy hablando despacio y con claridad para que cada palabra sea fácil de entender."
+                l.startsWith("pt") -> "Olá! Estou falando devagar e com clareza para que cada palavra seja fácil de entender."
+                l.startsWith("ar") -> "مرحباً! أنا أتحدث ببطء ووضوح حتى تكون كل كلمة سهلة الفهم."
+                l.startsWith("hi") -> "नमस्ते! मैं धीरे और साफ बोल रही हूँ ताकि हर शब्द आसानी से समझ आए।"
+                l.startsWith("zh") -> "你好！我正在缓慢而清晰地说话，让每一个字都容易听懂。"
+                l.startsWith("ja") -> "こんにちは！一つ一つの言葉が分かりやすいように、ゆっくりはっきり話しています。"
+                l.startsWith("ko") -> "안녕하세요! 모든 단어를 쉽게 이해할 수 있도록 천천히 또박또박 말하고 있습니다."
+                l.startsWith("de") -> "Hallo! Ich spreche langsam und deutlich, damit jedes Wort leicht zu verstehen ist."
+                l.startsWith("it") -> "Ciao! Sto parlando lentamente e chiaramente così ogni parola è facile da capire."
+                l.startsWith("ru") -> "Привет! Я говорю медленно и чётко, чтобы каждое слово было легко понять."
+                l.startsWith("tr") -> "Merhaba! Her kelimenin kolay anlaşılması için yavaş ve net konuşuyorum."
+                else -> "Hello! I am speaking slowly and clearly so every single word is easy to understand."
+            }
+        }
+
+        fun openSystemTtsSettings(context: Context) {
+            val candidates = listOf(
+                Intent("com.android.settings.TTS_SETTINGS"),
+                Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS),
+                Intent(android.provider.Settings.ACTION_SETTINGS),
+            )
+            for (intent in candidates) {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                val ok = runCatching {
+                    context.startActivity(intent)
+                    true
+                }.getOrDefault(false)
+                if (ok) return
+            }
+        }
+
         private val FEMALE_VOICE_TOKENS = listOf(
             "sfg", "iob", "tpc", "tpf", "gba", "gbc", "fis", "sfb", "fra", "frb",
             "aria", "jenny", "zira", "samantha", "karen", "moira", "serena",
             "allison", "ava", "susan", "f00", "f01", "f02",
         )
 
-        // Verified Google Speech Services & common OEM male voice identifiers
         private val MALE_VOICE_TOKENS = listOf(
             "iol", "iom", "tpd", "iog", "sfd", "rjs", "gbb", "gbd",
             "david", "mark", "daniel", "oliver", "m00", "m01", "m02",
@@ -316,10 +542,6 @@ class DolphinVoiceEngine(
             "english", "clearly", "slowly",
         )
 
-        /**
-         * Detects when a message is predominantly written in English so we always route it
-         * through the crisp female English voice even if app UI language is Kirundi/Swahili.
-         */
         fun isMostlyEnglish(text: String): Boolean {
             val words = Regex("[a-zA-Z]+").findAll(text.lowercase(Locale.ROOT)).map { it.value }.toList()
             if (words.isEmpty()) return false
@@ -328,10 +550,6 @@ class DolphinVoiceEngine(
             return (distinctMatches >= 2) || (words.size <= 6 && matches >= 1 && matches.toFloat() / words.size >= 0.25f)
         }
 
-        /**
-         * Strips markdown syntax, URLs, code fences, bullets, and emoji pictographs,
-         * and normalizes punctuation so TTS pauses gently and speaks without rushing.
-         */
         fun cleanTextForSpeech(raw: String): String {
             return raw
                 .replace(Regex("```[\\s\\S]*?```"), " ")

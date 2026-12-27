@@ -134,7 +134,11 @@ fun ConsoleTab(
     isOnline: Boolean,
     agentThinking: Boolean,
     imageGenerating: Boolean = false,
-    ttsSpeechRate: Float = 1.0f,
+    ttsSpeechRate: Float = 0.86f,
+    ttsPitch: Float = 1.04f,
+    voiceLanguageCode: String = "auto",
+    voiceGenderPref: String = "female",
+    voiceName: String = "",
     preferredLanguage: String = "rn",
     defaultImageAspect: GeneratedImageAspect = GeneratedImageAspect.SQUARE,
     onSelectModel: (AgentModelOption) -> Unit,
@@ -456,6 +460,10 @@ fun ConsoleTab(
                                             utteranceId = msg.id,
                                             preferredLanguage = preferredLanguage,
                                             speechRate = ttsSpeechRate,
+                                            pitch = ttsPitch,
+                                            voiceLanguageOverride = voiceLanguageCode,
+                                            voiceGenderPref = voiceGenderPref,
+                                            selectedVoiceName = voiceName,
                                         )
                                         if (!started) {
                                             speakingMessageId = null

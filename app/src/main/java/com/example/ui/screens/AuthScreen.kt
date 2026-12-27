@@ -29,11 +29,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,8 +51,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -55,7 +63,10 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.audio.DolphinVoiceEngine
+import com.example.auth.IntruderGuardStore
 import com.example.auth.PinSecurityManager
+import com.example.data.AppSettingsStore
 import com.example.ui.theme.Cyan400
 import com.example.ui.theme.Emerald400
 import com.example.ui.theme.Obsidian800
@@ -77,28 +88,74 @@ fun AuthScreen(
     customPhotoPath: String = "",
     onUnlocked: () -> Unit,
 ) {
+    val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
+    val keyboard = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
+    val settingsStore = remember(context) { AppSettingsStore(context.applicationContext) }
+    val voiceEngine = remember(context) { DolphinVoiceEngine(context.applicationContext) }
+
+    DisposableEffect(voiceEngine) {
+        onDispose { voiceEngine.release() }
+    }
 
     var pin by remember { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var successFlash by remember { mutableStateOf(false) }
+    var failedAttempts by remember { mutableStateOf(IntruderGuardStore.getFailedCount(context)) }
+    var showChallenge by remember { mutableStateOf(false) }
+    var challengeReply by remember { mutableStateOf("") }
+    var challengeSaved by remember { mutableStateOf(false) }
+    var cooldownSeconds by remember { mutableStateOf(0) }
     val shakeOffset = remember { Animatable(0f) }
+
+    LaunchedEffect(cooldownSeconds) {
+        if (cooldownSeconds > 0) {
+            delay(1_000L)
+            cooldownSeconds -= 1
+        }
+    }
 
     val wrongPinText = stringResource(R.string.pin_wrong)
 
     fun submitPin(candidate: String) {
+        if (cooldownSeconds > 0) return
         if (candidate.length != PinSecurityManager.PIN_LENGTH) return
         if (PinSecurityManager.verifyPin(candidate)) {
             successFlash = true
             errorMessage = null
+            showChallenge = false
+            challengeSaved = false
+            failedAttempts = 0
+            IntruderGuardStore.resetFailedCount(context)
             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
             scope.launch {
                 delay(180)
                 onUnlocked()
             }
         } else {
-            errorMessage = wrongPinText
+            val count = IntruderGuardStore.recordFailedAttempt(context)
+            failedAttempts = count
+            errorMessage = if (count >= 2) {
+                "Ndabiga ko ukoze kuri phone ya bosi wanje! (Inshuro $count)"
+            } else {
+                "$wrongPinText · Ibi biramenyeshwa nyene telefone."
+            }
+            if (count >= 2) {
+                showChallenge = true
+                challengeSaved = false
+                if (IntruderGuardStore.isSpeakWarningEnabled(context)) {
+                    voiceEngine.speakWithSettings(
+                        rawText = IntruderGuardStore.BOSS_WARNING_SPEECH,
+                        utteranceId = "intruder_warn_${System.currentTimeMillis()}",
+                        settings = settingsStore.current(),
+                        fallbackLanguage = "rn",
+                    )
+                }
+            }
+            if (count >= 3) {
+                cooldownSeconds = 20
+            }
             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
             scope.launch {
                 for (delta in listOf(22f, -22f, 14f, -14f, 6f, 0f)) {
@@ -114,7 +171,7 @@ fun AuthScreen(
     }
 
     fun appendDigit(digit: String) {
-        if (successFlash || pin.length >= PinSecurityManager.PIN_LENGTH) return
+        if (successFlash || cooldownSeconds > 0 || pin.length >= PinSecurityManager.PIN_LENGTH) return
         errorMessage = null
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         val next = pin + digit
@@ -293,11 +350,81 @@ fun AuthScreen(
                         .border(1.dp, Rose400.copy(alpha = 0.4f), RoundedCornerShape(10.dp)),
                 ) {
                     Text(
-                        text = errorMessage.orEmpty(),
+                        text = if (cooldownSeconds > 0) {
+                            "${errorMessage.orEmpty()}\nRindira amasegonda $cooldownSeconds..."
+                        } else {
+                            errorMessage.orEmpty()
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = Rose400,
+                        textAlign = TextAlign.Center,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                     )
+                }
+            }
+
+            AnimatedVisibility(visible = showChallenge) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Rose900.copy(alpha = 0.9f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp)
+                        .border(1.dp, Rose400.copy(alpha = 0.55f), RoundedCornerShape(14.dp)),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Rounded.Warning, contentDescription = null, tint = Rose400, modifier = Modifier.size(20.dp))
+                            Text(
+                                text = "Ndabiga ko ukoze kuri phone ya bosi wanje!",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = Rose400,
+                            )
+                        }
+                        Text(
+                            text = "Uri nde? Kubera iki uri gukora kuri iyi telefone? Andika impamvu kugira nyene telefone abibone.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        OutlinedTextField(
+                            value = challengeReply,
+                            onValueChange = { challengeReply = it },
+                            placeholder = { Text("Izina ryawe / impamvu...") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("intruder_reply_input"),
+                        )
+                        Button(
+                            onClick = {
+                                keyboard?.hide()
+                                if (challengeReply.isNotBlank()) {
+                                    IntruderGuardStore.attachNoteToLatestEvent(context, challengeReply)
+                                    challengeSaved = true
+                                    challengeReply = ""
+                                    if (IntruderGuardStore.isSpeakWarningEnabled(context)) {
+                                        voiceEngine.speakWithSettings(
+                                            rawText = IntruderGuardStore.BOSS_WARNING_ACK_SPEECH,
+                                            utteranceId = "intruder_ack_${System.currentTimeMillis()}",
+                                            settings = settingsStore.current(),
+                                            fallbackLanguage = "rn",
+                                        )
+                                    }
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Sapphire900),
+                            modifier = Modifier.fillMaxWidth().testTag("intruder_reply_submit"),
+                        ) {
+                            Text(
+                                if (challengeSaved) "Vyabitswe! Subiza telefone nyeneyo." else "Emeza inyishu",
+                                color = Cyan400,
+                            )
+                        }
+                    }
                 }
             }
 

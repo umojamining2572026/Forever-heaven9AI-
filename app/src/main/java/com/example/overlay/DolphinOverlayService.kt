@@ -53,6 +53,7 @@ import com.example.ai.NewsAndMediaClient
 import com.example.ai.RenderBackendClient
 import com.example.audio.DolphinVoiceEngine
 import com.example.data.AppSettingsStore
+import com.example.data.PhoneFavoritesStore
 import com.example.music.PhoneMusicRepository
 import com.example.planner.AppCommandLauncher
 import com.example.planner.PhoneSettingsController
@@ -183,6 +184,22 @@ class DolphinOverlayService : Service() {
                 }
             }
 
+            ACTION_SECURITY_WARNING -> {
+                val warnMsg = intent.getStringExtra(EXTRA_MESSAGE)
+                    ?.takeIf { it.isNotBlank() }
+                    ?: "Ndabiga ko ukoze kuri phone ya bosi wanje! Uri nde? Kubera iki uri gukora kuri iyi telefone?"
+                val speakWarn = intent.getBooleanExtra(EXTRA_SPEAK_WARNING, true)
+                lastMessageText = warnMsg
+                lastActionUrl = ""
+                if (Settings.canDrawOverlays(this)) {
+                    ensureBubbles()
+                    showPopupCard()
+                }
+                if (speakWarn) {
+                    speakShort(warnMsg)
+                }
+            }
+
             ACTION_SHOW_MESSAGE -> {
                 val msg = intent.getStringExtra(EXTRA_MESSAGE)?.takeIf { it.isNotBlank() }
                 if (msg != null) lastMessageText = msg
@@ -224,12 +241,11 @@ class DolphinOverlayService : Service() {
         val clean = rawText.take(420).trim()
         if (clean.isEmpty()) return
         val settings = settingsStore.current()
-        voiceEngine?.speak(
+        voiceEngine?.speakWithSettings(
             rawText = clean,
             utteranceId = "dolphin_overlay_${System.currentTimeMillis()}",
-            preferredLanguage = settings.appLanguage,
-            speechRate = settings.ttsSpeechRate,
-            pitch = DolphinVoiceEngine.DEFAULT_FEMALE_PITCH,
+            settings = settings,
+            fallbackLanguage = settings.appLanguage,
         )
     }
 
@@ -293,7 +309,7 @@ class DolphinOverlayService : Service() {
         }
         DolphinNotificationStore.hydrate(this)
         val pendingCount = DolphinNotificationStore.notifications.value.count { it.needsReply && !it.handled }
-        val greeting = when (settingsStore.current().appLanguage.lowercase(Locale.ROOT)) {
+        val baseGreeting = when (settingsStore.current().appLanguage.lowercase(Locale.ROOT)) {
             "en" -> if (pendingCount > 0) {
                 "Good to be back online! You have $pendingCount unreplied message(s). Tell me what you need."
             } else {
@@ -310,6 +326,8 @@ class DolphinOverlayService : Service() {
                 "Mwaramutse! Nageze kuri internet kandi niteguye kugufasha. Fyonda akadirisha k'ijwi canke k'ukwandika!"
             }
         }
+        val favReminder = PhoneFavoritesStore.buildReminderMessage(this)
+        val greeting = if (favReminder != null) "$baseGreeting\n\n$favReminder" else baseGreeting
 
         // 1. Show greeting notification (guarded on Android 13+)
         val canPostNotif = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
@@ -826,61 +844,31 @@ class DolphinOverlayService : Service() {
 
         serviceScope.launch {
             try {
-                // 1. Facebook news/updates
-                if (SocialAppActionHelper.isFacebookNewsCommand(prompt)) {
-                    DolphinNotificationStore.hydrate(this@DolphinOverlayService)
-                    val fbNotifs = DolphinNotificationStore.notifications.value.filter {
-                        val key = it.appKey.lowercase(Locale.ROOT)
-                        val pkg = it.packageName.lowercase(Locale.ROOT)
-                        key == "facebook" || key == "messenger" || pkg.contains("facebook") || pkg.contains("orca")
-                    }.take(4)
-                    val sb = StringBuilder()
-                    val analytics = runCatching { socialClient.fetchFacebookAnalytics().getOrNull() }.getOrNull()
-                    if (analytics != null && analytics.connected) {
-                        sb.append("${analytics.pageName}: ${analytics.followers} followers · ${analytics.likes} likes.\n")
-                        analytics.recentPosts.take(2).forEach { post ->
-                            sb.append("• ${post.message.ifBlank { "Post" }.take(80)}\n")
+                // Support chained multi-step commands like "fungura WhatsApp hama uhamagare Zerubabel"
+                val chainSteps = prompt
+                    .split(Regex("""\s+(?:hama|hanyuma|then|alafu|and\s+then)\s+""", RegexOption.IGNORE_CASE))
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }
+                if (chainSteps.size > 1) {
+                    val summaries = mutableListOf<String>()
+                    for (step in chainSteps) {
+                        val stepResult = runLocalPhoneAction(step)
+                        if (stepResult != null) {
+                            summaries.add(stepResult.first)
+                        } else {
+                            summaries.add("Sinashoboye \"$step\" ubwonyene.")
                         }
                     }
-                    if (fbNotifs.isNotEmpty()) {
-                        fbNotifs.forEach { n ->
-                            sb.append("• ${n.senderTitle}: ${n.messageText.take(80)}\n")
-                        }
-                    } else if (sb.isEmpty()) {
-                        sb.append("Nta butumwa bushasha bwa Facebook bubitswe ubu. Ndagufunguriye Facebook!")
-                        SocialAppActionHelper.openFacebookApp(this@DolphinOverlayService)
-                    }
-                    updateBubbleReply(sb.toString().trim(), "https://m.facebook.com", speak = speakResult)
+                    updateBubbleReply(summaries.joinToString("\n"), speak = speakResult)
                     return@launch
                 }
 
-                // 2. WhatsApp voice/video call, WhatsApp message, and phone call by contact name
-                val contactAction = SocialAppActionHelper.parseContactAction(prompt)
-                if (contactAction != null) {
-                    val callRes = SocialAppActionHelper.executeContactAction(this@DolphinOverlayService, contactAction)
-                    updateBubbleReply(callRes.replyText, speak = speakResult)
+                // Single-step local phone action (WhatsApp, Facebook, Settings, Brightness, Troubleshooting, Apps, VidMate)
+                val localAction = runLocalPhoneAction(prompt)
+                if (localAction != null) {
+                    updateBubbleReply(localAction.first, localAction.second, speak = speakResult)
                     return@launch
                 }
-
-                // 3. Device Settings, Hardware Controls & Dolphin In-App Settings
-                if (PhoneSettingsController.looksLikeSettingsCommand(prompt)) {
-                    val settingsRes = PhoneSettingsController.tryExecute(this@DolphinOverlayService, prompt, settingsStore)
-                    if (settingsRes != null) {
-                        updateBubbleReply(settingsRes.replyText, settingsRes.actionUrl, speak = speakResult)
-                        return@launch
-                    }
-                }
-
-                // 4. VidMate / Download, Installed Apps Launcher, Dialer, SMS, Camera, Apps List
-                val isDownload = AppCommandLauncher.isDownloadOrVidmateCommand(prompt)
-                if (isDownload || AppCommandLauncher.looksLikePhoneCommand(prompt)) {
-                    val cmdRes = AppCommandLauncher.tryExecutePhoneCommand(this@DolphinOverlayService, prompt)
-                    if (cmdRes != null) {
-                        updateBubbleReply(cmdRes.replyText, speak = speakResult)
-                        return@launch
-                    }
-                }
-
                 // 5. Natural-language Image Generation right from the floating bubble (saved to Gallery!)
                 val imgPrompt = ChatIntentDetector.extractImageGenerationPrompt(prompt)
                 if (imgPrompt != null) {
@@ -966,6 +954,71 @@ class DolphinOverlayService : Service() {
         }
     }
 
+    private suspend fun runLocalPhoneAction(rawPrompt: String): Pair<String, String>? {
+        val prompt = rawPrompt.trim()
+        if (prompt.isBlank()) return null
+
+        // 1. Facebook news/updates
+        if (SocialAppActionHelper.isFacebookNewsCommand(prompt)) {
+            DolphinNotificationStore.hydrate(this@DolphinOverlayService)
+            val fbNotifs = DolphinNotificationStore.notifications.value.filter {
+                val key = it.appKey.lowercase(Locale.ROOT)
+                val pkg = it.packageName.lowercase(Locale.ROOT)
+                key == "facebook" || key == "messenger" || pkg.contains("facebook") || pkg.contains("orca")
+            }.take(4)
+            val sb = StringBuilder()
+            val analytics = runCatching { socialClient.fetchFacebookAnalytics().getOrNull() }.getOrNull()
+            if (analytics != null && analytics.connected) {
+                sb.append("${analytics.pageName}: ${analytics.followers} followers · ${analytics.likes} likes.\n")
+                analytics.recentPosts.take(2).forEach { post ->
+                    sb.append("• ${post.message.ifBlank { "Post" }.take(80)}\n")
+                }
+            }
+            if (fbNotifs.isNotEmpty()) {
+                fbNotifs.forEach { n ->
+                    sb.append("• ${n.senderTitle}: ${n.messageText.take(80)}\n")
+                }
+            } else if (sb.isEmpty()) {
+                sb.append("Nta butumwa bushasha bwa Facebook bubitswe ubu. Ndagufunguriye Facebook!")
+                SocialAppActionHelper.openFacebookApp(this@DolphinOverlayService)
+            }
+            return sb.toString().trim() to "https://m.facebook.com"
+        }
+
+        // 2. WhatsApp voice/video call, WhatsApp message, and phone call by contact name
+        val contactAction = SocialAppActionHelper.parseContactAction(prompt)
+        if (contactAction != null) {
+            val callRes = SocialAppActionHelper.executeContactAction(this@DolphinOverlayService, contactAction)
+            return callRes.replyText to ""
+        }
+
+        // 3. Device Settings, Brightness, Hardware Controls, Kirundi Phone Helper & Dolphin Settings
+        if (PhoneSettingsController.looksLikeSettingsCommand(prompt)) {
+            val settingsRes = PhoneSettingsController.tryExecute(this@DolphinOverlayService, prompt, settingsStore)
+            if (settingsRes != null) {
+                return settingsRes.replyText to settingsRes.actionUrl
+            }
+        }
+
+        // 4. Contextual follow-up ("kwiyo program ugurura X") / VidMate / Installed Apps Launcher / Camera / Dialer
+        val isDownload = AppCommandLauncher.isDownloadOrVidmateCommand(prompt)
+        if (isDownload || AppCommandLauncher.looksLikePhoneCommand(prompt)) {
+            val cmdRes = AppCommandLauncher.tryExecutePhoneCommand(this@DolphinOverlayService, prompt)
+            if (cmdRes != null) {
+                return cmdRes.replyText to ""
+            }
+        }
+
+        // 5. Friendly reminder command ("nyibutsa ivyo nkunda" / "favorites")
+        val low = prompt.lowercase(Locale.ROOT)
+        if (low.contains("nyibutsa") || low.contains("ivyo nkunda") || low.contains("favorites")) {
+            val rem = PhoneFavoritesStore.buildReminderMessage(this@DolphinOverlayService)
+            return (rem ?: "Shiramwo ivyo ukunda muri Social → Ivyo Nkunda kuri Telefone kugira ngume ndakwibutsa!") to ""
+        }
+
+        return null
+    }
+
     private fun removeBubbles() {
         textBubbleView?.let { runCatching { windowManager.removeView(it) } }
         textBubbleView = null
@@ -1004,10 +1057,12 @@ class DolphinOverlayService : Service() {
         const val ACTION_KEEP_ALIVE = "com.example.overlay.KEEP_ALIVE"
         const val ACTION_EXECUTE_VOICE_COMMAND = "com.example.overlay.EXECUTE_VOICE_COMMAND"
         const val ACTION_VOICE_STATE = "com.example.overlay.VOICE_STATE"
+        const val ACTION_SECURITY_WARNING = "com.example.overlay.SECURITY_WARNING"
         const val ACTION_STOP = "com.example.overlay.STOP"
         const val EXTRA_MESSAGE = "extra_message"
         const val EXTRA_EXPAND = "extra_expand"
         const val EXTRA_VOICE_TEXT = "extra_voice_text"
         const val EXTRA_VOICE_LISTENING = "extra_voice_listening"
+        const val EXTRA_SPEAK_WARNING = "extra_speak_warning"
     }
 }

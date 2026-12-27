@@ -119,7 +119,7 @@ class DolphinVoiceCommandActivity : Activity() {
         DolphinPermissionsHelper.updateVoiceStateInOverlay(
             applicationContext,
             listening = true,
-            transcript = "Ndiriko ndakwumviriza (umunota 1)... Vuga ico ushaka.",
+            transcript = "Vuga... Nca mbikora ubwonyene uhejeje!",
         )
 
         handler.removeCallbacks(watchdogRunnable)
@@ -193,16 +193,15 @@ class DolphinVoiceCommandActivity : Activity() {
                         appendPhrase(spoken)
                         lastPartial = ""
                         lastActivityMs = System.currentTimeMillis()
-                        DolphinPermissionsHelper.updateVoiceStateInOverlay(
-                            applicationContext,
-                            listening = true,
-                            transcript = "Ndakwumviriza:\n\"${accumulated}\"\n(Komeza kuvuga canke ceceka kugira ndabikore)",
-                        )
+                        // Execute immediately as soon as the user finishes their phrase!
+                        finalizeAndExecute()
+                        return
                     }
 
                     val now = System.currentTimeMillis()
-                    if (now - sessionStartMs < MAX_LISTEN_MS) {
-                        // Brief pause then continue listening seamlessly for next words!
+                    if (now - sessionStartMs < MAX_LISTEN_MS &&
+                        now - lastActivityMs < currentSilenceLimitMs()
+                    ) {
                         handler.postDelayed({ startRecognizerCycle() }, 180L)
                     } else {
                         finalizeAndExecute()
@@ -243,9 +242,9 @@ class DolphinVoiceCommandActivity : Activity() {
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
                 putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, false)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 6_000L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 5_000L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 15_000L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1_500L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1_200L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1_000L)
                 if (speechLang != null) {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, speechLang)
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, speechLang)
@@ -326,10 +325,10 @@ class DolphinVoiceCommandActivity : Activity() {
     companion object {
         const val ACTION_FINISH_NOW = "com.example.overlay.VOICE_FINISH_NOW"
         private const val REQ_RECORD_AUDIO = 9101
-        private const val MAX_LISTEN_MS = 60_000L // Full 1 minute listening window
-        private const val SILENCE_AFTER_SPEECH_MS = 8_000L // Wait 8s after last spoken word before executing
-        private const val SILENCE_NO_SPEECH_MS = 15_000L // Wait 15s if nothing spoken yet
-        private const val WATCHDOG_TICK_MS = 600L
+        private const val MAX_LISTEN_MS = 25_000L // Safety ceiling for long single sentences
+        private const val SILENCE_AFTER_SPEECH_MS = 2_000L // Execute automatically 2s after last word
+        private const val SILENCE_NO_SPEECH_MS = 10_000L // Wait 10s if user hasn't started speaking yet
+        private const val WATCHDOG_TICK_MS = 350L
 
         @Volatile
         var isListeningNow: Boolean = false

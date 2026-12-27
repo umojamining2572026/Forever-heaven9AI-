@@ -58,6 +58,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ai.RenderBackendClient
 import com.example.data.AppSettings
 import com.example.overlay.DolphinNotificationStore
 import com.example.overlay.DolphinPermissionsHelper
@@ -83,6 +84,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun SocialAnalyticsTab(
     socialClient: SocialBackendClient,
+    backendClient: RenderBackendClient,
     isOnline: Boolean,
     appSettings: AppSettings,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
@@ -208,6 +210,22 @@ fun SocialAnalyticsTab(
                     }
                 },
                 onUpdateSettings = onUpdateSettings,
+                onShowMessage = onShowMessage,
+            )
+        }
+
+        // 0b. Photo & Social People Search (Google Lens + Cross-Platform Lookup)
+        item {
+            PhotoSearchCard(
+                backendClient = backendClient,
+                appSettings = appSettings,
+                onShowMessage = onShowMessage,
+            )
+        }
+
+        // 0c. Kirundi Phone Helper & Personalized Favorites Reminders
+        item {
+            PhoneFavoritesAndHelperCard(
                 onShowMessage = onShowMessage,
             )
         }

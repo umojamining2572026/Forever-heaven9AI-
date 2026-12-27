@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import android.provider.Settings
+import com.example.data.PhoneFavoritesStore
 import java.net.URLEncoder
 import java.util.Locale
 
@@ -25,6 +26,14 @@ data class PhoneCommandResult(
 object AppCommandLauncher {
 
     private const val VIDMATE_PACKAGE = "com.nemo.vidmate"
+
+    @Volatile
+    var lastOpenedAppLabel: String = ""
+        private set
+
+    @Volatile
+    var lastOpenedAppPackage: String = ""
+        private set
 
     private val APP_ALIASES: Map<String, List<String>> = mapOf(
         "vidmate" to listOf("vidmate", "vidimet", "vid mate", "com.nemo.vidmate"),
@@ -298,10 +307,20 @@ object AppCommandLauncher {
 
     private fun extractOpenAppTarget(rawText: String): String? {
         val prefixes = listOf(
+            "kwiyo program ugurura ",
+            "kw'iyo program ugurura ",
+            "kwiyo porogaramu ugurura ",
+            "kw'iyo porogaramu ugurura ",
+            "kuri iyo app fungura ",
+            "kuri iyo program ugurura ",
+            "kuri iyi app fungura ",
+            "muri iyo app fungura ",
+            "on this app open ",
             "genda kuri ",
             "fungura app ya ",
             "fungura application ya ",
             "fungura ",
+            "ugurura ",
             "fungua ",
             "open app ",
             "open ",
@@ -355,7 +374,12 @@ object AppCommandLauncher {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         } ?: return null
 
-        return if (safeStart(context, launchIntent)) partial else null
+        return if (safeStart(context, launchIntent)) {
+            lastOpenedAppLabel = partial.label
+            lastOpenedAppPackage = partial.packageName
+            PhoneFavoritesStore.recordAppUsage(context, partial.label, partial.packageName)
+            partial
+        } else null
     }
 
     private fun copyToClipboard(context: Context, label: String, text: String) {

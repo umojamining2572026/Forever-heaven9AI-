@@ -111,6 +111,10 @@ fun LearnTab(
     learningState: LearningState,
     defaultLanguage: String,
     ttsSpeechRate: Float,
+    ttsPitch: Float = 1.04f,
+    voiceLanguageCode: String = "auto",
+    voiceGenderPref: String = "female",
+    voiceName: String = "",
     loadingLesson: Boolean,
     loadingQuiz: Boolean,
     gradingOpenAnswer: Boolean,
@@ -211,6 +215,10 @@ fun LearnTab(
                 utteranceId = key,
                 preferredLanguage = language,
                 speechRate = ttsSpeechRate,
+                pitch = ttsPitch,
+                voiceLanguageOverride = voiceLanguageCode,
+                voiceGenderPref = voiceGenderPref,
+                selectedVoiceName = voiceName,
             )
             if (!started) speakingLessonKey = null
         }

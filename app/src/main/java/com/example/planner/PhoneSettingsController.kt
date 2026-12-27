@@ -32,10 +32,14 @@ object PhoneSettingsController {
         val directHardwareOrDolphin = listOf(
             "itara", "torche", "torch", "flashlight", "lampe", "tochi",
             "volume", "ijwi", "sauti", "mute", "ceceka", "silencieux", "silent", "vibrate", "vibra",
-            "brightness", "umuco", "luminosit", "mwanga",
+            "brightness", "umuco", "luminosit", "mwanga", "rumuri", "urumuri", "urukirira",
             "auto-reply", "autoreply", "auto reply",
             "vuga buhoro", "vuga vuba", "away note",
             "wifi", "wi-fi", "bluetooth", "hotspot", "airplane mode", "mode avion",
+            // Phone problem keywords in Kirundi / Swahili / English
+            "ububiko", "yuzuye", "storage full", "space", "igenda buhoro", "iratembera", "iragora",
+            "slow", "lag", "freeze", "ishira vuba", "batiri", "umuriro", "ntamuyoboro", "rezo",
+            "ntivuga", "ntisohoka", "ikibazo", "problem", "ntikora", "yafatanije", "yanze",
         )
         if (directHardwareOrDolphin.any { low.contains(it) }) return true
 
@@ -102,12 +106,86 @@ object PhoneSettingsController {
         }
 
         // 4. Screen Brightness (direct when WRITE_SETTINGS granted, else opens permission screen!)
-        if (low.contains("brightness") || low.contains("umuco") || low.contains("luminosit") || low.contains("mwanga")) {
+        if (
+            low.contains("brightness") || low.contains("umuco") || low.contains("muco") ||
+            low.contains("luminosit") || low.contains("mwanga") || low.contains("urumuri") ||
+            low.contains("rumuri") || low.contains("urukirira") || low.contains("ekran irerura")
+        ) {
             return adjustBrightness(context, low)
         }
 
-        // 5. Instant Android Settings Panels (API 29+) & exact Settings sub-screens
+        // 5. Kirundi / English / Swahili phone problem troubleshooter (instant local help + settings jump!)
+        handlePhoneProblemKirundi(context, low)?.let { return it }
+
+        // 6. Instant Android Settings Panels (API 29+) & exact Settings sub-screens
         return openSpecificSettingsScreen(context, low)
+    }
+
+    private fun handlePhoneProblemKirundi(context: Context, low: String): SettingsCommandResult? {
+        return when {
+            low.contains("ububiko") || low.contains("yuzuye") || low.contains("storage") || low.contains("space") || low.contains("memory") -> {
+                safeStart(context, Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS))
+                SettingsCommandResult(
+                    handled = true,
+                    replyText = "Nafunguye Storage Settings. Futa cache y'ama apps manini, video zidakenewe muri Downloads, canke udufoto tubiri tubiri kugira ububiko bwikure!"
+                )
+            }
+            low.contains("igenda buhoro") || low.contains("iratembera") || low.contains("iragora") ||
+                low.contains("slow") || low.contains("lag") || low.contains("freeze") || low.contains("yafatanije") -> {
+                safeStart(context, Intent(Settings.ACTION_APPLICATION_SETTINGS))
+                SettingsCommandResult(
+                    handled = true,
+                    replyText = "Nafunguye Applications Settings. Funga ama apps atari gukoreshwa, usibe cache, kandi urasubize telefone hasi (Restart) rimwe mu munsi kugira yihute!"
+                )
+            }
+            low.contains("ishira vuba") || low.contains("batiri") || low.contains("umuriro") || low.contains("battery") -> {
+                safeStart(context, Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS))
+                SettingsCommandResult(
+                    handled = true,
+                    replyText = "Nafunguye Battery Settings. Gabanya umuco wa skrini, uzime Bluetooth/GPS iyo utabikoresha, kandi ucane Battery Saver kugira umuriro urambe!"
+                )
+            }
+            low.contains("ntamuyoboro") || low.contains("rezo") || low.contains("network ntikora") ||
+                low.contains("internet ntikora") || low.contains("wifi ntikora") || low.contains("data ntikora") -> {
+                val panel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)
+                } else {
+                    Intent(Settings.ACTION_WIRELESS_SETTINGS)
+                }
+                safeStart(context, panel)
+                SettingsCommandResult(
+                    handled = true,
+                    replyText = "Nafunguye panele ya Internet / Wi-Fi. Cana Airplane mode iminota 10s uyizime hama usubire ufungure Mobile Data canke Wi-Fi kugira rezo irye!"
+                )
+            }
+            low.contains("ntivuga") || low.contains("ntisohoka") || low.contains("ijwi ntisohoka") || low.contains("speaker") -> {
+                val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                if (am != null) {
+                    val maxMedia = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                    runCatching { am.setStreamVolume(AudioManager.STREAM_MUSIC, (maxMedia * 0.8f).toInt(), AudioManager.FLAG_SHOW_UI) }
+                }
+                safeStart(context, Intent(Settings.ACTION_SOUND_SETTINGS))
+                SettingsCommandResult(
+                    handled = true,
+                    replyText = "Nongereye volume ya Media kuri 80% kandi nafunguye Sound Settings. Suzuma ko Bluetooth itari ifashwe n'akandi kuma."
+                )
+            }
+            low.contains("app yanze") || low.contains("ntifunguka") || low.contains("crash") || low.contains("yafunzwe") -> {
+                safeStart(context, Intent(Settings.ACTION_APPLICATION_SETTINGS))
+                SettingsCommandResult(
+                    handled = true,
+                    replyText = "Nafunguye Applications Settings. Hitamwo iyo app → Force Stop → Clear Cache hama uyifungure bundi bushasha!"
+                )
+            }
+            low.contains("virus") || low.contains("umutekano") -> {
+                safeStart(context, Intent(Settings.ACTION_SECURITY_SETTINGS))
+                SettingsCommandResult(
+                    handled = true,
+                    replyText = "Nafunguye Security Settings kugira usuzume Play Protect n'umutekano wa telefone yawe."
+                )
+            }
+            else -> null
+        }
     }
 
     private fun handleDolphinInAppSettings(
@@ -293,18 +371,23 @@ object PhoneSettingsController {
         }.getOrDefault(128)
 
         val pctMatch = Regex("""\b(\d{1,3})\s*%?""").find(low)
+        val wantsUp = listOf(
+            "ongereza", "wongeze", "ongera", "onjeza", "onongeze", "heza", "up", "increase", "ongeza",
+            "plus", "brighter", "mwinshi", "high", "gira urumuri", "ekran irerura",
+        ).any { low.contains(it) }
+        val wantsDown = listOf(
+            "gabanya", "manura", "down", "lower", "punguza", "moins", "dim", "darker", "muke", "low",
+        ).any { low.contains(it) }
         val nextValue = when {
-            low.contains("max") || low.contains("100") -> 255
+            low.contains("max") || low.contains("100") || low.contains("ryose") -> 255
             low.contains("min") || low.contains("gito") -> 25
             pctMatch != null -> {
                 val pct = pctMatch.groupValues[1].toIntOrNull()?.coerceIn(5, 100) ?: 60
                 ((pct / 100f) * 255f).toInt().coerceIn(12, 255)
             }
-            low.contains("ongereza") || low.contains("up") || low.contains("increase") || low.contains("ongeza") || low.contains("plus") ->
-                (current + 55).coerceAtMost(255)
-            low.contains("gabanya") || low.contains("down") || low.contains("lower") || low.contains("punguza") || low.contains("moins") ->
-                (current - 55).coerceAtLeast(15)
-            else -> current
+            wantsUp -> (current + 65).coerceAtMost(255)
+            wantsDown -> (current - 65).coerceAtLeast(15)
+            else -> (current + 55).coerceAtMost(255)
         }
 
         return try {
