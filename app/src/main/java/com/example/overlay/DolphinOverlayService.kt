@@ -24,7 +24,8 @@ import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
-import android.speech.tts.TextToSpeech
+import android.text.InputType
+import android.text.TextUtils
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
@@ -45,10 +46,12 @@ import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.ai.AiImageGenerator
+import com.example.ai.BackendNotConfiguredException
 import com.example.ai.ChatIntentDetector
 import com.example.ai.GeneratedImageAspect
 import com.example.ai.NewsAndMediaClient
 import com.example.ai.RenderBackendClient
+import com.example.audio.DolphinVoiceEngine
 import com.example.data.AppSettingsStore
 import com.example.music.PhoneMusicRepository
 import com.example.planner.AppCommandLauncher
@@ -77,8 +80,7 @@ class DolphinOverlayService : Service() {
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallbackRegistered = false
     private var wasOffline = false
-    private var tts: TextToSpeech? = null
-    private var ttsReady = false
+    private var voiceEngine: DolphinVoiceEngine? = null
 
     // Two floating bubbles: Text ("AI") + Voice ("Mic")
     private var textBubbleView: View? = null
@@ -148,11 +150,32 @@ class DolphinOverlayService : Service() {
                 }
             }
 
-            ACTION_EXECUTE_VOICE_COMMAND -> {
-                val spoken = intent.getStringExtra(EXTRA_VOICE_TEXT)?.trim().orEmpty()
+            ACTION_VOICE_STATE -> {
+                val listening = intent.getBooleanExtra(EXTRA_VOICE_LISTENING, false)
+                val transcript = intent.getStringExtra(EXTRA_VOICE_TEXT)?.trim().orEmpty()
                 if (Settings.canDrawOverlays(this)) {
                     ensureBubbles()
-                    showPopupCard()
+                }
+                setVoiceBubbleListening(listening)
+                if (transcript.isNotBlank() && Settings.canDrawOverlays(this)) {
+                    lastMessageText = transcript
+                    if (cardView == null) {
+                        showPopupCard()
+                    } else {
+                        messageTextView?.text = transcript
+                        if (listening) {
+                            actionBtnView?.visibility = View.GONE
+                        }
+                    }
+                }
+            }
+
+            ACTION_EXECUTE_VOICE_COMMAND -> {
+                val spoken = intent.getStringExtra(EXTRA_VOICE_TEXT)?.trim().orEmpty()
+                setVoiceBubbleListening(false)
+                if (Settings.canDrawOverlays(this)) {
+                    ensureBubbles()
+                    if (cardView == null) showPopupCard()
                 }
                 if (spoken.isNotBlank()) {
                     updateBubbleReply("Navuze: \"$spoken\"\nNdiriko ndabikora...")
@@ -183,11 +206,8 @@ class DolphinOverlayService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         unregisterNetworkMonitor()
-        runCatching {
-            tts?.stop()
-            tts?.shutdown()
-        }
-        tts = null
+        voiceEngine?.release()
+        voiceEngine = null
         removeBubbles()
         removeCard()
         DolphinNotificationStore.setOverlayRunning(false)
@@ -196,32 +216,21 @@ class DolphinOverlayService : Service() {
 
     private fun initTtsSafe() {
         runCatching {
-            tts = TextToSpeech(applicationContext) { status ->
-                ttsReady = status == TextToSpeech.SUCCESS
-            }
+            voiceEngine = DolphinVoiceEngine(applicationContext)
         }
     }
 
     private fun speakShort(rawText: String) {
-        if (!ttsReady) return
-        val clean = rawText
-            .replace("*", "")
-            .replace("#", "")
-            .take(220)
-            .trim()
+        val clean = rawText.take(420).trim()
         if (clean.isEmpty()) return
-        val lang = settingsStore.current().appLanguage.lowercase(Locale.ROOT)
-        runCatching {
-            val locale = when (lang) {
-                "en" -> Locale.ENGLISH
-                "fr" -> Locale.FRENCH
-                "sw" -> Locale("sw", "KE")
-                else -> Locale.getDefault()
-            }
-            tts?.language = locale
-            tts?.setSpeechRate(settingsStore.current().ttsSpeechRate.coerceIn(0.6f, 1.8f))
-            tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "dolphin_voice_${System.currentTimeMillis()}")
-        }
+        val settings = settingsStore.current()
+        voiceEngine?.speak(
+            rawText = clean,
+            utteranceId = "dolphin_overlay_${System.currentTimeMillis()}",
+            preferredLanguage = settings.appLanguage,
+            speechRate = settings.ttsSpeechRate,
+            pitch = DolphinVoiceEngine.DEFAULT_FEMALE_PITCH,
+        )
     }
 
     private fun hasActiveInternet(): Boolean {
@@ -462,13 +471,13 @@ class DolphinOverlayService : Service() {
         }
 
         val root = FrameLayout(this).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#0EA5E9"))
-                setStroke(dp(2), Color.parseColor("#BAE6FD"))
-            }
+            background = buildVoiceBubbleDrawable(DolphinVoiceCommandActivity.isListeningNow)
             elevation = dp(8).toFloat()
-            contentDescription = "Speak voice command to Dolphin"
+            contentDescription = if (DolphinVoiceCommandActivity.isListeningNow) {
+                "Stop listening and run command"
+            } else {
+                "Speak voice command to Dolphin"
+            }
         }
         val micIcon = ImageView(this).apply {
             setImageResource(android.R.drawable.ic_btn_speak_now)
@@ -479,15 +488,46 @@ class DolphinOverlayService : Service() {
         root.addView(micIcon, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
         attachDraggableClick(root, params) {
-            val voiceIntent = Intent(this@DolphinOverlayService, DolphinVoiceCommandActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
-            }
-            runCatching { startActivity(voiceIntent) }
+            triggerOrStopVoiceCommand()
         }
 
         runCatching {
             windowManager.addView(root, params)
             voiceBubbleView = root
+        }
+    }
+
+    private fun buildVoiceBubbleDrawable(listening: Boolean): GradientDrawable =
+        GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            if (listening) {
+                setColor(Color.parseColor("#EF4444"))
+                setStroke(dp(2), Color.parseColor("#FCA5A5"))
+            } else {
+                setColor(Color.parseColor("#0EA5E9"))
+                setStroke(dp(2), Color.parseColor("#BAE6FD"))
+            }
+        }
+
+    private fun setVoiceBubbleListening(listening: Boolean) {
+        voiceBubbleView?.let { bubble ->
+            bubble.background = buildVoiceBubbleDrawable(listening)
+            bubble.contentDescription = if (listening) {
+                "Stop listening and run command"
+            } else {
+                "Speak voice command to Dolphin"
+            }
+        }
+    }
+
+    private fun triggerOrStopVoiceCommand() {
+        if (DolphinVoiceCommandActivity.isListeningNow) {
+            DolphinVoiceCommandActivity.stopAndExecuteNow()
+        } else {
+            val voiceIntent = Intent(this@DolphinOverlayService, DolphinVoiceCommandActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+            }
+            runCatching { startActivity(voiceIntent) }
         }
     }
 
@@ -541,7 +581,7 @@ class DolphinOverlayService : Service() {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            y = dp(48)
+            y = dp(76)
             @Suppress("DEPRECATION")
             softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
         }
@@ -563,29 +603,42 @@ class DolphinOverlayService : Service() {
             gravity = Gravity.CENTER_VERTICAL
         }
         val title = TextView(this).apply {
-            text = "Dolphin · Text & Ijwi"
+            text = "Dolphin AI"
             setTextColor(Color.parseColor("#60A5FA"))
             textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(4)
+            }
         }
         val micHeaderBtn = Button(this).apply {
             text = "Vuga"
             setTextColor(Color.parseColor("#BAE6FD"))
             textSize = 12f
+            isAllCaps = false
+            maxLines = 1
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = dp(44)
+            setPadding(dp(10), dp(4), dp(10), dp(4))
             setBackgroundColor(Color.TRANSPARENT)
-            setOnClickListener {
-                val voiceIntent = Intent(this@DolphinOverlayService, DolphinVoiceCommandActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
-                }
-                runCatching { startActivity(voiceIntent) }
-            }
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(48))
+            setOnClickListener { triggerOrStopVoiceCommand() }
         }
         val openAppBtn = Button(this).apply {
             text = "App"
             setTextColor(Color.parseColor("#F2DFD5"))
             textSize = 12f
+            isAllCaps = false
+            maxLines = 1
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = dp(44)
+            setPadding(dp(10), dp(4), dp(10), dp(4))
             setBackgroundColor(Color.TRANSPARENT)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(48))
             setOnClickListener {
                 val launch = Intent(this@DolphinOverlayService, MainActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -598,7 +651,14 @@ class DolphinOverlayService : Service() {
             text = "Funga"
             setTextColor(Color.parseColor("#FF858F"))
             textSize = 12f
+            isAllCaps = false
+            maxLines = 1
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = dp(44)
+            setPadding(dp(10), dp(4), dp(10), dp(4))
             setBackgroundColor(Color.TRANSPARENT)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(48))
             setOnClickListener { removeCard() }
         }
         header.addView(title)
@@ -629,6 +689,7 @@ class DolphinOverlayService : Service() {
             text = "Reba Video / Soma"
             setTextColor(Color.parseColor("#FFF8F3"))
             textSize = 12f
+            isAllCaps = false
             visibility = if (lastActionUrl.isNotBlank()) View.VISIBLE else View.GONE
             background = GradientDrawable().apply {
                 cornerRadius = dp(10).toFloat()
@@ -659,13 +720,30 @@ class DolphinOverlayService : Service() {
             setTextColor(Color.WHITE)
             textSize = 13.5f
             maxLines = 3
+            setHorizontallyScrolling(false)
+            inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or
+                InputType.TYPE_TEXT_FLAG_AUTO_CORRECT
             imeOptions = EditorInfo.IME_ACTION_SEND
+            isFocusable = true
+            isFocusableInTouchMode = true
             setPadding(dp(12), dp(10), dp(12), dp(10))
             background = GradientDrawable().apply {
                 cornerRadius = dp(12).toFloat()
                 setColor(Color.parseColor("#5D3324"))
             }
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener {
+                requestFocus()
+                showKeyboard(this)
+            }
+            setOnTouchListener { v, event ->
+                if (event.action == MotionEvent.ACTION_UP) {
+                    v.requestFocus()
+                    showKeyboard(v)
+                }
+                false
+            }
             setOnEditorActionListener { _, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_SEND) {
                     val prompt = text?.toString()?.trim().orEmpty()
@@ -678,6 +756,11 @@ class DolphinOverlayService : Service() {
             text = "Kora"
             setTextColor(Color.parseColor("#FFF8F3"))
             textSize = 13f
+            isAllCaps = false
+            maxLines = 1
+            minWidth = 0
+            minimumWidth = 0
+            setPadding(dp(16), dp(4), dp(16), dp(4))
             background = GradientDrawable().apply {
                 cornerRadius = dp(12).toFloat()
                 setColor(Color.parseColor("#2563EB"))
@@ -717,6 +800,14 @@ class DolphinOverlayService : Service() {
         messageTextView?.text = text
         actionBtnView?.visibility = if (actionUrl.isNotBlank()) View.VISIBLE else View.GONE
         if (speak) speakShort(text)
+    }
+
+    private fun showKeyboard(view: View?) {
+        if (view == null) return
+        view.post {
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT)
+        }
     }
 
     private fun hideKeyboard(view: View?) {
@@ -862,6 +953,11 @@ class DolphinOverlayService : Service() {
                     RenderBackendClient.extractTextFromResponse(raw).ifBlank { "Vyakiriwe." }
                 )
                 updateBubbleReply(reply, speak = speakResult)
+            } catch (_: BackendNotConfiguredException) {
+                updateBubbleReply(
+                    "Andika link ya server muri Settings → Render Backend URL kugira ubaze ibibazo canke ukore amafoto. Ariko amategeko ya telefone (WhatsApp, Facebook, Settings, Apps, Itara, Volume) arakora ubu!",
+                    speak = speakResult,
+                )
             } catch (e: Exception) {
                 updateBubbleReply("Ikosa: ${e.localizedMessage ?: "Suzuma internet canke Settings."}", speak = speakResult)
             } finally {
@@ -907,9 +1003,11 @@ class DolphinOverlayService : Service() {
         const val ACTION_SHOW_MESSAGE = "com.example.overlay.SHOW_MESSAGE"
         const val ACTION_KEEP_ALIVE = "com.example.overlay.KEEP_ALIVE"
         const val ACTION_EXECUTE_VOICE_COMMAND = "com.example.overlay.EXECUTE_VOICE_COMMAND"
+        const val ACTION_VOICE_STATE = "com.example.overlay.VOICE_STATE"
         const val ACTION_STOP = "com.example.overlay.STOP"
         const val EXTRA_MESSAGE = "extra_message"
         const val EXTRA_EXPAND = "extra_expand"
         const val EXTRA_VOICE_TEXT = "extra_voice_text"
+        const val EXTRA_VOICE_LISTENING = "extra_voice_listening"
     }
 }

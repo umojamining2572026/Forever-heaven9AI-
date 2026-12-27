@@ -17,7 +17,7 @@ import kotlinx.coroutines.withContext
 data class AppSettings(
     val customPhotoPath: String = "",
     val defaultAiModelId: String = AgentModelOption.HYDROGEN.modelId,
-    val ttsSpeechRate: Float = 1.0f,
+    val ttsSpeechRate: Float = 0.86f,
     val videoSceneSeconds: Float = 4.2f,
     val videoFps: Int = 24,
     val audioBitrateKbps: Int = 96,
@@ -57,7 +57,15 @@ class AppSettingsStore(private val context: Context) {
             customPhotoPath = validPath,
             defaultAiModelId = prefs.getString(KEY_DEFAULT_AI_MODEL, AgentModelOption.HYDROGEN.modelId)
                 ?: AgentModelOption.HYDROGEN.modelId,
-            ttsSpeechRate = prefs.getFloat(KEY_TTS_RATE, 1.0f).coerceIn(0.5f, 2.0f),
+            ttsSpeechRate = if (prefs.getBoolean(KEY_TTS_CALM_DEFAULT_APPLIED, false)) {
+                prefs.getFloat(KEY_TTS_RATE, 0.86f).coerceIn(0.5f, 2.0f)
+            } else {
+                prefs.edit()
+                    .putFloat(KEY_TTS_RATE, 0.86f)
+                    .putBoolean(KEY_TTS_CALM_DEFAULT_APPLIED, true)
+                    .apply()
+                0.86f
+            },
             videoSceneSeconds = prefs.getFloat(KEY_VIDEO_SCENE_SEC, 4.2f).coerceIn(2.0f, 8.0f),
             videoFps = prefs.getInt(KEY_VIDEO_FPS, 24).let { if (it in listOf(12, 15, 24)) it else 24 },
             audioBitrateKbps = prefs.getInt(KEY_AUDIO_BITRATE, 96).let { if (it in listOf(64, 96, 192)) it else 96 },
@@ -95,6 +103,7 @@ class AppSettingsStore(private val context: Context) {
             .putString(KEY_CUSTOM_PHOTO_PATH, updated.customPhotoPath)
             .putString(KEY_DEFAULT_AI_MODEL, updated.defaultAiModelId)
             .putFloat(KEY_TTS_RATE, updated.ttsSpeechRate)
+            .putBoolean(KEY_TTS_CALM_DEFAULT_APPLIED, true)
             .putFloat(KEY_VIDEO_SCENE_SEC, updated.videoSceneSeconds)
             .putInt(KEY_VIDEO_FPS, updated.videoFps)
             .putInt(KEY_AUDIO_BITRATE, updated.audioBitrateKbps)
@@ -159,6 +168,7 @@ class AppSettingsStore(private val context: Context) {
         private const val KEY_CUSTOM_PHOTO_PATH = "custom_photo_path"
         private const val KEY_DEFAULT_AI_MODEL = "default_ai_model"
         private const val KEY_TTS_RATE = "tts_rate"
+        private const val KEY_TTS_CALM_DEFAULT_APPLIED = "tts_calm_default_applied_v1"
         private const val KEY_VIDEO_SCENE_SEC = "video_scene_sec"
         private const val KEY_VIDEO_FPS = "video_fps"
         private const val KEY_AUDIO_BITRATE = "audio_bitrate"

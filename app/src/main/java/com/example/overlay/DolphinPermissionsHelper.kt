@@ -189,6 +189,15 @@ object DolphinPermissionsHelper {
         }
     }
 
+    fun updateVoiceStateInOverlay(context: Context, listening: Boolean, transcript: String = "") {
+        val intent = Intent(context, DolphinOverlayService::class.java).apply {
+            action = DolphinOverlayService.ACTION_VOICE_STATE
+            putExtra(DolphinOverlayService.EXTRA_VOICE_LISTENING, listening)
+            putExtra(DolphinOverlayService.EXTRA_VOICE_TEXT, transcript)
+        }
+        runCatching { context.startService(intent) }
+    }
+
     fun showProactivePopup(context: Context, message: String) {
         startOverlay(context, initialMessage = message, expand = true)
     }

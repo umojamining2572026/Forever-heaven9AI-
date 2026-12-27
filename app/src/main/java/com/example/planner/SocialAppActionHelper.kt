@@ -174,7 +174,7 @@ object SocialAppActionHelper {
         var target = mainPart
             .replace(
                 Regex(
-                    """(?i)\b(please|tafadhali|ndagusaba|kora|go|genda|kuri|ku|on|via|using|with|kwa|na|wa|mu|muri|whatsapp|watsap|whatsap|wasap|ntelephone|ntelefone|nterefone|terefona|telefone|telephone|mumpamagarire|mpamagarire|hamagara|duhamagare|call|dial|ring|video|voice|audio|piga|mpigie|pigia|simu|andikira|rundikira|tuma|ujumbe|mwandikie|andikia|message|text|send|write|to|for|my|inshuti|umuntu)\b"""
+                    """(?i)\b(please|tafadhali|ndagusaba|kora|go|genda|kuri|ku|on|via|using|with|kwa|na|wa|mu|muri|yanje|yangu|yacu|yawe|uyu|uyo|nawe|mwijwi|whatsapp|watsap|whatsap|wasap|ntelephone|ntelefone|nterefone|terefona|telefone|telephone|mumpamagarire|mpamagarire|hamagara|duhamagare|call|dial|ring|video|voice|audio|piga|mpigie|pigia|simu|andikira|rundikira|tuma|ujumbe|mwandikie|andikia|message|text|send|write|to|for|my|inshuti|umuntu|open|fungura)\b"""
                 ),
                 " "
             )

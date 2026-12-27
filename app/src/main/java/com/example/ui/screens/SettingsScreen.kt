@@ -79,6 +79,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.ai.GeneratedImageAspect
+import com.example.audio.DolphinVoiceEngine
 import com.example.overlay.DolphinNotificationStore
 import com.example.overlay.DolphinPermissionsHelper
 import com.example.data.AgentModelOption
@@ -118,6 +119,12 @@ fun SettingsScreen(
     var canOverlay by remember { mutableStateOf(DolphinPermissionsHelper.canDrawOverlays(context)) }
     var notifAccess by remember { mutableStateOf(DolphinPermissionsHelper.isNotificationListenerEnabled(context)) }
     val overlayRunning by DolphinNotificationStore.overlayRunning.collectAsStateWithLifecycle()
+
+    val voiceEngine = remember(context) { DolphinVoiceEngine(context) }
+
+    DisposableEffect(voiceEngine) {
+        onDispose { voiceEngine.release() }
+    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -500,7 +507,7 @@ fun SettingsScreen(
                 SettingsSectionCard(
                     icon = Icons.AutoMirrored.Rounded.VolumeUp,
                     title = "Umuvuduko w'Ijwi (Soma)",
-                    subtitle = "Ongereza canke ugabanye uko AI isoma amajambo.",
+                    subtitle = "Ijwi ry'umukobwa risoma buhoro, ryitonze, kandi neza cane mu congereza no mu zindi ndimi.",
                 ) {
                     SpeedSliderRow(
                         label = "TTS Speech Rate",
@@ -510,6 +517,27 @@ fun SettingsScreen(
                         testTag = "tts_speed_slider",
                         onValueChange = { v -> onUpdateSettings { it.copy(ttsSpeechRate = v) } },
                     )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = {
+                            voiceEngine.speak(
+                                rawText = "Hello! I am speaking slowly and clearly in English, so every single word is easy to understand.",
+                                utteranceId = "settings_voice_preview",
+                                preferredLanguage = "en",
+                                speechRate = settings.ttsSpeechRate,
+                                pitch = DolphinVoiceEngine.DEFAULT_FEMALE_PITCH,
+                            )
+                        },
+                        modifier = Modifier.testTag("tts_preview_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                            contentDescription = "Umva ijwi",
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Umva ijwi (English)")
+                    }
                 }
             }
 
