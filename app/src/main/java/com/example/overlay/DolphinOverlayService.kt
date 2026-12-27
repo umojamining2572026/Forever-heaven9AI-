@@ -19,6 +19,8 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -28,8 +30,17 @@ import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.ai.AiImageGenerator
+import com.example.ai.ChatIntentDetector
+import com.example.ai.GeneratedImageAspect
+import com.example.ai.NewsAndMediaClient
 import com.example.ai.RenderBackendClient
 import com.example.data.AppSettingsStore
+import com.example.music.PhoneMusicRepository
+import com.example.planner.AppCommandLauncher
+import com.example.planner.PhoneSettingsController
+import com.example.planner.SocialAppActionHelper
+import com.example.social.SocialBackendClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -43,14 +54,19 @@ class DolphinOverlayService : Service() {
     private lateinit var windowManager: WindowManager
     private lateinit var settingsStore: AppSettingsStore
     private lateinit var backendClient: RenderBackendClient
+    private lateinit var imageGenerator: AiImageGenerator
+    private lateinit var newsClient: NewsAndMediaClient
+    private lateinit var socialClient: SocialBackendClient
 
     private var bubbleView: View? = null
     private var cardView: View? = null
     private var messageTextView: TextView? = null
+    private var actionBtnView: Button? = null
     private var replyInputView: EditText? = null
     private var sendBtnView: Button? = null
 
-    private var lastMessageText: String = "Mwaramutse Delphine! Ndi Dolphin AI — mbwira ico ushaka ko ngufasha ubu."
+    private var lastMessageText: String = "Mwaramutse! Ntegeka ico ushaka hano (settings, itara, volume, Wi-Fi, app, amakuru, ifoto...)."
+    private var lastActionUrl: String = ""
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -59,6 +75,9 @@ class DolphinOverlayService : Service() {
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         settingsStore = AppSettingsStore(applicationContext)
         backendClient = RenderBackendClient(settingsStore)
+        imageGenerator = AiImageGenerator(backendClient)
+        newsClient = NewsAndMediaClient(backendClient)
+        socialClient = SocialBackendClient(backendClient)
         ensureNotificationChannel()
         startForegroundSafe()
         DolphinNotificationStore.setOverlayRunning(true)
@@ -250,7 +269,7 @@ class DolphinOverlayService : Service() {
             gravity = Gravity.CENTER_VERTICAL
         }
         val title = TextView(this).apply {
-            text = "Dolphin AI · Proactive"
+            text = "Dolphin · Itegeko"
             setTextColor(Color.parseColor("#60A5FA"))
             textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
@@ -298,25 +317,58 @@ class DolphinOverlayService : Service() {
         card.addView(scroll)
         messageTextView = msgView
 
+        // Dynamic action button (shown when a news video / article link is returned)
+        val actionBtn = Button(this).apply {
+            text = "Reba Video / Soma"
+            setTextColor(Color.parseColor("#FFF8F3"))
+            textSize = 12f
+            visibility = if (lastActionUrl.isNotBlank()) View.VISIBLE else View.GONE
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(Color.parseColor("#1D4ED8"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(48),
+            ).apply { bottomMargin = dp(8) }
+            setOnClickListener {
+                if (lastActionUrl.isNotBlank()) {
+                    NewsAndMediaClient.openExternalUrl(this@DolphinOverlayService, lastActionUrl)
+                    removeCard()
+                }
+            }
+        }
+        card.addView(actionBtn)
+        actionBtnView = actionBtn
+
         // Reply input row
         val inputRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
         val replyInput = EditText(this).apply {
-            hint = "Ishura Dolphin AI..."
+            hint = "Tegeka ico ushaka (settings, app, ifoto...)"
             setHintTextColor(Color.parseColor("#C9ADA0"))
             setTextColor(Color.WHITE)
-            textSize = 14f
+            textSize = 13.5f
+            maxLines = 3
+            imeOptions = EditorInfo.IME_ACTION_SEND
             setPadding(dp(12), dp(10), dp(12), dp(10))
             background = GradientDrawable().apply {
                 cornerRadius = dp(12).toFloat()
                 setColor(Color.parseColor("#5D3324"))
             }
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_SEND) {
+                    val prompt = text?.toString()?.trim().orEmpty()
+                    if (prompt.isNotBlank()) sendQuickReply(prompt)
+                    true
+                } else false
+            }
         }
         val sendBtn = Button(this).apply {
-            text = "Ohereza"
+            text = "Kora"
             setTextColor(Color.parseColor("#FFF8F3"))
             textSize = 13f
             background = GradientDrawable().apply {
@@ -334,6 +386,15 @@ class DolphinOverlayService : Service() {
         inputRow.addView(replyInput)
         inputRow.addView(sendBtn)
         card.addView(inputRow)
+
+        val quickHint = TextView(this).apply {
+            text = "Itara · Volume · Umuco · Wi-Fi · Bluetooth · App · Amakuru · Ifoto"
+            setTextColor(Color.parseColor("#C9ADA0"))
+            textSize = 10.5f
+            setPadding(dp(2), dp(6), dp(2), 0)
+        }
+        card.addView(quickHint)
+
         replyInputView = replyInput
         sendBtnView = sendBtn
 
@@ -343,15 +404,128 @@ class DolphinOverlayService : Service() {
         }
     }
 
+    private fun updateBubbleReply(text: String, actionUrl: String = "") {
+        lastMessageText = text
+        lastActionUrl = actionUrl
+        messageTextView?.text = text
+        actionBtnView?.visibility = if (actionUrl.isNotBlank()) View.VISIBLE else View.GONE
+    }
+
+    private fun hideKeyboard(view: View?) {
+        if (view == null) return
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(view.windowToken, 0)
+        view.clearFocus()
+    }
+
     private fun sendQuickReply(prompt: String) {
         sendBtnView?.isEnabled = false
         replyInputView?.setText("")
+        hideKeyboard(replyInputView)
         val previousContext = lastMessageText
-        lastMessageText = "Dolphin AI iriko iriyumvira..."
-        messageTextView?.text = lastMessageText
+        updateBubbleReply("Ndiriko ndabikora...")
 
         serviceScope.launch {
             try {
+                // 1. Facebook news/updates & photo share guidance
+                if (SocialAppActionHelper.isFacebookNewsCommand(prompt)) {
+                    DolphinNotificationStore.hydrate(this@DolphinOverlayService)
+                    val fbNotifs = DolphinNotificationStore.notifications.value.filter {
+                        val key = it.appKey.lowercase()
+                        val pkg = it.packageName.lowercase()
+                        key == "facebook" || key == "messenger" || pkg.contains("facebook") || pkg.contains("orca")
+                    }.take(4)
+                    val sb = StringBuilder()
+                    val analytics = runCatching { socialClient.fetchFacebookAnalytics().getOrNull() }.getOrNull()
+                    if (analytics != null && analytics.connected) {
+                        sb.append("${analytics.pageName}: ${analytics.followers} followers · ${analytics.likes} likes.\n")
+                        analytics.recentPosts.take(2).forEach { post ->
+                            sb.append("• ${post.message.ifBlank { "Post" }.take(80)}\n")
+                        }
+                    }
+                    if (fbNotifs.isNotEmpty()) {
+                        fbNotifs.forEach { n ->
+                            sb.append("• ${n.senderTitle}: ${n.messageText.take(80)}\n")
+                        }
+                    } else if (sb.isEmpty()) {
+                        sb.append("Nta butumwa bushasha bwa Facebook bubitswe ubu. Ndagufunguriye Facebook!")
+                        SocialAppActionHelper.openFacebookApp(this@DolphinOverlayService)
+                    }
+                    updateBubbleReply(sb.toString().trim(), "https://m.facebook.com")
+                    return@launch
+                }
+
+                // 2. WhatsApp voice/video call, WhatsApp message, and phone call by contact name
+                val contactAction = SocialAppActionHelper.parseContactAction(prompt)
+                if (contactAction != null) {
+                    val callRes = SocialAppActionHelper.executeContactAction(this@DolphinOverlayService, contactAction)
+                    updateBubbleReply(callRes.replyText)
+                    return@launch
+                }
+
+                // 3. Device Settings, Hardware Controls & Dolphin In-App Settings
+                if (PhoneSettingsController.looksLikeSettingsCommand(prompt)) {
+                    val settingsRes = PhoneSettingsController.tryExecute(this@DolphinOverlayService, prompt, settingsStore)
+                    if (settingsRes != null) {
+                        updateBubbleReply(settingsRes.replyText, settingsRes.actionUrl)
+                        return@launch
+                    }
+                }
+
+                // 4. VidMate / Download, Installed Apps Launcher, Dialer, SMS, Camera, Apps List
+                val isDownload = AppCommandLauncher.isDownloadOrVidmateCommand(prompt)
+                if (isDownload || AppCommandLauncher.looksLikePhoneCommand(prompt)) {
+                    val cmdRes = AppCommandLauncher.tryExecutePhoneCommand(this@DolphinOverlayService, prompt)
+                    if (cmdRes != null) {
+                        updateBubbleReply(cmdRes.replyText)
+                        return@launch
+                    }
+                }
+
+                // 3. Natural-language Image Generation right from the floating bubble (saved to Gallery!)
+                val imgPrompt = ChatIntentDetector.extractImageGenerationPrompt(prompt)
+                if (imgPrompt != null) {
+                    updateBubbleReply("Ndiriko ndagukorera ifoto \"$imgPrompt\"...")
+                    val generated = imageGenerator.generateOrEditImage(
+                        context = this@DolphinOverlayService,
+                        prompt = imgPrompt,
+                        aspect = GeneratedImageAspect.entries.firstOrNull {
+                            it.wireValue == settingsStore.current().defaultImageAspect
+                        } ?: GeneratedImageAspect.SQUARE,
+                    )
+                    AiImageGenerator.saveToGallery(this@DolphinOverlayService, generated.filePath)
+                    updateBubbleReply("Ifoto yakozwe kandi yabitswe muri Gallery (Pictures/DolphinAI)! Fyonda 'App' kugira uyirabe neza.")
+                    return@launch
+                }
+
+                // 4. Music playback via YouTube search
+                val musicQuery = PhoneMusicRepository.extractMusicQuery(prompt)
+                if (musicQuery != null) {
+                    val opened = PhoneMusicRepository.openOnYouTube(this@DolphinOverlayService, musicQuery)
+                    updateBubbleReply(
+                        if (opened) "Nafunguye indirimbo \"$musicQuery\" kuri YouTube."
+                        else "Sinashoboye gufungura YouTube kuri \"$musicQuery\"."
+                    )
+                    return@launch
+                }
+
+                // 5. Live News with summary + Video/Article button
+                val newsQuery = ChatIntentDetector.extractNewsQuery(prompt)
+                if (newsQuery != null) {
+                    val newsRes = newsClient.fetchNewsWithMedia(
+                        query = newsQuery,
+                        preferredLanguage = settingsStore.current().appLanguage,
+                    )
+                    val firstUrl = newsRes.media.videoSearchUrl
+                        .ifBlank { newsRes.media.articles.firstOrNull()?.url.orEmpty() }
+                    updateBubbleReply(
+                        ChatIntentDetector.sanitizeHumanReply(newsRes.summary).take(600),
+                        firstUrl,
+                    )
+                    return@launch
+                }
+
+                // 6. Fast natural-language chat reply (never discloses being AI/bot)
                 val settings = settingsStore.current()
                 val langName = when (settings.appLanguage.lowercase()) {
                     "fr" -> "French"
@@ -364,19 +538,19 @@ class DolphinOverlayService : Service() {
                     payload = JSONObject().apply {
                         put("prompt", prompt)
                         put("model", settings.defaultAiModelId)
+                        put("isAutoReply", true)
                         put(
                             "systemPrompt",
                             "You are replying directly and warmly for Delphine. NEVER say you are an AI, bot, or language model. Reply briefly and helpfully in $langName. Previous context: ${previousContext.take(240)}"
                         )
                     },
                 )
-                val reply = RenderBackendClient.extractTextFromResponse(raw)
-                    .ifBlank { "Vyakiriwe." }
-                lastMessageText = reply
-                messageTextView?.text = reply
+                val reply = ChatIntentDetector.sanitizeHumanReply(
+                    RenderBackendClient.extractTextFromResponse(raw).ifBlank { "Vyakiriwe." }
+                )
+                updateBubbleReply(reply)
             } catch (e: Exception) {
-                lastMessageText = "Ikosa: ${e.localizedMessage ?: "Suza Render Backend URL muri Settings."}"
-                messageTextView?.text = lastMessageText
+                updateBubbleReply("Ikosa: ${e.localizedMessage ?: "Suzuma internet canke Settings."}")
             } finally {
                 sendBtnView?.isEnabled = true
             }
@@ -392,6 +566,7 @@ class DolphinOverlayService : Service() {
         cardView?.let { runCatching { windowManager.removeView(it) } }
         cardView = null
         messageTextView = null
+        actionBtnView = null
         replyInputView = null
         sendBtnView = null
     }

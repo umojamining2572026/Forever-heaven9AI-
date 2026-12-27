@@ -20,7 +20,9 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Contacts
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Security
@@ -49,6 +51,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -84,7 +88,10 @@ fun SocialControlCard(
     notificationAccessGranted: Boolean,
     overlayGranted: Boolean,
     batteryUnrestricted: Boolean = false,
+    contactsGranted: Boolean = false,
+    writeSettingsGranted: Boolean = false,
     installedAppsCount: Int = 0,
+    onRequestContactsPermission: () -> Unit = {},
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onShowMessage: (String) -> Unit,
 ) {
@@ -148,6 +155,20 @@ fun SocialControlCard(
                 granted = batteryUnrestricted,
                 buttonTag = "grant_battery_unrestricted_button",
                 onClick = { DolphinPermissionsHelper.openBatteryOptimizationSettings(context) },
+            )
+            PermissionRow(
+                icon = Icons.Rounded.Contacts,
+                title = "Contacts (Guhamagara kuri WhatsApp)",
+                granted = contactsGranted,
+                buttonTag = "grant_contacts_permission_button",
+                onClick = onRequestContactsPermission,
+            )
+            PermissionRow(
+                icon = Icons.Rounded.Brightness6,
+                title = "Guhindura Settings za Phone (Umuco / Volume)",
+                granted = writeSettingsGranted,
+                buttonTag = "grant_write_settings_button",
+                onClick = { DolphinPermissionsHelper.openSystemWriteSettings(context) },
             )
 
             // Installed phone apps launchable summary
@@ -322,7 +343,7 @@ fun SocialControlCard(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(
-                    text = "Icyitonderwa: Dolphin AI ikoresha Notification RemoteInput + WakeLock kugira yishure ubutumwa bwa buri kibazo ikurikira ivyo mwandikirana nawo muntu naho skrini yoba izimije (emera Battery Unrestricted hejuru). Ishobora kandi gufungura applications zose zo muri phone yawe no gutegura izina ry'ururirimbo muri clipboard/search kuri VidMate. Ku mvo z'umutekano, Android ntiyemerera app gufyonda buto ya Download ubwayo imbere muri VidMate utavyemeje.",
+                    text = "Icyitonderwa: Dolphin AI ikoresha Notification RemoteInput + WakeLock kugira yishure ubutumwa bwa buri kibazo naho skrini yoba izimije (emera Battery Unrestricted hejuru). Yisoma indimi 3: Ikirundi, English na Kiswahili. Irashobora guhamagara kuri WhatsApp izina uvuze, gufungura Facebook n'amakuru, no gufata ifoto ikayishira muri Facebook (kubera umutekano wa Meta/Android, ufyonda rimwe gusa kuri Confirm/Use as profile picture imbere muri Facebook).",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(10.dp),
@@ -387,6 +408,8 @@ fun SocialInboxNotificationRow(
     onShowMessage: (String) -> Unit,
 ) {
     val context = LocalContext.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     val canReplyNow = item.canDirectReply || DolphinNotificationStore.hasReplyHandle(item.id)
     var expanded by remember(item.id) { mutableStateOf(false) }
@@ -531,6 +554,8 @@ fun SocialInboxNotificationRow(
                     }
                     Button(
                         onClick = {
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
                             val sent = DolphinNotificationStore.sendDirectReply(
                                 context = context,
                                 notificationId = item.id,

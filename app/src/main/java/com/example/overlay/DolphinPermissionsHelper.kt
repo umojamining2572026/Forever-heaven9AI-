@@ -7,20 +7,96 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import android.widget.Toast
 
 object DolphinPermissionsHelper {
     fun canDrawOverlays(context: Context): Boolean = Settings.canDrawOverlays(context)
+
+    fun canWriteSystemSettings(context: Context): Boolean = Settings.System.canWrite(context)
 
     fun isIgnoringBatteryOptimizations(context: Context): Boolean {
         val pm = context.getSystemService(PowerManager::class.java) ?: return false
         return pm.isIgnoringBatteryOptimizations(context.packageName)
     }
 
+    /**
+     * Opens the official one-tap "Allow unrestricted battery" dialog first, then falls back cleanly
+     * through system battery list -> App Info -> Settings so it works across Samsung, Tecno, Infinix,
+     * Xiaomi, Pixel, and Android 7–16+.
+     */
     fun openBatteryOptimizationSettings(context: Context) {
-        val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (isIgnoringBatteryOptimizations(context)) {
+            Toast.makeText(
+                context,
+                "Byamaze kwemererwa (Battery Unrestricted)!",
+                Toast.LENGTH_SHORT,
+            ).show()
+            // Still let user inspect App Info if they tapped "Fungura"
+            openAppDetailsSettings(context)
+            return
         }
-        runCatching { context.startActivity(intent) }
+
+        val candidates = listOf(
+            Intent(
+                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Uri.parse("package:${context.packageName}"),
+            ),
+            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
+            Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:${context.packageName}"),
+            ),
+            Intent(Settings.ACTION_SETTINGS),
+        )
+
+        for ((index, intent) in candidates.withIndex()) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val ok = runCatching {
+                context.startActivity(intent)
+                true
+            }.getOrDefault(false)
+            if (ok) {
+                if (index >= 1) {
+                    Toast.makeText(
+                        context,
+                        "Toranya Dolphin AI → Battery → Unrestricted.",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+                return
+            }
+        }
+        Toast.makeText(
+            context,
+            "Fungura Settings → Apps → Dolphin AI → Battery → Unrestricted.",
+            Toast.LENGTH_LONG,
+        ).show()
+    }
+
+    fun openSystemWriteSettings(context: Context) {
+        val candidates = listOf(
+            Intent(
+                Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                Uri.parse("package:${context.packageName}"),
+            ),
+            Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:${context.packageName}"),
+            ),
+            Intent(Settings.ACTION_SETTINGS),
+        )
+        launchFirstAvailable(context, candidates)
+    }
+
+    fun openAppDetailsSettings(context: Context) {
+        val candidates = listOf(
+            Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:${context.packageName}"),
+            ),
+            Intent(Settings.ACTION_SETTINGS),
+        )
+        launchFirstAvailable(context, candidates)
     }
 
     fun isNotificationListenerEnabled(context: Context): Boolean {
@@ -33,20 +109,41 @@ object DolphinPermissionsHelper {
     }
 
     fun openOverlayPermissionSettings(context: Context) {
-        val intent = Intent(
-            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-            Uri.parse("package:${context.packageName}"),
-        ).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        runCatching { context.startActivity(intent) }
+        val candidates = listOf(
+            Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:${context.packageName}"),
+            ),
+            Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:${context.packageName}"),
+            ),
+            Intent(Settings.ACTION_SETTINGS),
+        )
+        launchFirstAvailable(context, candidates)
     }
 
     fun openNotificationListenerSettings(context: Context) {
-        val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val candidates = listOf(
+            Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS),
+            Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:${context.packageName}"),
+            ),
+            Intent(Settings.ACTION_SETTINGS),
+        )
+        launchFirstAvailable(context, candidates)
+    }
+
+    private fun launchFirstAvailable(context: Context, intents: List<Intent>) {
+        for (intent in intents) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val ok = runCatching {
+                context.startActivity(intent)
+                true
+            }.getOrDefault(false)
+            if (ok) return
         }
-        runCatching { context.startActivity(intent) }
     }
 
     fun startOverlay(context: Context, initialMessage: String? = null, expand: Boolean = true) {

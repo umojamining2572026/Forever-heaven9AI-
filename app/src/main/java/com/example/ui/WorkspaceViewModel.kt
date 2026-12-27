@@ -50,10 +50,14 @@ import com.example.music.DolphinMusicPlayer
 import com.example.music.MusicPlayerState
 import com.example.music.PhoneMusicRepository
 import com.example.music.PhoneSong
+import com.example.overlay.DolphinNotificationStore
 import com.example.planner.AppCommandLauncher
 import com.example.planner.DailyPlannerNotifications
 import com.example.planner.DailyPlannerScheduler
+import com.example.planner.ParsedContactAction
 import com.example.planner.PhoneActionLauncher
+import com.example.planner.PhoneSettingsController
+import com.example.planner.SocialAppActionHelper
 import com.example.social.SocialBackendClient
 import com.example.studio.CinematicMp4Renderer
 import com.example.studio.RogFilmConfig
@@ -128,6 +132,10 @@ class WorkspaceViewModel(
 
     private val _bannerMessage = MutableStateFlow<String?>(null)
     val bannerMessage: StateFlow<String?> = _bannerMessage.asStateFlow()
+
+    private var pendingContactAction: ParsedContactAction? = null
+    private val _requestContactsPermissionEvent = MutableStateFlow(0)
+    val requestContactsPermissionEvent: StateFlow<Int> = _requestContactsPermissionEvent.asStateFlow()
 
     private val _contactSearchState = MutableStateFlow<UiState<PhoneDirectoryEntry?>?>(null)
     val contactSearchState: StateFlow<UiState<PhoneDirectoryEntry?>?> = _contactSearchState.asStateFlow()
@@ -367,21 +375,25 @@ class WorkspaceViewModel(
         val text = rawPrompt.trim()
         if ((text.isEmpty() && attachmentUri == null) || _agentThinking.value) return
 
-        // Route natural-language image requests directly to image creation (e.g. "Nkorera ifoto mpagaze kumubumbe wisi")
-        val autoImagePrompt = ChatIntentDetector.extractImageGenerationPrompt(
-            rawText = text,
-            hasAttachment = attachmentUri != null,
-        )
-        if (autoImagePrompt != null) {
-            val defaultAspect = GeneratedImageAspect.entries.firstOrNull {
-                it.wireValue == appSettings.value.defaultImageAspect
-            } ?: GeneratedImageAspect.SQUARE
-            generateChatImage(
-                rawPrompt = autoImagePrompt,
-                aspect = defaultAspect,
-                sourceUri = attachmentUri,
+        // Check Facebook photo share/profile upload BEFORE image generation so attached or requested photos go straight to Facebook
+        val isFbPhotoShare = SocialAppActionHelper.isFacebookPhotoShareCommand(text)
+        if (!isFbPhotoShare) {
+            // Route natural-language image requests directly to image creation (e.g. "Nkorera ifoto mpagaze kumubumbe wisi")
+            val autoImagePrompt = ChatIntentDetector.extractImageGenerationPrompt(
+                rawText = text,
+                hasAttachment = attachmentUri != null,
             )
-            return
+            if (autoImagePrompt != null) {
+                val defaultAspect = GeneratedImageAspect.entries.firstOrNull {
+                    it.wireValue == appSettings.value.defaultImageAspect
+                } ?: GeneratedImageAspect.SQUARE
+                generateChatImage(
+                    rawPrompt = autoImagePrompt,
+                    aspect = defaultAspect,
+                    sourceUri = attachmentUri,
+                )
+                return
+            }
         }
 
         viewModelScope.launch {
@@ -405,18 +417,27 @@ class WorkspaceViewModel(
                 _activeConversationId.value = targetConvId
             }
 
-            val isDownloadFirst = attachmentUri == null && AppCommandLauncher.isDownloadOrVidmateCommand(text)
-            val musicQuery = if (attachmentUri == null && !isDownloadFirst) {
+            val isFbNews = attachmentUri == null && !isFbPhotoShare &&
+                SocialAppActionHelper.isFacebookNewsCommand(text)
+            val contactAction = if (attachmentUri == null && !isFbPhotoShare && !isFbNews) {
+                SocialAppActionHelper.parseContactAction(text)
+            } else null
+            val isDownloadFirst = attachmentUri == null && !isFbPhotoShare && !isFbNews && contactAction == null &&
+                AppCommandLauncher.isDownloadOrVidmateCommand(text)
+            val isSettingsCmd = attachmentUri == null && !isFbPhotoShare && !isFbNews && contactAction == null && !isDownloadFirst &&
+                PhoneSettingsController.looksLikeSettingsCommand(text)
+            val musicQuery = if (attachmentUri == null && !isFbPhotoShare && !isFbNews && contactAction == null && !isDownloadFirst && !isSettingsCmd) {
                 PhoneMusicRepository.extractMusicQuery(text)
             } else null
-            val isPhoneCommand = attachmentUri == null && musicQuery == null &&
-                (isDownloadFirst || AppCommandLauncher.looksLikePhoneCommand(text))
-            val newsQuery = if (attachmentUri == null && musicQuery == null && !isPhoneCommand) {
+            val isPhoneCommand = attachmentUri == null && !isFbPhotoShare && !isFbNews && contactAction == null && musicQuery == null &&
+                (isDownloadFirst || isSettingsCmd || AppCommandLauncher.looksLikePhoneCommand(text))
+            val newsQuery = if (attachmentUri == null && !isFbPhotoShare && !isFbNews && contactAction == null && musicQuery == null && !isPhoneCommand) {
                 ChatIntentDetector.extractNewsQuery(text)
             } else null
 
             val online = isOnline.value
-            val msgStatus = if (online || musicQuery != null || isPhoneCommand) "sent" else "queued_offline"
+            val handledLocally = isFbPhotoShare || isFbNews || contactAction != null || musicQuery != null || isPhoneCommand
+            val msgStatus = if (online || handledLocally) "sent" else "queued_offline"
             val existingHistory = (activeMessages.value as? UiState.Success)?.data.orEmpty()
             val updateTitle = if (isNewConv || existingHistory.isEmpty()) displayPrompt.take(44) else null
 
@@ -429,6 +450,61 @@ class WorkspaceViewModel(
             ).getOrElse { e ->
                 _bannerMessage.value = e.localizedMessage ?: "Failed to save message."
                 return@launch
+            }
+
+            if (isFbPhotoShare) {
+                val replyText = if (attachmentUri != null) {
+                    val res = SocialAppActionHelper.sharePhotoToFacebook(appContext, attachmentUri, "")
+                    _bannerMessage.value = res.replyText.take(120)
+                    res.replyText
+                } else {
+                    "Fyonda akamenyetso k'ifoto (Gallery) hepfo utore ifoto ushaka, hama wongere uvuge ngo \"ukira iyi foto uyishire kuri Facebook / profile\"."
+                }
+                repository.addAiMessage(
+                    conversationId = targetConvId,
+                    role = "assistant",
+                    text = replyText,
+                    status = "delivered",
+                    model = "Dolphin Social",
+                )
+                return@launch
+            }
+
+            if (isFbNews) {
+                handleFacebookNewsCommand(targetConvId, online)
+                return@launch
+            }
+
+            if (contactAction != null) {
+                val res = SocialAppActionHelper.executeContactAction(appContext, contactAction)
+                if (res.needsContactsPermission) {
+                    pendingContactAction = contactAction
+                    _requestContactsPermissionEvent.value += 1
+                }
+                _bannerMessage.value = res.replyText.take(120)
+                repository.addAiMessage(
+                    conversationId = targetConvId,
+                    role = "assistant",
+                    text = res.replyText,
+                    status = "delivered",
+                    model = "Dolphin Call",
+                )
+                return@launch
+            }
+
+            if (isSettingsCmd) {
+                val settingsResult = PhoneSettingsController.tryExecute(appContext, text, appSettingsStore)
+                if (settingsResult != null) {
+                    _bannerMessage.value = settingsResult.replyText.take(120)
+                    repository.addAiMessage(
+                        conversationId = targetConvId,
+                        role = "assistant",
+                        text = settingsResult.replyText,
+                        status = "delivered",
+                        model = "Dolphin Settings",
+                    )
+                    return@launch
+                }
             }
 
             if (isDownloadFirst || (attachmentUri == null && musicQuery == null && isPhoneCommand)) {
@@ -469,6 +545,93 @@ class WorkspaceViewModel(
                 userMessageId = userMsgId,
                 attachedImage = attachedBitmap,
             )
+        }
+    }
+
+    fun onContactsPermissionResult(granted: Boolean) {
+        val pending = pendingContactAction
+        pendingContactAction = null
+        if (!granted) {
+            _bannerMessage.value = "Uruhusha rwa Contacts rwanse. Urashobora kurwemerera muri Social tab."
+            return
+        }
+        if (pending == null) {
+            _bannerMessage.value = "Uruhusha rwa Contacts rwemerewe!"
+            return
+        }
+        viewModelScope.launch {
+            val res = SocialAppActionHelper.executeContactAction(appContext, pending)
+            _bannerMessage.value = res.replyText.take(120)
+            val convId = _activeConversationId.value
+            if (!convId.isNullOrBlank()) {
+                repository.addAiMessage(
+                    conversationId = convId,
+                    role = "assistant",
+                    text = res.replyText,
+                    status = "delivered",
+                    model = "Dolphin Call",
+                )
+            }
+        }
+    }
+
+    private fun handleFacebookNewsCommand(
+        conversationId: String,
+        online: Boolean,
+    ) {
+        viewModelScope.launch {
+            _agentThinking.value = true
+            try {
+                DolphinNotificationStore.hydrate(appContext)
+                val fbNotifs = DolphinNotificationStore.notifications.value.filter {
+                    val key = it.appKey.lowercase()
+                    val pkg = it.packageName.lowercase()
+                    key == "facebook" || key == "messenger" || pkg.contains("facebook") || pkg.contains("orca")
+                }.take(6)
+
+                val sb = StringBuilder()
+                if (online) {
+                    val analytics = socialClient.fetchFacebookAnalytics().getOrNull()
+                    if (analytics != null && analytics.connected) {
+                        sb.append("Amakuru yo kuri paji yawe ya Facebook **${analytics.pageName}** (${analytics.followers} followers, ${analytics.likes} likes, ${analytics.comments} comments, ${analytics.shares} shares):\n")
+                        if (analytics.recentPosts.isNotEmpty()) {
+                            analytics.recentPosts.take(4).forEachIndexed { idx, post ->
+                                val preview = post.message.ifBlank { "(Post/Video)" }.take(120)
+                                sb.append("${idx + 1}. $preview — Likes: ${post.likes}, Comments: ${post.comments}\n")
+                            }
+                        } else {
+                            sb.append("• Nta posts nshasha zihari ubu.\n")
+                        }
+                        sb.append("\n")
+                    }
+                }
+
+                var openedFb = false
+                if (fbNotifs.isNotEmpty()) {
+                    sb.append("Ubutumwa n'amakuru bishasha vyinjiye kuri Facebook / Messenger:\n")
+                    fbNotifs.forEachIndexed { idx, n ->
+                        sb.append("${idx + 1}. **${n.senderTitle}** (${n.appLabel}): ${n.messageText.take(120)}\n")
+                    }
+                } else if (sb.isEmpty()) {
+                    sb.append("Sinabonye ubutumwa bushasha bwa Facebook mu vyinjiye kuri iyi telefone ubu (canke paji ntirahuza na server). Ndagufunguriye Facebook kugira uyirabe neza!")
+                    SocialAppActionHelper.openFacebookApp(appContext)
+                    openedFb = true
+                }
+
+                if (!openedFb && fbNotifs.isEmpty()) {
+                    SocialAppActionHelper.openFacebookApp(appContext)
+                }
+
+                repository.addAiMessage(
+                    conversationId = conversationId,
+                    role = "assistant",
+                    text = sb.toString().trim(),
+                    status = "delivered",
+                    model = "Dolphin Social",
+                )
+            } finally {
+                _agentThinking.value = false
+            }
         }
     }
 
@@ -615,13 +778,13 @@ class WorkspaceViewModel(
                 Log.e(TAG, "AI image generation failed", e)
                 val rawErr = e.localizedMessage ?: e.message ?: "Unknown error"
                 val lower = rawErr.lowercase()
-                val hint = if (
+                val hint = when {
+                    "gemini-2.5-flash-image-preview" in lower || ("404" in lower && "not_found" in lower) ->
+                        " (Server ya Render iracakoresha modele ya kera. Kora Sync to GitHub hama ukore Deploy kuri Render, kandi ushiremo APK nshasha.)"
                     "quota" in lower || "billing" in lower || "429" in lower ||
-                    "permission" in lower || "api_key" in lower || "render backend" in lower
-                ) {
-                    " (Suza Render Backend URL muri Settings hamwe na GEMINI_API_KEY kuri server yawe.)"
-                } else {
-                    ""
+                        "permission" in lower || "api_key" in lower || "render backend" in lower ->
+                        " (Suzuma Render Backend URL muri Settings hamwe na GEMINI_API_KEY kuri server yawe.)"
+                    else -> ""
                 }
                 repository.addAiMessage(
                     conversationId = targetConvId,

@@ -378,16 +378,13 @@ async function callGeminiGenerateContent(
   isImageRequest = false,
   timeoutMs?: number
 ): Promise<{ data: any; modelUsed: string }> {
-  const baseCandidates = isImageRequest
-    ? Array.from(new Set([primaryModel, ...IMAGE_MODEL_FALLBACK_CHAIN]))
-    : Array.from(new Set([primaryModel, ...TEXT_MODEL_FALLBACK_CHAIN])).slice(0, 3);
-  const discovered = isImageRequest ? await discoverImageModelsFromApi() : [];
   const candidates = isImageRequest
-    ? Array.from(new Set([...baseCandidates, ...discovered])).slice(0, 6)
-    : baseCandidates;
+    ? Array.from(new Set([primaryModel, ...IMAGE_MODEL_FALLBACK_CHAIN])).slice(0, 6)
+    : Array.from(new Set([primaryModel, ...TEXT_MODEL_FALLBACK_CHAIN])).slice(0, 3);
 
   const effectiveTimeout = timeoutMs ?? (isImageRequest ? 35000 : 14000);
   let lastError: Error = new Error("All Gemini models failed to respond.");
+  let sawNotFound = false;
 
   for (let i = 0; i < candidates.length; i++) {
     const model = candidates[i];
@@ -425,6 +422,7 @@ async function callGeminiGenerateContent(
 
         // Skip immediately to the next fallback model if this model is unavailable
         if (res.status === 404) {
+          sawNotFound = true;
           console.warn(`Gemini model unavailable (404): ${model}; trying next fallback.`);
           break;
         }
@@ -454,6 +452,22 @@ async function callGeminiGenerateContent(
           `Gemini error on ${model} (attempt ${attempt}/${maxAttempts}): ${lastError.message}`
         );
         if (attempt < maxAttempts) continue;
+      }
+    }
+  }
+
+  if (isImageRequest && sawNotFound) {
+    const discovered = (await discoverImageModelsFromApi()).filter((m) => !candidates.includes(m));
+    for (const model of discovered.slice(0, 3)) {
+      try {
+        const res = await fetchGeminiOnce(model, body, effectiveTimeout);
+        if (res.ok) {
+          addLog("system", `Image model auto-discovered: ${model}`, "info");
+          return { data: JSON.parse(res.text), modelUsed: model };
+        }
+        lastError = new Error(`Gemini API HTTP ${res.status} (${model}): ${res.text.slice(0, 320)}`);
+      } catch (err: any) {
+        lastError = new Error(err?.name === "AbortError" ? `Gemini timeout (${model})` : (err?.message || String(err)));
       }
     }
   }

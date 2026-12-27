@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.Manifest
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -36,6 +37,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
@@ -85,9 +88,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -138,8 +144,12 @@ fun ConsoleTab(
     onSendPrompt: (String, Uri?) -> Unit,
     onGenerateImage: (String, GeneratedImageAspect, Uri?, String?) -> Unit = { _, _, _, _ -> },
     onSaveImageToGallery: (String) -> Unit = {},
+    requestContactsEvent: Int = 0,
+    onContactsPermissionResult: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
     var input by remember { mutableStateOf("") }
     var attachedImageUri by remember { mutableStateOf<Uri?>(null) }
     var editSourceFilePath by remember { mutableStateOf<String?>(null) }
@@ -171,6 +181,18 @@ fun ConsoleTab(
         if (uri != null) {
             attachedImageUri = uri
             editSourceFilePath = null
+        }
+    }
+
+    val contactsPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        onContactsPermissionResult(granted)
+    }
+
+    LaunchedEffect(requestContactsEvent) {
+        if (requestContactsEvent > 0) {
+            contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
         }
     }
 
@@ -632,9 +654,20 @@ fun ConsoleTab(
                     }
                     IconButton(
                         onClick = {
+                            val speechLang = when (preferredLanguage.lowercase(Locale.ROOT)) {
+                                "sw" -> "sw-KE"
+                                "fr" -> "fr-FR"
+                                "en" -> "en-US"
+                                else -> null
+                            }
                             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                                putExtra(RecognizerIntent.EXTRA_PROMPT, "Vuga ikibazo cawe...")
+                                putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, false)
+                                if (speechLang != null) {
+                                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, speechLang)
+                                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, speechLang)
+                                }
+                                putExtra(RecognizerIntent.EXTRA_PROMPT, "Vuga / Speak / Ongea...")
                             }
                             runCatching { speechLauncher.launch(intent) }
                         },
@@ -676,6 +709,29 @@ fun ConsoleTab(
                     verticalAlignment = Alignment.Bottom,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    val busy = agentThinking || imageGenerating
+                    val canSend = (input.isNotBlank() || hasAttachment) && !busy
+                    val submitPrompt = {
+                        if (canSend) {
+                            val prompt = input
+                            val photoUri = attachedImageUri
+                            val photoFile = editSourceFilePath
+                            val ratio = selectedAspect
+                            val generateMode = imageMode
+                            input = ""
+                            attachedImageUri = null
+                            editSourceFilePath = null
+                            imageMode = false
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
+                            if (generateMode) {
+                                onGenerateImage(prompt, ratio, photoUri, photoFile)
+                            } else {
+                                onSendPrompt(prompt, photoUri)
+                            }
+                        }
+                    }
+
                     OutlinedTextField(
                         value = input,
                         onValueChange = { input = it },
@@ -692,6 +748,8 @@ fun ConsoleTab(
                             )
                         },
                         maxLines = 4,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { submitPrompt() }),
                         shape = RoundedCornerShape(16.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = if (imageMode) Cyan400 else Sapphire400,
@@ -704,8 +762,6 @@ fun ConsoleTab(
                             .testTag("console_prompt_input"),
                     )
 
-                    val busy = agentThinking || imageGenerating
-                    val canSend = (input.isNotBlank() || hasAttachment) && !busy
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = when {
@@ -715,22 +771,7 @@ fun ConsoleTab(
                         },
                         modifier = Modifier
                             .size(52.dp)
-                            .clickable(enabled = canSend) {
-                                val prompt = input
-                                val photoUri = attachedImageUri
-                                val photoFile = editSourceFilePath
-                                val ratio = selectedAspect
-                                val generateMode = imageMode
-                                input = ""
-                                attachedImageUri = null
-                                editSourceFilePath = null
-                                imageMode = false
-                                if (generateMode) {
-                                    onGenerateImage(prompt, ratio, photoUri, photoFile)
-                                } else {
-                                    onSendPrompt(prompt, photoUri)
-                                }
-                            }
+                            .clickable(enabled = canSend) { submitPrompt() }
                             .testTag("console_send_button"),
                     ) {
                         Box(contentAlignment = Alignment.Center) {

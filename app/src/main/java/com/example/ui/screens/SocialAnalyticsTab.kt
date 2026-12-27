@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.Manifest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -59,6 +62,7 @@ import com.example.data.AppSettings
 import com.example.overlay.DolphinNotificationStore
 import com.example.overlay.DolphinPermissionsHelper
 import com.example.planner.AppCommandLauncher
+import com.example.planner.SocialAppActionHelper
 import com.example.social.AdminDashboardSnapshot
 import com.example.social.FacebookAnalytics
 import com.example.social.FacebookPageStatus
@@ -98,8 +102,24 @@ fun SocialAnalyticsTab(
     var batteryUnrestricted by remember {
         mutableStateOf(DolphinPermissionsHelper.isIgnoringBatteryOptimizations(context))
     }
+    var contactsGranted by remember {
+        mutableStateOf(SocialAppActionHelper.hasContactsPermission(context))
+    }
+    var writeSettingsGranted by remember {
+        mutableStateOf(DolphinPermissionsHelper.canWriteSystemSettings(context))
+    }
     var installedAppsCount by remember {
         mutableStateOf(AppCommandLauncher.listInstalledApps(context).size)
+    }
+
+    val contactsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        contactsGranted = granted
+        onShowMessage(
+            if (granted) "Uruhusha rwa Contacts rwemerewe!"
+            else "Uruhusha rwa Contacts rwanse."
+        )
     }
 
     DisposableEffect(lifecycleOwner, context) {
@@ -108,6 +128,8 @@ fun SocialAnalyticsTab(
                 notificationAccessGranted = DolphinPermissionsHelper.isNotificationListenerEnabled(context)
                 overlayGranted = DolphinPermissionsHelper.canDrawOverlays(context)
                 batteryUnrestricted = DolphinPermissionsHelper.isIgnoringBatteryOptimizations(context)
+                contactsGranted = SocialAppActionHelper.hasContactsPermission(context)
+                writeSettingsGranted = DolphinPermissionsHelper.canWriteSystemSettings(context)
                 installedAppsCount = AppCommandLauncher.listInstalledApps(context).size
             }
         }
@@ -175,7 +197,16 @@ fun SocialAnalyticsTab(
                 notificationAccessGranted = notificationAccessGranted,
                 overlayGranted = overlayGranted,
                 batteryUnrestricted = batteryUnrestricted,
+                contactsGranted = contactsGranted,
+                writeSettingsGranted = writeSettingsGranted,
                 installedAppsCount = installedAppsCount,
+                onRequestContactsPermission = {
+                    if (contactsGranted) {
+                        onShowMessage("Uruhusha rwa Contacts rwamaze kwemererwa!")
+                    } else {
+                        contactsLauncher.launch(Manifest.permission.READ_CONTACTS)
+                    }
+                },
                 onUpdateSettings = onUpdateSettings,
                 onShowMessage = onShowMessage,
             )

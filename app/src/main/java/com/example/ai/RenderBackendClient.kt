@@ -160,6 +160,8 @@ class RenderBackendClient(
             connectTimeout = DEFAULT_CONNECT_TIMEOUT_MS
             readTimeout = IMAGE_READ_TIMEOUT_MS
             instanceFollowRedirects = true
+            setRequestProperty("User-Agent", "DolphinApp/1.0 (Android)")
+            setRequestProperty("Accept", "image/*")
         }
         try {
             val status = conn.responseCode

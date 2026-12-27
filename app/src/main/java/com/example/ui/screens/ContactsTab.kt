@@ -23,6 +23,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
@@ -49,8 +51,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -444,6 +449,8 @@ private fun DirectChatThreadView(
     val peerName = chat.peerName.ifBlank { "Contact" }
     val peerPhone = chat.peerPhone
     val messages = (messagesState as? UiState.Success)?.data.orEmpty()
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
     var input by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
 
@@ -550,11 +557,23 @@ private fun DirectChatThreadView(
                 verticalAlignment = Alignment.Bottom,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                val canSend = input.isNotBlank()
+                val submitDirect = {
+                    if (canSend) {
+                        val text = input
+                        input = ""
+                        focusManager.clearFocus()
+                        keyboardController?.hide()
+                        onSend(text)
+                    }
+                }
                 OutlinedTextField(
                     value = input,
                     onValueChange = { input = it },
                     placeholder = { Text("Write a note or message (saved locally)...") },
                     maxLines = 4,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { submitDirect() }),
                     shape = RoundedCornerShape(16.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = Emerald400,
@@ -566,17 +585,12 @@ private fun DirectChatThreadView(
                         .weight(1f)
                         .testTag("direct_message_input"),
                 )
-                val canSend = input.isNotBlank()
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = if (canSend) Emerald500 else Obsidian800,
                     modifier = Modifier
                         .size(52.dp)
-                        .clickable(enabled = canSend) {
-                            val text = input
-                            input = ""
-                            onSend(text)
-                        }
+                        .clickable(enabled = canSend) { submitDirect() }
                         .testTag("direct_message_send_button"),
                 ) {
                     Box(contentAlignment = Alignment.Center) {

@@ -179,6 +179,7 @@ fun MainWorkspaceScreen(
     val backendTestStatus by viewModel.backendTestStatus.collectAsStateWithLifecycle()
     val backendTesting by viewModel.backendTesting.collectAsStateWithLifecycle()
     val bannerMessage by viewModel.bannerMessage.collectAsStateWithLifecycle()
+    val requestContactsEvent by viewModel.requestContactsPermissionEvent.collectAsStateWithLifecycle()
     val learningState by viewModel.learningState.collectAsStateWithLifecycle()
     val learningLessonLoading by viewModel.learningLessonLoading.collectAsStateWithLifecycle()
     val learningQuizLoading by viewModel.learningQuizLoading.collectAsStateWithLifecycle()
@@ -462,6 +463,8 @@ fun MainWorkspaceScreen(
                             onSendPrompt = viewModel::sendAiPrompt,
                             onGenerateImage = viewModel::generateChatImage,
                             onSaveImageToGallery = viewModel::saveGeneratedImageToGallery,
+                            requestContactsEvent = requestContactsEvent,
+                            onContactsPermissionResult = viewModel::onContactsPermissionResult,
                         )
 
                         WorkspaceTab.STUDIO -> Column(modifier = Modifier.fillMaxSize()) {
