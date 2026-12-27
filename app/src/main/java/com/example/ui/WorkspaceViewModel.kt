@@ -52,6 +52,7 @@ import com.example.planner.DailyPlannerScheduler
 import com.example.planner.PhoneActionLauncher
 import com.example.social.SocialBackendClient
 import com.example.studio.CinematicMp4Renderer
+import com.example.studio.RogFilmConfig
 import com.example.studio.SoundtrackMood
 import com.example.studio.StoryMovieAgent
 import com.example.studio.VideoAspectPreset
@@ -913,11 +914,13 @@ class WorkspaceViewModel(
         photoUris: List<Uri> = emptyList(),
         aspectPreset: VideoAspectPreset = VideoAspectPreset.CINEMA_16_9,
         soundtrackMood: SoundtrackMood = SoundtrackMood.EPIC_DRAMA,
+        rogConfig: RogFilmConfig = RogFilmConfig(),
     ) {
         val cleaned = storyPrompt.trim()
         if ((cleaned.isEmpty() && photoUris.isEmpty()) || _studioPipeline.value.active) return
-        val directorName = (userProfile.value as? UiState.Success)?.data?.displayName
-            ?.trim()?.ifBlank { "Delphine" } ?: "Delphine"
+        val directorName = rogConfig.directorName.trim().ifBlank {
+            (userProfile.value as? UiState.Success)?.data?.displayName?.trim().orEmpty().ifBlank { "Delphine" }
+        }
 
         viewModelScope.launch {
             val projectId = "film_${UUID.randomUUID().toString().take(10)}"
@@ -953,6 +956,9 @@ class WorkspaceViewModel(
                                 story = cleaned,
                                 style = style,
                                 photoPaths = savedPaths,
+                                language = rogConfig.language.wireValue,
+                                directorName = directorName,
+                                characters = rogConfig.characters,
                             )
                         } catch (e: CancellationException) {
                             throw e
@@ -964,9 +970,10 @@ class WorkspaceViewModel(
                         buildOfflinePhotoScript(cleaned, savedPaths)
                     }
 
+                    val filmTitle = rogConfig.title.trim().ifBlank { script.title }
                     val workingProject = StoryProject(
                         id = projectId,
-                        title = script.title,
+                        title = filmTitle,
                         storyPrompt = cleaned,
                         style = style,
                         caption = script.caption,
@@ -987,6 +994,8 @@ class WorkspaceViewModel(
                         aspectPreset = aspectPreset,
                         soundtrackMood = soundtrackMood,
                         directorName = directorName,
+                        showRogWatermark = rogConfig.showRogWatermark,
+                        showSubtitles = rogConfig.showSubtitles,
                         onProgress = { pct ->
                             val label = when {
                                 pct < 0.88f -> "Iriko irakora Filme HD (${(pct * 100).toInt()}%)..."
@@ -1022,10 +1031,17 @@ class WorkspaceViewModel(
                     return@launch
                 }
 
-                val script = storyMovieAgent.generateScreenplay(cleaned, style)
+                val script = storyMovieAgent.generateScreenplay(
+                    story = cleaned,
+                    style = style,
+                    language = rogConfig.language.wireValue,
+                    directorName = directorName,
+                    characters = rogConfig.characters,
+                )
+                val filmTitle = rogConfig.title.trim().ifBlank { script.title }
                 var workingProject = StoryProject(
                     id = projectId,
-                    title = script.title,
+                    title = filmTitle,
                     storyPrompt = cleaned,
                     style = style,
                     caption = script.caption,
@@ -1102,6 +1118,8 @@ class WorkspaceViewModel(
                     aspectPreset = aspectPreset,
                     soundtrackMood = soundtrackMood,
                     directorName = directorName,
+                    showRogWatermark = rogConfig.showRogWatermark,
+                    showSubtitles = rogConfig.showSubtitles,
                     onProgress = { renderPct ->
                         val label = when {
                             renderPct < 0.88f -> "Iriko irakora Filme HD (${(renderPct * 100).toInt()}%)..."
@@ -1306,6 +1324,14 @@ class WorkspaceViewModel(
                     errorMessage = e.localizedMessage ?: "Vyaranse gukora MP4.",
                 )
             }
+        }
+    }
+
+    fun updateAndRerenderProject(updated: StoryProject) {
+        if (_studioPipeline.value.active) return
+        viewModelScope.launch {
+            repository.saveStoryProject(updated.copy(status = StoryProjectStatus.RENDERING_MP4.wireValue))
+            renderExistingProjectMp4(updated)
         }
     }
 

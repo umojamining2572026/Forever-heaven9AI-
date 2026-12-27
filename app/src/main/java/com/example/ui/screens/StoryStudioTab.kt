@@ -77,6 +77,7 @@ import com.example.R
 import com.example.data.StoryProject
 import com.example.data.StoryProjectStatus
 import com.example.data.UiState
+import com.example.studio.RogFilmConfig
 import com.example.studio.SoundtrackMood
 import com.example.studio.StoryShareHelper
 import com.example.studio.VideoAspectPreset
@@ -116,9 +117,10 @@ data class StudioPipelineState(
 fun StoryStudioTab(
     projectsState: UiState<List<StoryProject>>,
     pipelineState: StudioPipelineState,
-    onCreateFilm: (String, String, List<Uri>, VideoAspectPreset, SoundtrackMood) -> Unit,
+    onCreateFilm: (String, String, List<Uri>, VideoAspectPreset, SoundtrackMood, RogFilmConfig) -> Unit,
     onAttachPhotosAndRender: (StoryProject, List<Uri>) -> Unit,
     onRenderProjectMp4: (StoryProject) -> Unit,
+    onEditAndRerenderProject: (StoryProject) -> Unit = {},
     onUpdateStats: (String, Int, Int, String) -> Unit,
     onDeleteProject: (String) -> Unit,
     onClearError: () -> Unit,
@@ -129,8 +131,11 @@ fun StoryStudioTab(
     var selectedAspect by remember { mutableStateOf(VideoAspectPreset.CINEMA_16_9) }
     var selectedMood by remember { mutableStateOf(SoundtrackMood.EPIC_DRAMA) }
     var selectedPhotoUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var rogConfig by remember { mutableStateOf(RogFilmConfig()) }
     var pendingAttachProject by remember { mutableStateOf<StoryProject?>(null) }
     var editingStatsProject by remember { mutableStateOf<StoryProject?>(null) }
+    var editingFilmProject by remember { mutableStateOf<StoryProject?>(null) }
+    var publishingProject by remember { mutableStateOf<StoryProject?>(null) }
 
     val createPhotoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(6),
@@ -158,7 +163,34 @@ fun StoryStudioTab(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // Film Studio Creator Hero Card
+        // ROG AI Film Studio Guided 10-Step Creator
+        item {
+            RogFilmWizardCard(
+                storyInput = storyInput,
+                onStoryChange = { storyInput = it },
+                selectedStyle = selectedStyle,
+                onStyleChange = { selectedStyle = it },
+                selectedAspect = selectedAspect,
+                onAspectChange = { selectedAspect = it },
+                selectedMood = selectedMood,
+                onMoodChange = { selectedMood = it },
+                selectedPhotoUris = selectedPhotoUris,
+                onPickPhotos = {
+                    createPhotoPicker.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
+                onRemovePhoto = { uri -> selectedPhotoUris = selectedPhotoUris.filterNot { it == uri } },
+                rogConfig = rogConfig,
+                onRogConfigChange = { rogConfig = it },
+                pipelineState = pipelineState,
+                onGenerateFilm = {
+                    onCreateFilm(storyInput, selectedStyle, selectedPhotoUris, selectedAspect, selectedMood, rogConfig)
+                },
+            )
+        }
+
+        // Film Studio Creator Hero Card (Classic Quick Creator)
         item {
             Box(
                 modifier = Modifier
@@ -423,7 +455,7 @@ fun StoryStudioTab(
                             val prompt = storyInput.trim()
                             if (prompt.isNotEmpty() || selectedPhotoUris.isNotEmpty()) {
                                 val chosen = selectedPhotoUris
-                                onCreateFilm(prompt, selectedStyle, chosen, selectedAspect, selectedMood)
+                                onCreateFilm(prompt, selectedStyle, chosen, selectedAspect, selectedMood, rogConfig)
                                 storyInput = ""
                                 selectedPhotoUris = emptyList()
                             }
@@ -592,7 +624,7 @@ fun StoryStudioTab(
                             project = project,
                             busy = pipelineState.active,
                             onPlay = { StoryShareHelper.playMovie(context, project) },
-                            onShare = { StoryShareHelper.shareMovie(context, project) },
+                            onShare = { publishingProject = project },
                             onAttachGallery = {
                                 pendingAttachProject = project
                                 attachPhotoPicker.launch(
@@ -601,6 +633,7 @@ fun StoryStudioTab(
                             },
                             onRenderMp4 = { onRenderProjectMp4(project) },
                             onEditStats = { editingStatsProject = project },
+                            onEditFilm = { editingFilmProject = project },
                             onDelete = { onDeleteProject(project.id) },
                         )
                     }
@@ -619,6 +652,29 @@ fun StoryStudioTab(
             },
         )
     }
+
+    editingFilmProject?.let { project ->
+        RogEditFilmDialog(
+            project = project,
+            onDismiss = { editingFilmProject = null },
+            onSaveAndRerender = { updated ->
+                editingFilmProject = null
+                onEditAndRerenderProject(updated)
+            },
+        )
+    }
+
+    publishingProject?.let { project ->
+        RogPublishConfirmDialog(
+            project = project,
+            onDismiss = { publishingProject = null },
+            onPreview = { StoryShareHelper.playMovie(context, project) },
+            onConfirmPublish = { platform ->
+                publishingProject = null
+                StoryShareHelper.shareMovieToPlatform(context, project, platform)
+            },
+        )
+    }
 }
 
 @Composable
@@ -630,6 +686,7 @@ private fun StoryProjectCard(
     onAttachGallery: () -> Unit,
     onRenderMp4: () -> Unit,
     onEditStats: () -> Unit,
+    onEditFilm: () -> Unit = {},
     onDelete: () -> Unit,
 ) {
     val status = StoryProjectStatus.fromWire(project.status)
@@ -859,6 +916,17 @@ private fun StoryProjectCard(
                         Text("Share")
                     }
                     if (hasFrames) {
+                        IconButton(
+                            onClick = onEditFilm,
+                            enabled = !busy,
+                            modifier = Modifier.testTag("edit_film_${project.id}"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = "9. Tunganya Film",
+                                tint = Sapphire400,
+                            )
+                        }
                         IconButton(
                             onClick = onRenderMp4,
                             enabled = !busy,

@@ -28,11 +28,20 @@ data class StoryScriptResult(
 class StoryMovieAgent(
     private val backendClient: RenderBackendClient,
 ) {
-    suspend fun generateScreenplay(story: String, style: String): StoryScriptResult {
+    suspend fun generateScreenplay(
+        story: String,
+        style: String,
+        language: String = "Kirundi",
+        directorName: String = "Delphine",
+        characters: List<CastCharacter> = emptyList(),
+    ): StoryScriptResult {
         val payload = JSONObject().apply {
             put("story", story.trim())
             put("style", style)
-            put("model", AgentModelOption.HYDROGEN.modelId)
+            put("language", language)
+            put("directorName", directorName)
+            put("model", AgentModelOption.FLASH_LITE.modelId)
+            put("characters", encodeCharacters(characters))
         }
 
         val rawResponse = withTimeout(SCRIPT_TIMEOUT_MS) {
@@ -44,7 +53,7 @@ class StoryMovieAgent(
         }
 
         val obj = parseScriptJsonObject(rawResponse)
-        val title = obj.optString("title").trim().ifBlank { "Dolphin AI Film" }
+        val title = obj.optString("title").trim().ifBlank { "ROG AI Film" }
         val caption = obj.optString("caption").trim()
         val hashtags = obj.optString("hashtags").trim()
         val scenesArr = obj.optJSONArray("scenes")
@@ -58,6 +67,9 @@ class StoryMovieAgent(
                 cameraDirection = s.optString("cameraDirection").trim(),
                 visualPrompt = s.optString("visualPrompt").trim(),
                 imagePath = "",
+                speaker = s.optString("speaker").trim(),
+                location = s.optString("location").trim(),
+                emotion = s.optString("emotion").trim().ifBlank { "calm" },
             )
         }
         if (scenes.isEmpty()) {
@@ -75,12 +87,15 @@ class StoryMovieAgent(
         story: String,
         style: String,
         photoPaths: List<String>,
+        language: String = "Kirundi",
+        directorName: String = "Delphine",
+        characters: List<CastCharacter> = emptyList(),
     ): StoryScriptResult {
         val encodedPhotos = withContext(Dispatchers.IO) {
             photoPaths.take(6).mapNotNull { path ->
                 val bmp = decodeScaledBitmap(path, maxDimension = 768) ?: return@mapNotNull null
                 try {
-                    RenderBackendClient.bitmapToBase64Jpeg(bmp, quality = 80)
+                    RenderBackendClient.bitmapToBase64Jpeg(bmp, quality = 78)
                 } finally {
                     bmp.recycle()
                 }
@@ -90,9 +105,12 @@ class StoryMovieAgent(
         val payload = JSONObject().apply {
             put("story", story.trim())
             put("style", style)
-            put("model", AgentModelOption.HYDROGEN.modelId)
+            put("language", language)
+            put("directorName", directorName)
+            put("model", AgentModelOption.FLASH_LITE.modelId)
             put("photoCount", photoPaths.size)
             put("photosBase64", JSONArray(encodedPhotos))
+            put("characters", encodeCharacters(characters))
         }
 
         val rawResponse = withTimeout(SCRIPT_TIMEOUT_MS) {
@@ -104,7 +122,7 @@ class StoryMovieAgent(
         }
 
         val obj = parseScriptJsonObject(rawResponse)
-        val title = obj.optString("title").trim().ifBlank { "Dolphin AI Film" }
+        val title = obj.optString("title").trim().ifBlank { "ROG AI Film" }
         val caption = obj.optString("caption").trim()
         val hashtags = obj.optString("hashtags").trim()
         val scenesArr = obj.optJSONArray("scenes") ?: JSONArray()
@@ -117,6 +135,9 @@ class StoryMovieAgent(
                 cameraDirection = s?.optString("cameraDirection")?.trim().orEmpty(),
                 visualPrompt = s?.optString("visualPrompt")?.trim().orEmpty(),
                 imagePath = path,
+                speaker = s?.optString("speaker")?.trim().orEmpty(),
+                location = s?.optString("location")?.trim().orEmpty(),
+                emotion = s?.optString("emotion")?.trim().orEmpty().ifBlank { "calm" },
             )
         }
         return StoryScriptResult(
@@ -125,6 +146,22 @@ class StoryMovieAgent(
             hashtags = hashtags,
             scenes = scenes,
         )
+    }
+
+    private fun encodeCharacters(characters: List<CastCharacter>): JSONArray {
+        val arr = JSONArray()
+        characters.take(8).forEach { c ->
+            arr.put(
+                JSONObject().apply {
+                    put("name", c.name)
+                    put("isLead", c.isLead)
+                    put("voiceGender", c.voiceGender.wireValue)
+                    put("emotion", c.emotion.wireValue)
+                    put("traitNotes", c.traitNotes)
+                }
+            )
+        }
+        return arr
     }
 
     private fun parseScriptJsonObject(rawBody: String): JSONObject {

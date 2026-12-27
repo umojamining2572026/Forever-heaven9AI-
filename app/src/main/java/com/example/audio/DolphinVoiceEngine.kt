@@ -65,6 +65,7 @@ class DolphinVoiceEngine(
         utteranceId: String,
         preferredLanguage: String = "rn",
         speechRate: Float = 0.94f,
+        pitch: Float = 1.03f,
     ): Boolean {
         val cleaned = cleanTextForSpeech(rawText)
         if (cleaned.isBlank()) {
@@ -80,8 +81,8 @@ class DolphinVoiceEngine(
                     applyBestVoice(engine, langKey)
                     lastAppliedLang = langKey
                 }
-                // Warm, natural human-like pitch and slightly calmer cadence
-                engine.setPitch(1.03f)
+                // Warm, natural human-like pitch (or custom per-character voice pitch) and cadence
+                engine.setPitch(pitch.coerceIn(0.65f, 1.50f))
                 val tunedRate = (speechRate * 0.94f).coerceIn(0.65f, 1.45f)
                 engine.setSpeechRate(tunedRate)
 

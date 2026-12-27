@@ -16,9 +16,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 private const val TAG = "ForeverHeavenAgent"
-private const val CHAT_TIMEOUT_MS = 45_000L
-private const val PLANNER_TIMEOUT_MS = 40_000L
-private const val MAX_AGENT_TURNS = 4
+private const val CHAT_TIMEOUT_MS = 28_000L
+private const val PLANNER_TIMEOUT_MS = 30_000L
+private const val MAX_AGENT_TURNS = 3
 
 private const val SYSTEM_PROMPT = """You are "Dolphin AI", an autonomous, elite-level personal AI Assistant, Universal Tutor, Software Architect, and Multimodal Helper created for Delphine, running natively on Android with offline-first local storage.
 
@@ -32,7 +32,7 @@ Core Directives:
    - find_user_by_phone: look up a saved local contact by E.164 phone number.
 3. Privacy & Safety: NEVER perform facial recognition, identify private individuals from photos, or attempt to scrape/locate a private person's social media accounts or posted photos. Politely decline such requests and offer safe alternatives (e.g., analyzing objects/text/places or searching public topics).
 4. Keep all source code, identifiers, and technical configs in clean English.
-5. Reply clearly in the user's language (Kirundi, English, French, or Swahili — default to Kirundi if the user writes in Kirundi)."""
+5. Reply quickly, clearly, and concisely in the user's language (Kirundi, English, French, or Swahili — default to Kirundi if the user writes in Kirundi). Only write long responses when explicitly asked for full code or detailed guides."""
 
 data class AgentResult(
     val text: String,
@@ -55,7 +55,7 @@ class ForeverHeavenAgent(
     ): AgentResult {
         val toolCallTrace = mutableListOf<String>()
         val historyJson = JSONArray()
-        history.takeLast(16).forEach { msg ->
+        history.takeLast(8).forEach { msg ->
             if (msg.text.isNotBlank() && msg.status != "error") {
                 historyJson.put(
                     JSONObject().apply {
@@ -98,7 +98,7 @@ class ForeverHeavenAgent(
                 backendClient.postJson(
                     endpointPath = RenderBackendClient.CHAT_ENDPOINT,
                     payload = payload,
-                    readTimeoutMs = 45_000,
+                    readTimeoutMs = 28_000,
                 )
             }
 

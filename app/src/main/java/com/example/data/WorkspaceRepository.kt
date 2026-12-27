@@ -674,6 +674,9 @@ class WorkspaceRepository(
                     put("cameraDirection", scene.cameraDirection)
                     put("visualPrompt", scene.visualPrompt)
                     put("imagePath", scene.imagePath)
+                    put("speaker", scene.speaker)
+                    put("location", scene.location)
+                    put("emotion", scene.emotion)
                 }
             )
         }
@@ -691,6 +694,9 @@ class WorkspaceRepository(
                 cameraDirection = obj.optString("cameraDirection", ""),
                 visualPrompt = obj.optString("visualPrompt", ""),
                 imagePath = obj.optString("imagePath", ""),
+                speaker = obj.optString("speaker", ""),
+                location = obj.optString("location", ""),
+                emotion = obj.optString("emotion", "calm"),
             )
         }
     } catch (_: Exception) {

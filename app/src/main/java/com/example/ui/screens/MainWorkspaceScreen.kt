@@ -509,6 +509,7 @@ fun MainWorkspaceScreen(
                                     onCreateFilm = viewModel::createStoryFilm,
                                     onAttachPhotosAndRender = viewModel::attachGalleryPhotosAndRender,
                                     onRenderProjectMp4 = viewModel::renderExistingProjectMp4,
+                                    onEditAndRerenderProject = viewModel::updateAndRerenderProject,
                                     onUpdateStats = viewModel::updateStorySocialStats,
                                     onDeleteProject = viewModel::deleteStoryProject,
                                     onClearError = viewModel::clearStudioError,

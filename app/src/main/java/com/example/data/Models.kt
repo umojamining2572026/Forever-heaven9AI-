@@ -189,6 +189,9 @@ data class StoryScene(
     val cameraDirection: String = "",
     val visualPrompt: String = "",
     val imagePath: String = "",
+    val speaker: String = "",
+    val location: String = "",
+    val emotion: String = "calm",
 )
 
 data class StoryProject(

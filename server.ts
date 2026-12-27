@@ -150,7 +150,7 @@ function resolveTextModel(requested?: unknown, useHigherReasoning = false): stri
 async function fetchGeminiOnce(
   model: string,
   body: Record<string, unknown>,
-  timeoutMs = 25000
+  timeoutMs = 15000
 ): Promise<{ ok: boolean; status: number; text: string }> {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`;
   const controller = new AbortController();
@@ -172,12 +172,14 @@ async function fetchGeminiOnce(
 async function callGeminiGenerateContent(
   primaryModel: string,
   body: Record<string, unknown>,
-  isImageRequest = false
+  isImageRequest = false,
+  timeoutMs?: number
 ): Promise<{ data: any; modelUsed: string }> {
   const candidates = isImageRequest
     ? [primaryModel]
-    : Array.from(new Set([primaryModel, ...TEXT_MODEL_FALLBACK_CHAIN]));
+    : Array.from(new Set([primaryModel, ...TEXT_MODEL_FALLBACK_CHAIN])).slice(0, 3);
 
+  const effectiveTimeout = timeoutMs ?? (isImageRequest ? 35000 : 14000);
   let lastError: Error = new Error("All Gemini models failed to respond.");
 
   for (let i = 0; i < candidates.length; i++) {
@@ -186,13 +188,13 @@ async function callGeminiGenerateContent(
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       if (attempt > 1) {
-        await sleep(600 + Math.floor(Math.random() * 200));
+        await sleep(160 + Math.floor(Math.random() * 120));
       } else if (i > 0) {
-        await sleep(250);
+        await sleep(60);
       }
 
       try {
-        const res = await fetchGeminiOnce(model, body);
+        const res = await fetchGeminiOnce(model, body, effectiveTimeout);
         if (res.ok) {
           if (model !== primaryModel || attempt > 1) {
             console.warn(
@@ -336,7 +338,7 @@ app.post("/api/chat", async (req: Request, res: Response) => {
 
     const contents: Array<{ role: "user" | "model"; parts: Array<Record<string, unknown>> }> = [];
     if (Array.isArray(history)) {
-      for (const item of history.slice(-16)) {
+      for (const item of history.slice(-8)) {
         const text = String(item?.text || "").trim();
         if (!text) continue;
         const role: "user" | "model" =
@@ -369,10 +371,20 @@ app.post("/api/chat", async (req: Request, res: Response) => {
       contents.push({ role: "user", parts: userParts });
     }
 
-    const { data, modelUsed } = await callGeminiGenerateContent(activeModel, {
-      systemInstruction: { parts: [{ text: String(systemPrompt || DEFAULT_SYSTEM_PROMPT) }] },
-      contents,
-    });
+    const fastTokens = reasoningMode ? 2048 : 800;
+    const { data, modelUsed } = await callGeminiGenerateContent(
+      activeModel,
+      {
+        systemInstruction: { parts: [{ text: String(systemPrompt || DEFAULT_SYSTEM_PROMPT) }] },
+        contents,
+        generationConfig: {
+          maxOutputTokens: fastTokens,
+          temperature: 0.7,
+        },
+      },
+      false,
+      reasoningMode ? 20000 : 12000
+    );
 
     const reply = extractGeminiText(data) || "Dolphin AI finished processing your request.";
     state.totalChatsHandled += 1;
@@ -490,7 +502,14 @@ ${instructions}`;
 app.post("/api/studio/script", async (req: Request, res: Response) => {
   if (!requireGeminiKey(res)) return;
   try {
-    const { story = "", style = "Cinematic Realistic", photosBase64 = [] } = req.body || {};
+    const {
+      story = "",
+      style = "Hollywood Realistic",
+      language = "Kirundi",
+      characters = [],
+      directorName = "Delphine",
+      photosBase64 = [],
+    } = req.body || {};
     const parts: Array<Record<string, unknown>> = [];
     const photoList = Array.isArray(photosBase64) ? photosBase64.slice(0, 6) : [];
     for (let i = 0; i < photoList.length; i++) {
@@ -503,24 +522,38 @@ app.post("/api/studio/script", async (req: Request, res: Response) => {
       });
     }
 
+    const castSummary = Array.isArray(characters) && characters.length > 0
+      ? characters.slice(0, 8).map((c: any) =>
+          `${c.name || "Umukinnyi"} (${c.isLead ? "Lead" : "Supporting"}, ${c.voiceGender || "voice"}, emotion: ${c.emotion || "neutral"})`
+        ).join(", ")
+      : "Create fitting named characters from the story.";
+
     const sceneInstruction =
       photoList.length > 0
-        ? `Create EXACTLY ${photoList.length} scenes matching the provided photos in order.`
-        : "Create EXACTLY 4 dramatic cinematic scenes telling the complete story.";
+        ? `Create EXACTLY ${photoList.length} dramatic scenes matching the provided photos in order. Keep each person's appearance/clothing faithful to their reference photo.`
+        : "Create EXACTLY 5 dramatic cinema scenes with a clear Beginning, Middle, Climax, and Ending.";
 
     parts.push({
-      text: `You are Dolphin AI Video Studio's director. Output ONLY valid JSON with:
-{"title": string, "caption": string, "hashtags": string, "scenes": [{"sceneNumber": number, "title": string, "narration": string, "cameraDirection": string, "visualPrompt": string}]}.
+      text: `You are ROG AI FILM STUDIO's professional cinema director (directed by ${directorName}). Output ONLY valid JSON:
+{"title": string, "caption": string, "hashtags": string, "scenes": [{"sceneNumber": number, "title": string, "location": string, "speaker": string, "emotion": "joy"|"sadness"|"anger"|"fear"|"love"|"calm", "narration": string, "cameraDirection": string, "visualPrompt": string}]}.
 ${sceneInstruction}
-Visual style: ${style}. Match the user's language (Kirundi/English/French/Swahili) for title, caption, scene titles, and narration. Keep visualPrompt and cameraDirection in English.
+Cast: ${castSummary}
+Primary Language: ${language} (write title, caption, scene titles, and spoken dialogue/narration in natural ${language}).
+Keep visualPrompt and cameraDirection in English, describing realistic character movement, posture, facial emotion, and natural lighting (never describe text overlays).
+Visual style: ${style}.
 Story: ${String(story || "").trim()}`,
     });
 
     const activeModel = resolveTextModel(req.body?.model);
-    const { data } = await callGeminiGenerateContent(activeModel, {
-      contents: [{ role: "user", parts }],
-      generationConfig: { responseMimeType: "application/json" },
-    });
+    const { data } = await callGeminiGenerateContent(
+      activeModel,
+      {
+        contents: [{ role: "user", parts }],
+        generationConfig: { responseMimeType: "application/json", maxOutputTokens: 1600 },
+      },
+      false,
+      24000
+    );
 
     const rawText = extractGeminiText(data);
     const start = rawText.indexOf("{");

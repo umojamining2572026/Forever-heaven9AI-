@@ -101,6 +101,8 @@ object CinematicMp4Renderer {
         aspectPreset: VideoAspectPreset = VideoAspectPreset.CINEMA_16_9,
         soundtrackMood: SoundtrackMood = SoundtrackMood.EPIC_DRAMA,
         directorName: String = "Delphine",
+        showRogWatermark: Boolean = true,
+        showSubtitles: Boolean = true,
         onProgress: (Float) -> Unit = {},
     ): RenderedMovie = withContext(Dispatchers.Default) {
         val validFps = fps.coerceIn(15, 30)
@@ -200,6 +202,14 @@ object CinematicMp4Renderer {
                         ((framesPerScene - 1 - local).toFloat() / (validFps / 2f)).coerceIn(0f, 1f)
                     } else 1f
 
+                    val sceneSubtitle = if (!showSubtitles) {
+                        ""
+                    } else if (scene.speaker.isNotBlank() && scene.narration.isNotBlank()) {
+                        "${scene.speaker.uppercase()}: ${scene.narration}"
+                    } else {
+                        scene.narration
+                    }
+
                     drawCinematicSceneFrame(
                         canvas = frameCanvas,
                         width = width,
@@ -212,17 +222,26 @@ object CinematicMp4Renderer {
                         progress = progress,
                         sceneTimeSec = sceneTime,
                         motionMode = sceneIdx % 6,
-                        chapterLabel = "SCENE ${sceneIdx + 1} OF ${validScenes.size}",
-                        subtitle = scene.narration,
+                        chapterLabel = "SCENE ${sceneIdx + 1} OF ${validScenes.size}" + (if (scene.location.isNotBlank()) " · ${scene.location.uppercase().take(22)}" else ""),
+                        subtitle = sceneSubtitle,
                         frameAlpha = minOf(fadeIn, fadeOut),
                         localSeconds = local.toFloat() / validFps.toFloat(),
                         sceneDurationSec = validSceneSeconds,
+                        showRogWatermark = showRogWatermark,
                     )
 
                     if (hasNext && nextSrc != null && local >= framesPerScene - transitionFrames) {
                         val t = (local - (framesPerScene - transitionFrames) + 1).toFloat() / transitionFrames.toFloat()
                         val easedT = t * t * (3f - 2f * t)
                         val transitionType = sceneIdx % 3
+                        val nextScene = validScenes[sceneIdx + 1]
+                        val nextSubtitle = if (!showSubtitles) {
+                            ""
+                        } else if (nextScene.speaker.isNotBlank() && nextScene.narration.isNotBlank()) {
+                            "${nextScene.speaker.uppercase()}: ${nextScene.narration}"
+                        } else {
+                            nextScene.narration
+                        }
 
                         when (transitionType) {
                             1 -> {
@@ -241,11 +260,12 @@ object CinematicMp4Renderer {
                                         progress = 0f,
                                         sceneTimeSec = sceneTime,
                                         motionMode = (sceneIdx + 1) % 6,
-                                        chapterLabel = "SCENE ${sceneIdx + 2} OF ${validScenes.size}",
-                                        subtitle = validScenes[sceneIdx + 1].narration,
+                                        chapterLabel = "SCENE ${sceneIdx + 2} OF ${validScenes.size}" + (if (nextScene.location.isNotBlank()) " · ${nextScene.location.uppercase().take(22)}" else ""),
+                                        subtitle = nextSubtitle,
                                         frameAlpha = 1f,
                                         localSeconds = 0f,
                                         sceneDurationSec = validSceneSeconds,
+                                        showRogWatermark = showRogWatermark,
                                     )
                                 }
                                 frameCanvas.drawColor(Color.argb((blackAlpha.coerceIn(0f, 1f) * 255).toInt(), 0, 0, 0))
@@ -264,11 +284,12 @@ object CinematicMp4Renderer {
                                     progress = 0f,
                                     sceneTimeSec = sceneTime,
                                     motionMode = (sceneIdx + 1) % 6,
-                                    chapterLabel = "SCENE ${sceneIdx + 2} OF ${validScenes.size}",
-                                    subtitle = validScenes[sceneIdx + 1].narration,
+                                    chapterLabel = "SCENE ${sceneIdx + 2} OF ${validScenes.size}" + (if (nextScene.location.isNotBlank()) " · ${nextScene.location.uppercase().take(22)}" else ""),
+                                    subtitle = nextSubtitle,
                                     frameAlpha = 1f,
                                     localSeconds = 0f,
                                     sceneDurationSec = validSceneSeconds,
+                                    showRogWatermark = showRogWatermark,
                                 )
                                 val blendPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                                     alpha = (easedT.coerceIn(0f, 1f) * 255).toInt()
@@ -545,7 +566,7 @@ object CinematicMp4Renderer {
             textAlign = Paint.Align.CENTER
         }
         canvas.drawText(
-            "DOLPHIN AI PICTURES  ·  ${styleLabel.uppercase()}",
+            "ROG AI FILM STUDIO  ·  ${styleLabel.uppercase()}",
             width / 2f,
             height * 0.39f,
             studioPaint,
@@ -557,7 +578,7 @@ object CinematicMp4Renderer {
             typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
             setShadowLayer(18f, 0f, 6f, Color.BLACK)
         }
-        val titleText = title.trim().ifBlank { "Dolphin AI Film" }.take(56)
+        val titleText = title.trim().ifBlank { "ROG AI Film" }.take(56)
         val layout = StaticLayout.Builder
             .obtain(titleText, 0, titleText.length, titlePaint, (width * 0.78f).toInt())
             .setAlignment(Layout.Alignment.ALIGN_CENTER)
@@ -623,7 +644,7 @@ object CinematicMp4Renderer {
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             textAlign = Paint.Align.CENTER
         }
-        canvas.drawText("${title.take(36)}  ·  DOLPHIN AI STUDIO", width / 2f, height * 0.61f, subPaint)
+        canvas.drawText("${title.take(36)}  ·  ROG AI FILM STUDIO", width / 2f, height * 0.61f, subPaint)
 
         drawLetterboxBars(canvas, width, height, barH)
     }
@@ -645,6 +666,7 @@ object CinematicMp4Renderer {
         frameAlpha: Float,
         localSeconds: Float,
         sceneDurationSec: Float,
+        showRogWatermark: Boolean = true,
     ) {
         canvas.drawColor(Color.BLACK)
 
@@ -739,6 +761,40 @@ object CinematicMp4Renderer {
                 setShadowLayer(6f, 0f, 2f, Color.BLACK)
             }
             canvas.drawText(chapterLabel, width * 0.045f, barH + minDim * 0.055f, badgePaint)
+        }
+
+        // Translucent ROG Film Studio brand badge (top-right)
+        if (showRogWatermark) {
+            val minDim = minOf(width, height).toFloat()
+            val rogText = "ROG"
+            val rogPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb((frameAlpha * 230).toInt(), 255, 248, 243)
+                textSize = minDim * 0.028f
+                letterSpacing = 0.2f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            }
+            val textW = rogPaint.measureText(rogText)
+            val padX = minDim * 0.020f
+            val padY = minDim * 0.011f
+            val badgeRight = width * 0.96f
+            val badgeTop = barH + minDim * 0.028f
+            val rect = RectF(
+                badgeRight - textW - padX * 2f,
+                badgeTop,
+                badgeRight,
+                badgeTop + rogPaint.textSize + padY * 1.4f,
+            )
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb((frameAlpha * 140).toInt(), 58, 31, 22)
+            }
+            val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 2f
+                color = Color.argb((frameAlpha * 190).toInt(), Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor))
+            }
+            canvas.drawRoundRect(rect, 10f, 10f, bgPaint)
+            canvas.drawRoundRect(rect, 10f, 10f, borderPaint)
+            canvas.drawText(rogText, rect.left + padX, rect.bottom - padY * 0.65f, rogPaint)
         }
 
         // Narration subtitle with soft translucent pill + fade in/out

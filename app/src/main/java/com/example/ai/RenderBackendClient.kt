@@ -16,9 +16,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 private const val TAG = "RenderBackendClient"
-private const val DEFAULT_CONNECT_TIMEOUT_MS = 20_000
-private const val DEFAULT_READ_TIMEOUT_MS = 45_000
-private const val IMAGE_READ_TIMEOUT_MS = 90_000
+private const val DEFAULT_CONNECT_TIMEOUT_MS = 12_000
+private const val DEFAULT_READ_TIMEOUT_MS = 28_000
+private const val IMAGE_READ_TIMEOUT_MS = 75_000
 
 class BackendNotConfiguredException(message: String) : IllegalStateException(message)
 
@@ -66,6 +66,7 @@ class RenderBackendClient(
             doOutput = true
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
             setRequestProperty("Accept", "application/json")
+            setRequestProperty("Connection", "keep-alive")
         }
 
         try {
