@@ -4,7 +4,9 @@ import android.app.PendingIntent
 import android.app.RemoteInput
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -48,8 +50,10 @@ object DolphinNotificationStore {
     private val _overlayRunning = MutableStateFlow(false)
     val overlayRunning: StateFlow<Boolean> = _overlayRunning.asStateFlow()
 
+    private const val TAG = "DolphinNotifStore"
     private val replyHandles = ConcurrentHashMap<String, ReplyActionHandle>()
     private val lastAutoReplyBySender = ConcurrentHashMap<String, Long>()
+    private val inFlightAutoReplyBySender = ConcurrentHashMap<String, Boolean>()
 
     fun setListenerConnected(connected: Boolean) {
         _listenerConnected.value = connected
@@ -109,14 +113,24 @@ object DolphinNotificationStore {
 
     fun hasReplyHandle(id: String): Boolean = replyHandles.containsKey(id)
 
-    fun canAutoReplySender(appKey: String, senderTitle: String): Boolean {
+    fun tryBeginAutoReply(appKey: String, senderTitle: String): Boolean {
         val key = "$appKey::${senderTitle.lowercase().trim()}"
         val last = lastAutoReplyBySender[key] ?: 0L
         val now = System.currentTimeMillis()
         if (now - last < AUTO_REPLY_COOLDOWN_MS) return false
-        lastAutoReplyBySender[key] = now
-        return true
+        return inFlightAutoReplyBySender.putIfAbsent(key, true) == null
     }
+
+    fun finishAutoReply(appKey: String, senderTitle: String, succeeded: Boolean) {
+        val key = "$appKey::${senderTitle.lowercase().trim()}"
+        inFlightAutoReplyBySender.remove(key)
+        if (succeeded) {
+            lastAutoReplyBySender[key] = System.currentTimeMillis()
+        }
+    }
+
+    fun canAutoReplySender(appKey: String, senderTitle: String): Boolean =
+        tryBeginAutoReply(appKey, senderTitle)
 
     /**
      * Returns chronological conversation history (role to text) with a specific contact
@@ -160,7 +174,10 @@ object DolphinNotificationStore {
     ): Boolean {
         val clean = replyText.trim()
         if (clean.isEmpty()) return false
-        val handle = replyHandles[notificationId] ?: return false
+        val handle = replyHandles[notificationId] ?: run {
+            Log.w(TAG, "sendDirectReply: no reply handle for $notificationId")
+            return false
+        }
 
         return runCatching {
             val intent = Intent()
@@ -168,9 +185,15 @@ object DolphinNotificationStore {
                 putCharSequence(handle.remoteInput.resultKey, clean)
             }
             RemoteInput.addResultsToIntent(arrayOf(handle.remoteInput), intent, bundle)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                RemoteInput.setResultsSource(intent, RemoteInput.SOURCE_FREE_FORM_INPUT)
+            }
             handle.pendingIntent.send(context, 0, intent)
             recordReplySent(context, notificationId, clean, autoReplied)
+            Log.i(TAG, "sendDirectReply succeeded for $notificationId (auto=$autoReplied)")
             true
+        }.onFailure { err ->
+            Log.w(TAG, "sendDirectReply failed for $notificationId", err)
         }.getOrDefault(false)
     }
 

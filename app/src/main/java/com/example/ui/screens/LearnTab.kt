@@ -1,7 +1,10 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.app.Activity
+import android.content.Intent
 import android.os.Build
+import android.speech.RecognizerIntent
 import com.example.audio.DolphinVoiceEngine
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -26,12 +29,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Quiz
@@ -59,8 +65,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.example.learn.GradeResult
 import com.example.learn.LearningCourse
@@ -86,13 +95,15 @@ import java.util.Locale
 
 private val SUGGESTED_TOPICS = listOf(
     "English Speaking",
+    "Kiswahili",
     "Français",
-    "Python Coding",
-    "Business & Sales",
-    "Accounting",
-    "Agriculture",
-    "Guitar",
+    "Gukora Business",
+    "Computer & Internet",
     "Mathematics",
+    "Coding (Python)",
+    "Health & First Aid",
+    "History",
+    "Cooking",
 )
 
 @Composable
@@ -118,15 +129,58 @@ fun LearnTab(
     onCompletePractice: (courseId: String, scorePercent: Int) -> Unit,
     onClosePractice: () -> Unit,
     onAskTutor: (course: LearningCourse, question: String) -> Unit,
+    onAskAnything: (question: String, language: String) -> Unit = { _, _ -> },
     onUpdateReminder: (LearningReminderPrefs) -> Unit,
     onTestReminder: () -> Unit,
 ) {
     val context = LocalContext.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
     var topicDraft by remember { mutableStateOf("") }
     var selectedLevel by remember { mutableStateOf(LearningLevel.BEGINNER) }
     var selectedLang by remember(defaultLanguage) { mutableStateOf(defaultLanguage) }
     var tutorQuestionDraft by remember { mutableStateOf("") }
+    var quickAskDraft by remember { mutableStateOf("") }
+    var voiceTarget by remember { mutableStateOf("topic") } // "topic" | "tutor" | "quick"
     var speakingLessonKey by remember { mutableStateOf<String?>(null) }
+
+    val speechLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+                ?.trim()
+            if (!spoken.isNullOrBlank()) {
+                when (voiceTarget) {
+                    "tutor" -> tutorQuestionDraft = spoken
+                    "quick" -> quickAskDraft = spoken
+                    else -> topicDraft = spoken
+                }
+            }
+        }
+    }
+
+    fun launchVoice(target: String) {
+        voiceTarget = target
+        val speechLang = when (selectedLang.lowercase(Locale.ROOT)) {
+            "sw" -> "sw-KE"
+            "fr" -> "fr-FR"
+            "en" -> "en-US"
+            else -> null
+        }
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, false)
+            if (speechLang != null) {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, speechLang)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, speechLang)
+            }
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Vuga ico ushaka kwiga...")
+        }
+        runCatching { speechLauncher.launch(intent) }
+    }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -203,12 +257,12 @@ fun LearnTab(
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Kwiga Icirwa Cose kw'Isi",
+                                text = "AI Y'Ivyigwa",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                             Text(
-                                text = "Dolphin AI irakwigisha, ikakwibutsa buri musi, ikanagukoresha practice.",
+                                text = "Andika canke uvuge ico ushaka kumenya cose — ndakwigisha intambwe ku yindi!",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -282,8 +336,26 @@ fun LearnTab(
                         value = topicDraft,
                         onValueChange = { topicDraft = it },
                         label = { Text("Icirwa ushaka kwiga") },
-                        placeholder = { Text("Urugero: English, Coding, Business, Cooking...") },
+                        placeholder = { Text("Urugero: English, Coding, Business, History...") },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = {
+                            val clean = topicDraft.trim()
+                            if (clean.isNotBlank()) {
+                                focusManager.clearFocus()
+                                keyboardController?.hide()
+                                onAddCourse(clean, selectedLevel, selectedLang)
+                                topicDraft = ""
+                            }
+                        }),
+                        trailingIcon = {
+                            IconButton(
+                                onClick = { launchVoice("topic") },
+                                modifier = Modifier.testTag("learn_topic_voice_button"),
+                            ) {
+                                Icon(Icons.Rounded.Mic, contentDescription = "Vuga icirwa", tint = Sapphire400)
+                            }
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("learn_topic_input"),
@@ -384,6 +456,8 @@ fun LearnTab(
                         onClick = {
                             val clean = topicDraft.trim()
                             if (clean.isNotBlank()) {
+                                focusManager.clearFocus()
+                                keyboardController?.hide()
                                 onAddCourse(clean, selectedLevel, selectedLang)
                                 topicDraft = ""
                             }
@@ -556,33 +630,53 @@ fun LearnTab(
                             }
                         }
 
-                        // Ask Tutor Follow-up Box
+                        // Ask Tutor Follow-up Box (with Voice + Auto-Hide Keyboard)
                         OutlinedTextField(
                             value = tutorQuestionDraft,
                             onValueChange = { tutorQuestionDraft = it },
                             label = { Text("Baza mwarimu ikibazo") },
-                            placeholder = { Text("Sobanura kurushaho...") },
+                            placeholder = { Text("Sobanura kurushaho canke vuga...") },
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                            keyboardActions = KeyboardActions(onSend = {
+                                val q = tutorQuestionDraft.trim()
+                                if (q.isNotBlank() && !askingTutor) {
+                                    focusManager.clearFocus()
+                                    keyboardController?.hide()
+                                    onAskTutor(activeCourse, q)
+                                    tutorQuestionDraft = ""
+                                }
+                            }),
                             trailingIcon = {
-                                IconButton(
-                                    onClick = {
-                                        val q = tutorQuestionDraft.trim()
-                                        if (q.isNotBlank() && !askingTutor) {
-                                            onAskTutor(activeCourse, q)
-                                            tutorQuestionDraft = ""
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = { launchVoice("tutor") },
+                                        modifier = Modifier.testTag("ask_tutor_voice_button"),
+                                    ) {
+                                        Icon(Icons.Rounded.Mic, contentDescription = "Vuga ikibazo", tint = Sapphire400)
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            val q = tutorQuestionDraft.trim()
+                                            if (q.isNotBlank() && !askingTutor) {
+                                                focusManager.clearFocus()
+                                                keyboardController?.hide()
+                                                onAskTutor(activeCourse, q)
+                                                tutorQuestionDraft = ""
+                                            }
+                                        },
+                                        enabled = tutorQuestionDraft.isNotBlank() && !askingTutor,
+                                        modifier = Modifier.testTag("ask_tutor_button"),
+                                    ) {
+                                        if (askingTutor) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(18.dp),
+                                                strokeWidth = 2.dp,
+                                                color = Cyan400,
+                                            )
+                                        } else {
+                                            Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Ohereza", tint = Cyan400)
                                         }
-                                    },
-                                    enabled = tutorQuestionDraft.isNotBlank() && !askingTutor,
-                                    modifier = Modifier.testTag("ask_tutor_button"),
-                                ) {
-                                    if (askingTutor) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(18.dp),
-                                            strokeWidth = 2.dp,
-                                            color = Cyan400,
-                                        )
-                                    } else {
-                                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Ohereza", tint = Cyan400)
                                     }
                                 }
                             },
@@ -592,17 +686,34 @@ fun LearnTab(
                         )
 
                         AnimatedVisibility(visible = !tutorReply.isNullOrBlank()) {
+                            val replyText = tutorReply.orEmpty()
+                            val isSpeakingReply = speakingLessonKey == "tutor_reply"
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = Sapphire900,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text(
-                                    text = tutorReply.orEmpty(),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.padding(12.dp),
-                                )
+                                Row(
+                                    modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+                                    verticalAlignment = Alignment.Top,
+                                ) {
+                                    Text(
+                                        text = replyText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.weight(1f).padding(vertical = 4.dp),
+                                    )
+                                    IconButton(
+                                        onClick = { toggleSpeak("tutor_reply", replyText, activeCourse.language) },
+                                        modifier = Modifier.testTag("speak_tutor_reply_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isSpeakingReply) Icons.Rounded.Stop else Icons.AutoMirrored.Rounded.VolumeUp,
+                                            contentDescription = if (isSpeakingReply) "Hagarika" else "Soma",
+                                            tint = if (isSpeakingReply) Rose400 else Emerald400,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -693,6 +804,106 @@ fun LearnTab(
                                     color = Emerald400,
                                     modifier = Modifier.padding(10.dp),
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            // Instant Ask Anything card when no course has been created yet
+            item {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = Obsidian850,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, Sapphire400.copy(alpha = 0.45f), RoundedCornerShape(18.dp)),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = "Baza Mwarimu Ikintu Cose Ubu",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = Cyan400,
+                        )
+                        OutlinedTextField(
+                            value = quickAskDraft,
+                            onValueChange = { quickAskDraft = it },
+                            placeholder = { Text("Akarorero: Nsobanurira uko internet ikora...") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                            keyboardActions = KeyboardActions(onSend = {
+                                val q = quickAskDraft.trim()
+                                if (q.isNotBlank() && !askingTutor) {
+                                    focusManager.clearFocus()
+                                    keyboardController?.hide()
+                                    onAskAnything(q, selectedLang)
+                                    quickAskDraft = ""
+                                }
+                            }),
+                            trailingIcon = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(onClick = { launchVoice("quick") }) {
+                                        Icon(Icons.Rounded.Mic, contentDescription = "Vuga ikibazo", tint = Sapphire400)
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            val q = quickAskDraft.trim()
+                                            if (q.isNotBlank() && !askingTutor) {
+                                                focusManager.clearFocus()
+                                                keyboardController?.hide()
+                                                onAskAnything(q, selectedLang)
+                                                quickAskDraft = ""
+                                            }
+                                        },
+                                        enabled = quickAskDraft.isNotBlank() && !askingTutor,
+                                    ) {
+                                        if (askingTutor) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(18.dp),
+                                                strokeWidth = 2.dp,
+                                                color = Cyan400,
+                                            )
+                                        } else {
+                                            Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Baza", tint = Cyan400)
+                                        }
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("quick_ask_tutor_input"),
+                        )
+                        AnimatedVisibility(visible = !tutorReply.isNullOrBlank()) {
+                            val replyText = tutorReply.orEmpty()
+                            val isSpeakingReply = speakingLessonKey == "quick_tutor_reply"
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = Sapphire900,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+                                    verticalAlignment = Alignment.Top,
+                                ) {
+                                    Text(
+                                        text = replyText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.weight(1f).padding(vertical = 4.dp),
+                                    )
+                                    IconButton(
+                                        onClick = { toggleSpeak("quick_tutor_reply", replyText, selectedLang) },
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isSpeakingReply) Icons.Rounded.Stop else Icons.AutoMirrored.Rounded.VolumeUp,
+                                            contentDescription = if (isSpeakingReply) "Hagarika" else "Soma",
+                                            tint = if (isSpeakingReply) Rose400 else Emerald400,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

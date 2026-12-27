@@ -25,16 +25,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Bedtime
-import androidx.compose.material.icons.outlined.Chat
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.School
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bedtime
-import androidx.compose.material.icons.rounded.Chat
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.WifiOff
@@ -103,7 +103,7 @@ enum class WorkspaceTab(
     val unselectedIcon: ImageVector,
     val testTag: String,
 ) {
-    CHATS(R.string.tab_chats, Icons.Rounded.Chat, Icons.Outlined.Chat, "nav_chats"),
+    LEARN(R.string.tab_learn, Icons.Rounded.School, Icons.Outlined.School, "nav_learn"),
     CONSOLE(R.string.tab_console, Icons.Rounded.AutoAwesome, Icons.Outlined.AutoAwesome, "nav_console"),
     STUDIO(R.string.tab_studio, Icons.Rounded.Movie, Icons.Outlined.Movie, "nav_studio"),
     SOCIAL(R.string.tab_social, Icons.Rounded.Public, Icons.Outlined.Public, "nav_social"),
@@ -125,10 +125,16 @@ fun MainWorkspaceScreen(
 
     val context = LocalContext.current
     var activeTab by rememberSaveable {
-        mutableStateOf(if (openPlannerOnLaunch || openLearnOnLaunch) WorkspaceTab.PLAN else WorkspaceTab.CONSOLE)
+        mutableStateOf(
+            when {
+                openLearnOnLaunch -> WorkspaceTab.LEARN
+                openPlannerOnLaunch -> WorkspaceTab.PLAN
+                else -> WorkspaceTab.CONSOLE
+            }
+        )
     }
     var studioSubTab by rememberSaveable { mutableStateOf(0) } // 0 = AI Video, 1 = Indirimbo, 2 = Recorder
-    var planSubTab by rememberSaveable { mutableStateOf(if (openPlannerOnLaunch) 1 else 0) } // 0 = Kwiga, 1 = Ejo, 2 = Tasks, 3 = Mods
+    var planSubTab by rememberSaveable { mutableStateOf(0) } // 0 = Ejo, 1 = Tasks, 2 = Mods
     var showSettings by rememberSaveable { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -141,15 +147,14 @@ fun MainWorkspaceScreen(
     LaunchedEffect(openPlannerOnLaunch) {
         if (openPlannerOnLaunch) {
             activeTab = WorkspaceTab.PLAN
-            planSubTab = 1
+            planSubTab = 0
             onPlannerLaunchHandled()
         }
     }
 
     LaunchedEffect(openLearnOnLaunch) {
         if (openLearnOnLaunch) {
-            activeTab = WorkspaceTab.PLAN
-            planSubTab = 0
+            activeTab = WorkspaceTab.LEARN
             onLearnLaunchHandled()
         }
     }
@@ -431,18 +436,31 @@ fun MainWorkspaceScreen(
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                     ) { currentTab ->
                     when (currentTab) {
-                        WorkspaceTab.CHATS -> ContactsTab(
-                            currentUserId = viewModel.currentUserId,
-                            userProfileState = userProfileState,
-                            directChatsState = directChatsState,
-                            activeChatId = activeDirectChatId,
-                            activeDirectMessagesState = activeDirectMessagesState,
-                            contactSearchState = contactSearchState,
-                            phoneSaving = phoneSaving,
-                            onRegisterMyPhone = viewModel::registerMyPhone,
-                            onAddOrOpenContact = viewModel::searchOrAddContact,
-                            onSelectChat = viewModel::selectDirectChat,
-                            onSendDirectMessage = viewModel::sendDirectMessage,
+                        WorkspaceTab.LEARN -> LearnTab(
+                            learningState = learningState,
+                            defaultLanguage = appSettings.appLanguage,
+                            ttsSpeechRate = appSettings.ttsSpeechRate,
+                            loadingLesson = learningLessonLoading,
+                            loadingQuiz = learningQuizLoading,
+                            gradingOpenAnswer = learningGrading,
+                            askingTutor = learningTutorLoading,
+                            activePractice = activePractice,
+                            lastOpenGrade = lastOpenGrade,
+                            lastAwardedXp = lastAwardedXp,
+                            tutorReply = tutorReply,
+                            onAddCourse = viewModel::addLearningCourse,
+                            onSelectCourse = viewModel::selectLearningCourse,
+                            onDeleteCourse = viewModel::deleteLearningCourse,
+                            onGenerateNextLesson = viewModel::generateNextLesson,
+                            onStartPractice = viewModel::startDailyPractice,
+                            onGradeOpenAnswer = viewModel::gradePracticeOpenAnswer,
+                            onClearOpenGrade = viewModel::clearOpenGrade,
+                            onCompletePractice = viewModel::completePracticeSession,
+                            onClosePractice = viewModel::closePracticeSession,
+                            onAskTutor = viewModel::askCourseTutor,
+                            onAskAnything = viewModel::askQuickLearnTutor,
+                            onUpdateReminder = viewModel::updateLearningReminder,
+                            onTestReminder = viewModel::sendTestLearningReminder,
                         )
 
                         WorkspaceTab.CONSOLE -> ConsoleTab(
@@ -559,7 +577,7 @@ fun MainWorkspaceScreen(
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                listOf("Kwiga" to 0, "Ejo" to 1, "Tasks" to 2, "Mods" to 3).forEach { (label, idx) ->
+                                listOf("Ejo" to 0, "Tasks" to 1, "Mods" to 2).forEach { (label, idx) ->
                                     val selected = planSubTab == idx
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
@@ -590,32 +608,7 @@ fun MainWorkspaceScreen(
                                 }
                             }
                             when (planSubTab) {
-                                0 -> LearnTab(
-                                    learningState = learningState,
-                                    defaultLanguage = appSettings.appLanguage,
-                                    ttsSpeechRate = appSettings.ttsSpeechRate,
-                                    loadingLesson = learningLessonLoading,
-                                    loadingQuiz = learningQuizLoading,
-                                    gradingOpenAnswer = learningGrading,
-                                    askingTutor = learningTutorLoading,
-                                    activePractice = activePractice,
-                                    lastOpenGrade = lastOpenGrade,
-                                    lastAwardedXp = lastAwardedXp,
-                                    tutorReply = tutorReply,
-                                    onAddCourse = viewModel::addLearningCourse,
-                                    onSelectCourse = viewModel::selectLearningCourse,
-                                    onDeleteCourse = viewModel::deleteLearningCourse,
-                                    onGenerateNextLesson = viewModel::generateNextLesson,
-                                    onStartPractice = viewModel::startDailyPractice,
-                                    onGradeOpenAnswer = viewModel::gradePracticeOpenAnswer,
-                                    onClearOpenGrade = viewModel::clearOpenGrade,
-                                    onCompletePractice = viewModel::completePracticeSession,
-                                    onClosePractice = viewModel::closePracticeSession,
-                                    onAskTutor = viewModel::askCourseTutor,
-                                    onUpdateReminder = viewModel::updateLearningReminder,
-                                    onTestReminder = viewModel::sendTestLearningReminder,
-                                )
-                                1 -> DailyPlannerTab(
+                                0 -> DailyPlannerTab(
                                     actionsState = dailyActionsState,
                                     prefs = plannerPrefs,
                                     planningInProgress = planningInProgress,
@@ -627,7 +620,7 @@ fun MainWorkspaceScreen(
                                     onToggleDone = viewModel::toggleDailyActionDone,
                                     onDeleteAction = viewModel::deleteDailyAction,
                                 )
-                                2 -> TasksTab(
+                                1 -> TasksTab(
                                     tasksState = tasksState,
                                     onCycleStatus = viewModel::cycleTaskStatus,
                                     onDeleteTask = viewModel::deleteTask,

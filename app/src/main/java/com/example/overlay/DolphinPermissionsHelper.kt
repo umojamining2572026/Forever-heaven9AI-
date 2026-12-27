@@ -160,6 +160,35 @@ object DolphinPermissionsHelper {
         }
     }
 
+    fun startAlwaysOnService(context: Context) {
+        val intent = Intent(context, DolphinOverlayService::class.java).apply {
+            action = DolphinOverlayService.ACTION_KEEP_ALIVE
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
+    }
+
+    fun executeVoiceCommandInOverlay(context: Context, spokenText: String) {
+        val clean = spokenText.trim()
+        if (clean.isEmpty()) return
+        val intent = Intent(context, DolphinOverlayService::class.java).apply {
+            action = DolphinOverlayService.ACTION_EXECUTE_VOICE_COMMAND
+            putExtra(DolphinOverlayService.EXTRA_VOICE_TEXT, clean)
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
+    }
+
     fun showProactivePopup(context: Context, message: String) {
         startOverlay(context, initialMessage = message, expand = true)
     }

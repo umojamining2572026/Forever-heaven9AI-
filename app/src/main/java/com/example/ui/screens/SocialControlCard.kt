@@ -343,7 +343,7 @@ fun SocialControlCard(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(
-                    text = "Icyitonderwa: Dolphin AI ikoresha Notification RemoteInput + WakeLock kugira yishure ubutumwa bwa buri kibazo naho skrini yoba izimije (emera Battery Unrestricted hejuru). Yisoma indimi 3: Ikirundi, English na Kiswahili. Irashobora guhamagara kuri WhatsApp izina uvuze, gufungura Facebook n'amakuru, no gufata ifoto ikayishira muri Facebook (kubera umutekano wa Meta/Android, ufyonda rimwe gusa kuri Confirm/Use as profile picture imbere muri Facebook).",
+                    text = "Icyitonderwa: Dolphin AI ikora amasaha 24/7 — iyo ugeze kuri internet ihita ikuramutsa yonyene. Ubu ifise ubudirisha bubiri bureremba: **AI** (kwandika) na **Mic** (vuga gusa ikabikora ubwonyene). Yishura ubutumwa bwa WhatsApp/Messenger/Instagram/SMS/Telegram yikoresheje (n'aho server yoba iriko iravyuka, irarungika igisubizo gisanzwe c'umuntu).",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(10.dp),

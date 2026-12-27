@@ -87,13 +87,30 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <activity
+            android:name=".overlay.DolphinVoiceCommandActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <receiver
+            android:name=".overlay.DolphinBootReceiver"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
         <service
             android:name=".overlay.DolphinOverlayService"
             android:exported="false"
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="User-enabled floating Dolphin AI quick-reply chat overlay window." />
+                android:value="User-enabled floating Dolphin AI quick-reply chat and voice command overlay bubbles." />
         </service>
 
         <service

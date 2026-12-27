@@ -1,8 +1,10 @@
 package com.example.overlay
 
 import android.app.Notification
+import android.content.ComponentName
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Bundle
 import android.os.PowerManager
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
@@ -10,6 +12,7 @@ import android.util.Log
 import com.example.ai.ChatIntentDetector
 import com.example.ai.RenderBackendClient
 import com.example.data.AppSettingsStore
+import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -29,11 +32,17 @@ class DolphinNotificationListener : NotificationListenerService() {
         super.onListenerConnected()
         DolphinNotificationStore.hydrate(this)
         DolphinNotificationStore.setListenerConnected(true)
+        Log.i(TAG, "NotificationListener connected")
+        DolphinAlwaysOnHelper.ensureRunning(this)
     }
 
     override fun onListenerDisconnected() {
         super.onListenerDisconnected()
         DolphinNotificationStore.setListenerConnected(false)
+        Log.w(TAG, "NotificationListener disconnected — requesting rebind")
+        runCatching {
+            requestRebind(ComponentName(this, DolphinNotificationListener::class.java))
+        }
     }
 
     override fun onDestroy() {
@@ -48,16 +57,26 @@ class DolphinNotificationListener : NotificationListenerService() {
         val pkg = sbn.packageName.orEmpty()
         if (pkg.isBlank() || pkg == packageName || pkg == "android" || pkg == "com.android.systemui") return
 
-        // Ignore grouped summary notifications so we only process real messages
-        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
+        // Skip ongoing/service notifications (e.g. "WhatsApp Web is currently active")
+        if ((notification.flags and Notification.FLAG_ONGOING_EVENT) != 0) return
+
+        // Ignore grouped summary headers only when they do not carry a real reply action
+        val replyHandle = extractReplyAction(notification)
+        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0 && replyHandle == null) return
 
         val extras = notification.extras ?: return
-        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
-        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim()
-            ?.takeIf { it.isNotBlank() }
-            ?: extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
+        val extracted = extractLatestMessage(extras)
+        val title = extracted.first.ifBlank {
+            extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+        }
+        val text = extracted.second.ifBlank {
+            extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim()
+                ?.takeIf { it.isNotBlank() }
+                ?: extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+        }
         if (title.isBlank() && text.isBlank()) return
         if (isNoisySystemMessage(text)) return
+        if (isSelfSentEcho(title, text)) return
 
         val appLabel = runCatching {
             val ai = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -72,9 +91,8 @@ class DolphinNotificationListener : NotificationListenerService() {
         }
 
         val appKey = classifySocialAppKey(pkg)
-        val combined = "$title $text".lowercase()
+        val combined = "$title $text".lowercase(Locale.ROOT)
         val isMessagingApp = appKey != "other" || MESSAGING_PACKAGES.any { pkg.contains(it, ignoreCase = true) }
-        val replyHandle = extractReplyAction(notification)
         val needsReply = replyHandle != null ||
             isMessagingApp ||
             combined.contains("missed call") ||
@@ -92,7 +110,7 @@ class DolphinNotificationListener : NotificationListenerService() {
             appLabel = appLabel,
             appKey = appKey,
             senderTitle = title.ifBlank { appLabel },
-            messageText = text.take(240),
+            messageText = text.take(260),
             timestampMs = System.currentTimeMillis(),
             needsReply = needsReply,
             isCommitmentOrReminder = isCommitment,
@@ -104,13 +122,18 @@ class DolphinNotificationListener : NotificationListenerService() {
         val settings = settingsStore.current()
         val appAllowed = appKey == "other" || settings.allowedSocialApps.contains(appKey)
 
+        Log.i(
+            TAG,
+            "Incoming app=$appKey($pkg) sender=${captured.senderTitle} autoReply=${settings.autoReplyWhileAwayEnabled} allowed=$appAllowed hasHandle=${replyHandle != null}"
+        )
+
         // Official Android Auto-Reply While Away (uses RemoteInput direct-reply action)
         if (
             settings.autoReplyWhileAwayEnabled &&
             appAllowed &&
             replyHandle != null &&
             text.isNotBlank() &&
-            DolphinNotificationStore.canAutoReplySender(appKey, captured.senderTitle)
+            DolphinNotificationStore.tryBeginAutoReply(appKey, captured.senderTitle)
         ) {
             val contactHistory = DolphinNotificationStore.getContactHistory(
                 appKey = appKey,
@@ -123,9 +146,10 @@ class DolphinNotificationListener : NotificationListenerService() {
                 val wakeLock = runCatching {
                     pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DolphinAI:AutoReplyWake")?.apply {
                         setReferenceCounted(false)
-                        acquire(25_000L)
+                        acquire(50_000L)
                     }
                 }.getOrNull()
+                var sent = false
                 try {
                     val replyText = generateAutoReply(
                         settingsStore = settingsStore,
@@ -134,9 +158,13 @@ class DolphinNotificationListener : NotificationListenerService() {
                         message = captured.messageText,
                         awayNote = settings.awayReplyNote,
                         historyTurns = contactHistory,
-                    ) ?: settings.awayReplyNote.trim().takeIf { it.isNotBlank() }
-                    if (!replyText.isNullOrBlank()) {
-                        val sent = DolphinNotificationStore.sendDirectReply(
+                    ) ?: buildHumanFallbackReply(
+                        incomingText = captured.messageText,
+                        awayNote = settings.awayReplyNote,
+                        preferredLang = settings.appLanguage,
+                    )
+                    if (replyText.isNotBlank()) {
+                        sent = DolphinNotificationStore.sendDirectReply(
                             context = this@DolphinNotificationListener,
                             notificationId = captured.id,
                             replyText = replyText,
@@ -150,6 +178,7 @@ class DolphinNotificationListener : NotificationListenerService() {
                         }
                     }
                 } finally {
+                    DolphinNotificationStore.finishAutoReply(appKey, captured.senderTitle, sent)
                     runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
                 }
             }
@@ -172,6 +201,40 @@ class DolphinNotificationListener : NotificationListenerService() {
             }
             DolphinPermissionsHelper.showProactivePopup(this, msg)
         }
+    }
+
+    /**
+     * Reads Android MessagingStyle EXTRA_MESSAGES first so grouped/multi-message WhatsApp,
+     * Messenger, Telegram, Instagram, and SMS notifications yield the REAL latest incoming message.
+     */
+    private fun extractLatestMessage(extras: Bundle): Pair<String, String> {
+        val convTitle = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.trim().orEmpty()
+        @Suppress("DEPRECATION")
+        val messagesParcel = extras.getParcelableArray(Notification.EXTRA_MESSAGES)
+        if (!messagesParcel.isNullOrEmpty()) {
+            val latest = messagesParcel.lastOrNull() as? Bundle
+            if (latest != null) {
+                val msgText = latest.getCharSequence("text")?.toString()?.trim().orEmpty()
+                val msgSender = latest.getCharSequence("sender")?.toString()?.trim().orEmpty()
+                    .ifBlank {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            (latest.getParcelable<android.app.Person>("sender_person"))?.name?.toString()?.trim().orEmpty()
+                        } else ""
+                    }
+                val finalTitle = convTitle.ifBlank { msgSender }
+                if (msgText.isNotBlank()) return finalTitle to msgText
+            }
+        }
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+        return title to text
+    }
+
+    private fun isSelfSentEcho(title: String, text: String): Boolean {
+        val lowTitle = title.lowercase(Locale.ROOT)
+        val lowText = text.lowercase(Locale.ROOT)
+        return lowTitle == "you" || lowTitle == "me" || lowTitle == "wewe" ||
+            lowText.startsWith("you:") || lowText.startsWith("me:") || lowText.startsWith("jewe:")
     }
 
     private suspend fun generateAutoReply(
@@ -206,27 +269,83 @@ class DolphinNotificationListener : NotificationListenerService() {
         }
         repeat(2) { attempt ->
             val result = runCatching {
-                val raw = backendClient.postJson(RenderBackendClient.CHAT_ENDPOINT, payload, readTimeoutMs = 14_000)
+                val raw = backendClient.postJson(
+                    endpointPath = RenderBackendClient.CHAT_ENDPOINT,
+                    payload = payload,
+                    readTimeoutMs = 32_000,
+                )
                 val extracted = RenderBackendClient.extractTextFromResponse(raw).trim().trim('"').take(260)
                 ChatIntentDetector.sanitizeHumanReply(extracted)
             }.onFailure { err ->
                 Log.w(TAG, "Auto-reply attempt ${attempt + 1} failed", err)
             }.getOrNull()?.takeIf { it.isNotBlank() }
             if (result != null) return result
-            if (attempt == 0) delay(350)
+            if (attempt == 0) delay(450)
         }
         return null
     }
 
+    /**
+     * Natural human fallback used only when Render backend is waking up or unreachable,
+     * so contacts ALWAYS receive a warm reply immediately (never mentions AI or bot).
+     */
+    private fun buildHumanFallbackReply(
+        incomingText: String,
+        awayNote: String,
+        preferredLang: String,
+    ): String {
+        val custom = awayNote.trim()
+        if (custom.isNotBlank()) return custom
+
+        val low = incomingText.lowercase(Locale.ROOT)
+        val isGreeting = listOf("mwaramutse", "bwakeye", "amakuru", "hi", "hello", "hey", "habari", "mambo", "bonjour", "salut")
+            .any { low.contains(it) }
+        val looksSwahili = listOf("habari", "mambo", "sawa", "vipi", "karibu", "nisaidie").any { low.contains(it) }
+        val looksEnglish = Regex("""\b(hi|hello|hey|how are you|please|thanks|where|when|call)\b""").containsMatchIn(low)
+        val looksFrench = Regex("""\b(bonjour|salut|bonsoir|merci|comment|cv|ca va)\b""").containsMatchIn(low)
+
+        return when {
+            looksEnglish -> if (isGreeting) {
+                "Hey! I'm around, thanks for texting — I'll reply properly in a moment."
+            } else {
+                "Got your message! I'll get back to you properly shortly."
+            }
+            looksSwahili -> if (isGreeting) {
+                "Habari! Asante kwa ujumbe wako, nitakujibu vizuri hivi punde."
+            } else {
+                "Nimepata ujumbe wako! Nitakujibu kwa undani baada ya muda mfupi."
+            }
+            looksFrench -> if (isGreeting) {
+                "Salut ! Merci pour ton message, je te réponds comme il faut tout à l'heure."
+            } else {
+                "J'ai bien reçu ton message, je te réponds très vite."
+            }
+            preferredLang.equals("en", ignoreCase = true) ->
+                "Got your message! I'll reply properly in a moment."
+            preferredLang.equals("sw", ignoreCase = true) ->
+                "Nimepata ujumbe wako! Nitakujibu hivi punde."
+            else -> if (isGreeting) {
+                "Mwaramutse! Murakoze kunyandikira, ndaza kukwishura neza mu kanya gatoya."
+            } else {
+                "Nabonye ubutumwa bwawe! Ndaza kukwandikira neza mu kanya gatoya."
+            }
+        }
+    }
+
     private fun extractReplyAction(notification: Notification): ReplyActionHandle? {
-        // Check standard notification actions first
-        notification.actions?.forEach { action ->
+        // 1. Standard notification actions (prefer explicit SEMANTIC_ACTION_REPLY first)
+        val stdActions = notification.actions.orEmpty()
+        stdActions.sortedByDescending { action ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                action.semanticAction == Notification.Action.SEMANTIC_ACTION_REPLY
+            ) 1 else 0
+        }.forEach { action ->
             val remoteInput = action.remoteInputs?.firstOrNull()
             if (remoteInput != null && action.actionIntent != null) {
                 return ReplyActionHandle(action.actionIntent, remoteInput)
             }
         }
-        // Check WearableExtender actions (used by WhatsApp, Messenger, Telegram, etc.)
+        // 2. WearableExtender actions (used by WhatsApp, Messenger, Telegram, Instagram)
         val wearableActions = Notification.WearableExtender(notification).actions
         wearableActions.forEach { action ->
             val remoteInput = action.remoteInputs?.firstOrNull()
@@ -238,7 +357,7 @@ class DolphinNotificationListener : NotificationListenerService() {
     }
 
     private fun classifySocialAppKey(pkg: String): String {
-        val lower = pkg.lowercase()
+        val lower = pkg.lowercase(Locale.ROOT)
         return when {
             "whatsapp" in lower -> "whatsapp"
             "orca" in lower || "messenger" in lower -> "messenger"
@@ -251,13 +370,13 @@ class DolphinNotificationListener : NotificationListenerService() {
     }
 
     private fun isNoisySystemMessage(text: String): Boolean {
-        val lower = text.lowercase()
+        val lower = text.lowercase(Locale.ROOT).trim()
         return lower.startsWith("checking for new messages") ||
             lower.startsWith("syncing") ||
             lower.startsWith("uploading") ||
             lower.startsWith("sending message") ||
-            lower.contains("new messages from") ||
-            lower == "missed voice call"
+            lower == "missed voice call" ||
+            Regex("""^\d+\s+new\s+messages?$""").matches(lower)
     }
 
     companion object {
@@ -271,6 +390,7 @@ class DolphinNotificationListener : NotificationListenerService() {
             "telegram",
             "instagram",
             "facebook.katana",
+            "facebook.lite",
             "gm",
             "outlook",
             "signal",

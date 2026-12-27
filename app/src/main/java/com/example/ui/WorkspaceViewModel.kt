@@ -1642,7 +1642,32 @@ class WorkspaceViewModel(
         if (topic.isBlank()) return
         val course = learningStore.addCourse(topic, level, language)
         _tutorReply.value = null
-        _bannerMessage.value = "Icirwa '${course.topic}' congewemwo! Fyonda 'Isomo Rishasha' canke 'Practice Ubu'."
+        if (isOnline.value) {
+            _bannerMessage.value = "Icirwa '${course.topic}' congewemwo! Ndiriko ndagutegurira Isomo rya 1..."
+            generateNextLesson(course)
+        } else {
+            _bannerMessage.value = "Icirwa '${course.topic}' congewemwo! Fyonda 'Isomo Rishasha' umaze kuronka internet."
+        }
+    }
+
+    fun askQuickLearnTutor(question: String, language: String) {
+        if (_learningTutorLoading.value || question.isBlank()) return
+        if (!isOnline.value) {
+            _bannerMessage.value = "Kubaza mwarimu bikeneye internet."
+            return
+        }
+        viewModelScope.launch {
+            _learningTutorLoading.value = true
+            try {
+                learningCoach.askAnything(question, language)
+                    .onSuccess { reply -> _tutorReply.value = reply }
+                    .onFailure { e ->
+                        _bannerMessage.value = e.localizedMessage ?: "Ntivyakunze kubaza mwarimu."
+                    }
+            } finally {
+                _learningTutorLoading.value = false
+            }
+        }
     }
 
     fun selectLearningCourse(courseId: String) {

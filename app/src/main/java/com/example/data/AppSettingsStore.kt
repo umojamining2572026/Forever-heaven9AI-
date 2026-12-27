@@ -26,7 +26,7 @@ data class AppSettings(
     val renderBackendUrl: String = BuildConfig.RENDER_BACKEND_URL.trim().trimEnd('/'),
     val proactiveOverlayEnabled: Boolean = true,
     val appLanguage: String = "rn",
-    val autoReplyWhileAwayEnabled: Boolean = false,
+    val autoReplyWhileAwayEnabled: Boolean = true,
     val allowedSocialApps: Set<String> = DEFAULT_SOCIAL_APPS,
     val awayReplyNote: String = "",
 ) {
@@ -70,7 +70,11 @@ class AppSettingsStore(private val context: Context) {
                 ?: BuildConfig.RENDER_BACKEND_URL.trim().trimEnd('/'),
             proactiveOverlayEnabled = prefs.getBoolean(KEY_PROACTIVE_OVERLAY, true),
             appLanguage = prefs.getString(KEY_APP_LANGUAGE, "rn") ?: "rn",
-            autoReplyWhileAwayEnabled = prefs.getBoolean(KEY_AUTO_REPLY_AWAY, false),
+            autoReplyWhileAwayEnabled = if (prefs.getBoolean(KEY_AUTO_REPLY_EXPLICIT, false)) {
+                prefs.getBoolean(KEY_AUTO_REPLY_AWAY, true)
+            } else {
+                true
+            },
             allowedSocialApps = prefs.getStringSet(KEY_ALLOWED_SOCIAL_APPS, null)
                 ?.toSet()
                 ?: AppSettings.DEFAULT_SOCIAL_APPS,
@@ -100,6 +104,7 @@ class AppSettingsStore(private val context: Context) {
             .putBoolean(KEY_PROACTIVE_OVERLAY, updated.proactiveOverlayEnabled)
             .putString(KEY_APP_LANGUAGE, updated.appLanguage)
             .putBoolean(KEY_AUTO_REPLY_AWAY, updated.autoReplyWhileAwayEnabled)
+            .putBoolean(KEY_AUTO_REPLY_EXPLICIT, true)
             .putStringSet(KEY_ALLOWED_SOCIAL_APPS, updated.allowedSocialApps)
             .putString(KEY_AWAY_REPLY_NOTE, updated.awayReplyNote.take(180))
             .apply()
@@ -163,6 +168,7 @@ class AppSettingsStore(private val context: Context) {
         private const val KEY_PROACTIVE_OVERLAY = "proactive_overlay_enabled"
         private const val KEY_APP_LANGUAGE = "app_language"
         private const val KEY_AUTO_REPLY_AWAY = "auto_reply_while_away"
+        private const val KEY_AUTO_REPLY_EXPLICIT = "auto_reply_explicitly_set"
         private const val KEY_ALLOWED_SOCIAL_APPS = "allowed_social_apps"
         private const val KEY_AWAY_REPLY_NOTE = "away_reply_note"
     }

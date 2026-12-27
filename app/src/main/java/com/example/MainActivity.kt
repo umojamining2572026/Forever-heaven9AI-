@@ -34,6 +34,7 @@ import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.AppSettingsStore
 import com.example.learn.LearningStore
+import com.example.overlay.DolphinAlwaysOnHelper
 
 class MainActivity : ComponentActivity() {
     private var openPlannerRequested by mutableStateOf(false)
@@ -51,6 +52,7 @@ class MainActivity : ComponentActivity() {
         if (learnReminder.enabled) {
             DailyPlannerScheduler.scheduleLearningReminder(this, learnReminder.hour, learnReminder.minute)
         }
+        DolphinAlwaysOnHelper.ensureRunning(this)
         openPlannerRequested = intent?.getBooleanExtra(DailyPlannerNotifications.EXTRA_OPEN_PLANNER, false) == true
         openLearnRequested = intent?.getBooleanExtra(DailyPlannerNotifications.EXTRA_OPEN_LEARN, false) == true
 
