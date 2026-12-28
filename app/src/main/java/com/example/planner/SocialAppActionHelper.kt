@@ -2,12 +2,15 @@ package com.example.planner
 
 import android.Manifest
 import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.ContactsContract
 import androidx.core.content.ContextCompat
+import com.example.data.DolphinMemoryStore
+import com.example.overlay.DolphinNotificationStore
 import java.net.URLEncoder
 import java.text.Normalizer
 import java.util.Locale
@@ -16,6 +19,8 @@ enum class ContactActionKind {
     WHATSAPP_VOICE_CALL,
     WHATSAPP_VIDEO_CALL,
     WHATSAPP_MESSAGE,
+    FACEBOOK_MESSAGE,
+    MESSENGER_MESSAGE,
     PHONE_CALL,
 }
 
@@ -29,6 +34,9 @@ data class ContactActionResult(
     val handled: Boolean,
     val replyText: String,
     val needsContactsPermission: Boolean = false,
+    val actionUrl: String = "",
+    val didSendDirect: Boolean = false,
+    val shouldNotifyConfirmation: Boolean = false,
 )
 
 data class DeviceContact(
@@ -50,6 +58,8 @@ object SocialAppActionHelper {
     private const val WA_BIZ_PKG = "com.whatsapp.w4b"
     private const val FB_PKG = "com.facebook.katana"
     private const val FB_LITE_PKG = "com.facebook.lite"
+    private const val MESSENGER_PKG = "com.facebook.orca"
+    private const val MESSENGER_LITE_PKG = "com.facebook.mlite"
 
     private const val WA_VOIP_MIME = "vnd.android.cursor.item/vnd.com.whatsapp.voip.call"
     private const val WA_VIDEO_MIME = "vnd.android.cursor.item/vnd.com.whatsapp.video.call"
@@ -141,7 +151,8 @@ object SocialAppActionHelper {
     }
 
     /**
-     * Parses Kirundi, English, and Swahili voice/text commands for WhatsApp calls, messages, and phone calls.
+     * Parses Kirundi, French, English, and Swahili voice/text commands for WhatsApp,
+     * Facebook, Messenger messages/calls, and normal phone calls.
      */
     fun parseContactAction(rawText: String): ParsedContactAction? {
         val text = rawText.trim()
@@ -149,9 +160,11 @@ object SocialAppActionHelper {
         val low = text.lowercase(Locale.ROOT)
 
         val mentionsWhatsapp = low.contains("whatsapp") || low.contains("watsap") || low.contains("whatsap") || low.contains("wasap")
+        val mentionsMessenger = low.contains("messenger") || low.contains("mesenger") || low.contains("messenja")
+        val mentionsFacebook = low.contains("facebook") || low.contains("face book") || Regex("""\bfb\b""").containsMatchIn(low)
         val isVideo = Regex("""\bvideo\b""").containsMatchIn(low)
         val isMessageVerb = Regex(
-            """\b(andikira|rundikira|message|text|dm|mwandikie|andikia)\b|tuma ubutumwa|send message|tuma ujumbe|write to"""
+            """\b(andikira|andikire|andikite|wandikire|wandikite|wandikira|mwandikire|umwandikire|mumwandikire|ndamwandikire|nyandikira|nyandikire|rundikira|rungikira|umurungikire|ndungikira|runkikira|mwandikie|andikia|message|msg|text|dm|inbox|chat|ecris|écris)\b|tuma ubutumwa|send message|tuma ujumbe|write to|envoie un message|envoie message"""
         ).containsMatchIn(low)
         val isCallVerb = Regex(
             """\b(ntelephone|ntelefone|nterefone|terefona|telefone|telephone|hamagara|mpamagarire|mumpamagarire|duhamagare|call|dial|ring|piga|mpigie|pigia)\b|simu kwa"""
@@ -159,22 +172,26 @@ object SocialAppActionHelper {
 
         if (!isCallVerb && !isMessageVerb) return null
 
-        // Extract optional message body after "ngo " / "saying " / "kuwa " / "akisema " / "that "
+        // Extract optional message body after "ngo " / "umubwire " / "saying " / "kuwa " / "akisema " / "that "
         var mainPart = text
         var messageBody = ""
         if (isMessageVerb) {
-            val bodySplit = Regex("""(?i)\s+(ngo|saying|that|kuwa|kwamba|akisema|msg|message)\s+""").find(text)
+            val bodySplit = Regex(
+                """(?i)\s+(?:umubwire\s+ngo|ubwire\s+ngo|ngo|umubwire|ubwire|saying|that|kuwa|kwamba|akisema|mwambie|dis[- ]lui|msg|message)\s+"""
+            ).find(text)
             if (bodySplit != null) {
                 mainPart = text.substring(0, bodySplit.range.first).trim()
-                messageBody = text.substring(bodySplit.range.last + 1).trim()
+                messageBody = text.substring(bodySplit.range.last + 1)
+                    .replace(Regex("""(?i)\s+(?:hama|hanyuma|maze|ugaca|igaca)\s+(?:unsubize|impa|umpa|ubwire|umbwire).*$"""), "")
+                    .trim()
             }
         }
 
-        // Remove known verbs and filler words across Kirundi, English, and Swahili
+        // Remove known platform names, verbs, and Kirundi/French/English/Swahili filler words
         var target = mainPart
             .replace(
                 Regex(
-                    """(?i)\b(please|tafadhali|ndagusaba|kora|go|genda|kuri|ku|on|via|using|with|kwa|na|wa|mu|muri|yanje|yangu|yacu|yawe|uyu|uyo|nawe|mwijwi|whatsapp|watsap|whatsap|wasap|ntelephone|ntelefone|nterefone|terefona|telefone|telephone|mumpamagarire|mpamagarire|hamagara|duhamagare|call|dial|ring|video|voice|audio|piga|mpigie|pigia|simu|andikira|rundikira|tuma|ujumbe|mwandikie|andikia|message|text|send|write|to|for|my|inshuti|umuntu|open|fungura)\b"""
+                    """(?i)\b(please|tafadhali|ndagusaba|kora|go|genda|kuri|ku|on|via|using|with|kwa|na|wa|mu|muri|yanje|yangu|yacu|yawe|uyu|uno|uyo|urya|nawe|mwijwi|face\s*book|facebook|fb|messenger|mesenger|messenja|whatsapp|watsap|whatsap|wasap|ntelephone|ntelefone|nterefone|terefona|telefone|telephone|mumpamagarire|mpamagarire|hamagara|duhamagare|call|dial|ring|video|voice|audio|piga|mpigie|pigia|simu|andikira|andikire|andikite|wandikire|wandikite|wandikira|mwandikire|umwandikire|mumwandikire|ndamwandikire|nyandikira|nyandikire|rundikira|rungikira|umurungikire|ndungikira|runkikira|mwandikie|andikia|tuma|ubutumwa|ujumbe|message|msg|text|dm|inbox|chat|send|write|ecris|écris|envoie|to|for|my|inshuti|umuntu|umunywanyi|open|fungura|gaca|igaca|ugaca|ubikora|ibikora|maze|unsubize|impa|inyishu|ko|yabikoze|ngo|umubwire|ubwire)\b"""
                 ),
                 " "
             )
@@ -182,16 +199,21 @@ object SocialAppActionHelper {
             .replace(Regex("""\s+"""), " ")
             .trim()
 
-        if (target.length < 2) return null
-
-        // Avoid hijacking "call 911" or pure digits if handled elsewhere — actually pure digits work too!
         val kind = when {
+            mentionsMessenger && isMessageVerb -> ContactActionKind.MESSENGER_MESSAGE
+            mentionsFacebook && isMessageVerb -> ContactActionKind.FACEBOOK_MESSAGE
             mentionsWhatsapp && isMessageVerb -> ContactActionKind.WHATSAPP_MESSAGE
             mentionsWhatsapp && isVideo -> ContactActionKind.WHATSAPP_VIDEO_CALL
             mentionsWhatsapp -> ContactActionKind.WHATSAPP_VOICE_CALL
             isCallVerb -> ContactActionKind.PHONE_CALL
             else -> return null
         }
+
+        // For Facebook/Messenger, allow empty targetQuery (e.g. "genda kuri Facebook wandikite uyu" -> latest contact)
+        if (target.length < 2 && kind != ContactActionKind.FACEBOOK_MESSAGE && kind != ContactActionKind.MESSENGER_MESSAGE) {
+            return null
+        }
+        if (target.length < 2) target = ""
 
         return ParsedContactAction(
             kind = kind,
@@ -201,6 +223,10 @@ object SocialAppActionHelper {
     }
 
     fun executeContactAction(context: Context, action: ParsedContactAction): ContactActionResult {
+        if (action.kind == ContactActionKind.FACEBOOK_MESSAGE || action.kind == ContactActionKind.MESSENGER_MESSAGE) {
+            return executeFacebookOrMessengerMessage(context, action)
+        }
+
         // Direct phone digits require zero Contacts permission
         val digitsOnly = action.targetQuery.filter { it.isDigit() || it == '+' }
         val looksLikeNumber = digitsOnly.length >= 6 && digitsOnly.count { it.isDigit() } >= 6
@@ -236,6 +262,137 @@ object SocialAppActionHelper {
             contactId = match.contactId,
             action = action,
         )
+    }
+
+    private fun executeFacebookOrMessengerMessage(
+        context: Context,
+        action: ParsedContactAction,
+    ): ContactActionResult {
+        DolphinNotificationStore.hydrate(context)
+        val isMessenger = action.kind == ContactActionKind.MESSENGER_MESSAGE
+        val appLabel = if (isMessenger) "Messenger" else "Facebook"
+        val fbApps = setOf("facebook", "messenger")
+
+        // 1. Try REAL background send via active RemoteInput notification action!
+        val liveTarget = DolphinNotificationStore.findBestReplyTargetForContact(
+            appKeys = fbApps,
+            queryName = action.targetQuery,
+            requireLiveHandle = true,
+        )
+        if (liveTarget != null && action.messageBody.isNotBlank()) {
+            val sent = DolphinNotificationStore.sendDirectReply(
+                context = context,
+                notificationId = liveTarget.id,
+                replyText = action.messageBody,
+                autoReplied = false,
+            )
+            if (sent) {
+                DolphinMemoryStore.recordConversationMemory(
+                    context = context,
+                    userText = "Andikira ${liveTarget.senderTitle} kuri ${liveTarget.appLabel}: ${action.messageBody}",
+                    assistantText = "Nabikoze! Narungikiye ubutumwa kwa ${liveTarget.senderTitle} kuri ${liveTarget.appLabel}.",
+                )
+                return ContactActionResult(
+                    handled = true,
+                    didSendDirect = true,
+                    shouldNotifyConfirmation = true,
+                    replyText = "Nabikoze! Narungikiye ubutumwa kuri **${liveTarget.appLabel}** kwa **${liveTarget.senderTitle}**: \"${action.messageBody}\".",
+                )
+            }
+        }
+
+        // 2. Copy message text (if provided) so user can paste in 1 tap when direct-reply isn't open
+        val copied = if (action.messageBody.isNotBlank()) {
+            runCatching {
+                val cm = context.getSystemService(ClipboardManager::class.java)
+                cm?.setPrimaryClip(ClipData.newPlainText("Dolphin Facebook Message", action.messageBody))
+                true
+            }.getOrDefault(false)
+        } else false
+
+        val recentKnown = liveTarget ?: DolphinNotificationStore.findBestReplyTargetForContact(
+            appKeys = fbApps,
+            queryName = action.targetQuery,
+            requireLiveHandle = false,
+        )
+        val displayTarget = action.targetQuery.ifBlank { recentKnown?.senderTitle.orEmpty() }
+        val searchUrl = if (action.targetQuery.isNotBlank()) {
+            "https://m.facebook.com/search/people/?q=${URLEncoder.encode(action.targetQuery, "UTF-8")}"
+        } else {
+            "https://m.facebook.com/messages/"
+        }
+
+        val opened = if (action.targetQuery.isNotBlank() && !isMessenger) {
+            openFacebookSearchOrApp(context, searchUrl)
+        } else {
+            openMessengerOrFacebookApp(context, preferMessenger = isMessenger || recentKnown?.appKey == "messenger", fallbackUrl = searchUrl)
+        }
+
+        val replyMsg = when {
+            !opened -> "Sinashoboye gufungura $appLabel. Suzuma ko Facebook canke Messenger iri kuri iyi telefone."
+            displayTarget.isNotBlank() && copied ->
+                "Nafunguye $appLabel kuri **$displayTarget** kandi nakopiye ubutumwa (\"${action.messageBody}\"). Fyonda **Paste → Send** kugira ubutumwa bugende!"
+            displayTarget.isNotBlank() && liveTarget != null && action.messageBody.isBlank() ->
+                "Nabonye **$displayTarget** kuri ${liveTarget.appLabel}! Kugira nkamwandikire ubwo nyene, vuga ngo: \"Genda kuri Facebook wandikire $displayTarget ngo [ubutumwa bwawe]\"."
+            displayTarget.isNotBlank() ->
+                "Nafunguye $appLabel kuri **$displayTarget**. Hitamwo izina ryiwe maze wandike ubutumwa!"
+            copied ->
+                "Nafunguye $appLabel kandi nakopiye ubutumwa (\"${action.messageBody}\"). Hitamwo uwo ushaka kwandikira ufyonde **Paste → Send**!"
+            else ->
+                "Nafunguye $appLabel! Kugira nkorere ubutumwa ubwo nyene, vuga izina n'ubutumwa (urugero: \"Genda kuri Facebook wandikire Jean ngo mwaramutse\")."
+        }
+
+        return ContactActionResult(
+            handled = true,
+            didSendDirect = false,
+            shouldNotifyConfirmation = true,
+            actionUrl = searchUrl,
+            replyText = replyMsg,
+        )
+    }
+
+    private fun openFacebookSearchOrApp(context: Context, searchUrl: String): Boolean {
+        val fbDeepLink = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("fb://facewebmodal/f?href=${URLEncoder.encode(searchUrl, "UTF-8")}"),
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (runCatching { context.startActivity(fbDeepLink); true }.getOrDefault(false)) return true
+        val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(searchUrl)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (runCatching { context.startActivity(webIntent); true }.getOrDefault(false)) return true
+        return openFacebookApp(context)
+    }
+
+    private fun openMessengerOrFacebookApp(
+        context: Context,
+        preferMessenger: Boolean,
+        fallbackUrl: String,
+    ): Boolean {
+        val pm = context.packageManager
+        val order = if (preferMessenger) {
+            listOf(MESSENGER_PKG, MESSENGER_LITE_PKG, FB_PKG, FB_LITE_PKG)
+        } else {
+            listOf(FB_PKG, FB_LITE_PKG, MESSENGER_PKG, MESSENGER_LITE_PKG)
+        }
+        for (pkg in order) {
+            val intent = pm.getLaunchIntentForPackage(pkg)?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (intent != null && runCatching { context.startActivity(intent); true }.getOrDefault(false)) {
+                return true
+            }
+        }
+        return runCatching {
+            context.startActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            )
+            true
+        }.getOrDefault(false)
     }
 
     private fun executeWithPhoneNumber(
@@ -314,6 +471,8 @@ object SocialAppActionHelper {
             }
 
             ContactActionKind.PHONE_CALL -> openDialer(context, displayName, cleanDigits)
+            ContactActionKind.FACEBOOK_MESSAGE,
+            ContactActionKind.MESSENGER_MESSAGE -> executeFacebookOrMessengerMessage(context, action)
         }
     }
 

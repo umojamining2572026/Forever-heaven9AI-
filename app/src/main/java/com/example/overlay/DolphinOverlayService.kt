@@ -1236,11 +1236,16 @@ class DolphinOverlayService : Service() {
             return sb.toString().trim() to "https://m.facebook.com"
         }
 
-        // 2. WhatsApp voice/video call, WhatsApp message, and phone call by contact name
+        // 2. WhatsApp voice/video call, WhatsApp/Facebook/Messenger message, and phone call by contact name
         val contactAction = SocialAppActionHelper.parseContactAction(prompt)
         if (contactAction != null) {
             val callRes = SocialAppActionHelper.executeContactAction(this@DolphinOverlayService, contactAction)
-            return callRes.replyText to ""
+            if (callRes.shouldNotifyConfirmation) {
+                val plainConfirm = callRes.replyText.replace("**", "")
+                val title = if (callRes.didSendDirect) "Dolphin AI · Byarungitswe" else "Dolphin AI · Facebook / Messenger"
+                postActionConfirmationNotification(title, plainConfirm, callRes.actionUrl)
+            }
+            return callRes.replyText.replace("**", "") to callRes.actionUrl
         }
 
         // 3. Device Settings, Brightness, Hardware Controls, Kirundi Phone Helper & Dolphin Settings
@@ -1294,12 +1299,50 @@ class DolphinOverlayService : Service() {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
+    private fun postActionConfirmationNotification(title: String, message: String, actionUrl: String) {
+        val canPostNotif = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        if (!canPostNotif) return
+        val contentIntent = if (actionUrl.startsWith("https://") || actionUrl.startsWith("http://")) {
+            PendingIntent.getActivity(
+                this,
+                7,
+                Intent(Intent.ACTION_VIEW, android.net.Uri.parse(actionUrl)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                },
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+        } else {
+            PendingIntent.getActivity(
+                this,
+                8,
+                Intent(this, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                },
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+        }
+        val notif = NotificationCompat.Builder(this, GREETING_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification_fh)
+            .setContentTitle(title)
+            .setContentText(message)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setContentIntent(contentIntent)
+            .build()
+        runCatching {
+            getSystemService(NotificationManager::class.java)?.notify(ACTION_CONFIRM_NOTIF_ID, notif)
+        }
+    }
+
     companion object {
         private const val TAG = "DolphinOverlayService"
         private const val CHANNEL_ID = "dolphin_overlay_channel"
         private const val GREETING_CHANNEL_ID = "dolphin_online_greeting_channel"
         private const val NOTIF_ID = 8042
         private const val GREETING_NOTIF_ID = 8043
+        private const val ACTION_CONFIRM_NOTIF_ID = 8044
         private const val PREFS_GREETING = "dolphin_online_greeting_prefs"
         private const val KEY_LAST_GREETING_MS = "last_greeting_ms"
         private const val GREETING_COOLDOWN_MS = 5 * 60 * 1000L

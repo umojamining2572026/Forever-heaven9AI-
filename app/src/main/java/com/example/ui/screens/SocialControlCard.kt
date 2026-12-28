@@ -58,6 +58,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.AppSettings
 import com.example.overlay.CapturedNotification
+import com.example.overlay.DolphinNotificationListener
 import com.example.overlay.DolphinNotificationStore
 import com.example.overlay.DolphinPermissionsHelper
 import com.example.ui.theme.Amber400
@@ -263,6 +264,40 @@ fun SocialControlCard(
                         style = MaterialTheme.typography.bodySmall,
                         color = Amber400,
                     )
+                }
+            } else if (appSettings.autoReplyWhileAwayEnabled && notificationAccessGranted) {
+                val scanScope = rememberCoroutineScope()
+                Button(
+                    onClick = {
+                        scanScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                            val count = DolphinNotificationListener.triggerActiveInboxScan()
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                val msg = when {
+                                    count < 0 -> "Notification Listener iriko irahuza — rindira amasegonda make wongere ugerageze."
+                                    count == 0 -> "Nta butumwa bushasha butarisurwa buboneka kuri notifications ubu."
+                                    else -> "Nsuzumye notifications: abanywanyi $count batangiye gusubizwa!"
+                                }
+                                onShowMessage(msg)
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Sapphire900,
+                        contentColor = Cyan400,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("scan_auto_reply_inbox_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Reply,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Suzuma & Subiza abanywanyi bose ubu")
                 }
             }
 

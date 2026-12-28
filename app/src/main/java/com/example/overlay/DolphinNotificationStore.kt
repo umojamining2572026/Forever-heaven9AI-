@@ -43,7 +43,9 @@ object DolphinNotificationStore {
     private const val MAX_ITEMS = 120
     private const val MAX_THREAD_TURNS_PER_CONTACT = 24
     private const val MAX_SAVED_CONTACTS = 60
-    private const val AUTO_REPLY_COOLDOWN_MS = 4_000L
+    private const val AUTO_REPLY_COOLDOWN_MS = 1_500L
+    private const val SELF_REPLY_ECHO_WINDOW_MS = 35_000L
+    private const val DUPLICATE_INCOMING_WINDOW_MS = 15_000L
 
     private val _notifications = MutableStateFlow<List<CapturedNotification>>(emptyList())
     val notifications: StateFlow<List<CapturedNotification>> = _notifications.asStateFlow()
@@ -56,8 +58,12 @@ object DolphinNotificationStore {
 
     private const val TAG = "DolphinNotifStore"
     private val replyHandles = ConcurrentHashMap<String, ReplyActionHandle>()
+    private val replyHandlesByContact = ConcurrentHashMap<String, ReplyActionHandle>()
     private val lastAutoReplyBySender = ConcurrentHashMap<String, Long>()
     private val inFlightAutoReplyBySender = ConcurrentHashMap<String, Boolean>()
+    private val pendingFollowUpBySender = ConcurrentHashMap<String, Boolean>()
+    private val lastSentReplyByContact = ConcurrentHashMap<String, Pair<String, Long>>()
+    private val lastIncomingByContact = ConcurrentHashMap<String, Pair<String, Long>>()
 
     fun setListenerConnected(connected: Boolean) {
         _listenerConnected.value = connected
@@ -76,18 +82,20 @@ object DolphinNotificationStore {
             (0 until arr.length()).mapNotNull { i ->
                 val obj = arr.optJSONObject(i) ?: return@mapNotNull null
                 val id = obj.optString("id")
+                val pkg = obj.optString("packageName")
+                val sender = obj.optString("senderTitle")
                 CapturedNotification(
                     id = id,
-                    packageName = obj.optString("packageName"),
+                    packageName = pkg,
                     appLabel = obj.optString("appLabel"),
                     appKey = obj.optString("appKey", "other"),
-                    senderTitle = obj.optString("senderTitle"),
+                    senderTitle = sender,
                     messageText = obj.optString("messageText"),
                     timestampMs = obj.optLong("timestampMs"),
                     needsReply = obj.optBoolean("needsReply"),
                     isCommitmentOrReminder = obj.optBoolean("isCommitmentOrReminder"),
                     handled = obj.optBoolean("handled"),
-                    canDirectReply = replyHandles.containsKey(id),
+                    canDirectReply = replyHandles.containsKey(id) || replyHandlesByContact.containsKey(pkgContactKey(pkg, sender)),
                     wasAutoReplied = obj.optBoolean("wasAutoReplied", false),
                     lastReplyText = obj.optString("lastReplyText", ""),
                     autoReplyStatus = obj.optString("autoReplyStatus", ""),
@@ -103,10 +111,17 @@ object DolphinNotificationStore {
         replyHandle: ReplyActionHandle? = null,
     ) {
         hydrate(context)
+        val pKey = pkgContactKey(item.packageName, item.senderTitle)
         if (replyHandle != null) {
             replyHandles[item.id] = replyHandle
+            replyHandlesByContact[pKey] = replyHandle
+        } else {
+            replyHandlesByContact[pKey]?.let { cached ->
+                replyHandles[item.id] = cached
+            }
         }
-        val storedItem = item.copy(canDirectReply = replyHandle != null || replyHandles.containsKey(item.id))
+        val canReplyNow = replyHandle != null || replyHandles.containsKey(item.id) || replyHandlesByContact.containsKey(pKey)
+        val storedItem = item.copy(canDirectReply = canReplyNow)
         val updated = (listOf(storedItem) + _notifications.value.filterNot {
             it.packageName == storedItem.packageName &&
                 it.senderTitle == storedItem.senderTitle &&
@@ -116,26 +131,128 @@ object DolphinNotificationStore {
         persist(context, updated)
     }
 
-    fun hasReplyHandle(id: String): Boolean = replyHandles.containsKey(id)
+    fun getCachedReplyHandle(packageName: String, senderTitle: String): ReplyActionHandle? =
+        replyHandlesByContact[pkgContactKey(packageName, senderTitle)]
 
-    fun tryBeginAutoReply(appKey: String, senderTitle: String): Boolean {
-        val key = "$appKey::${senderTitle.lowercase().trim()}"
-        val last = lastAutoReplyBySender[key] ?: 0L
-        val now = System.currentTimeMillis()
-        if (now - last < AUTO_REPLY_COOLDOWN_MS) return false
-        return inFlightAutoReplyBySender.putIfAbsent(key, true) == null
+    fun hasReplyHandle(id: String): Boolean {
+        if (replyHandles.containsKey(id)) return true
+        val item = _notifications.value.firstOrNull { it.id == id } ?: return false
+        return replyHandlesByContact.containsKey(pkgContactKey(item.packageName, item.senderTitle))
     }
 
-    fun finishAutoReply(appKey: String, senderTitle: String, succeeded: Boolean) {
-        val key = "$appKey::${senderTitle.lowercase().trim()}"
-        inFlightAutoReplyBySender.remove(key)
+    fun wasRecentlySentByUs(appKey: String, senderTitle: String, incomingText: String): Boolean {
+        val clean = incomingText.trim()
+        if (clean.isBlank()) return false
+        val pair = lastSentReplyByContact[contactKey(appKey, senderTitle)] ?: return false
+        val withinWindow = System.currentTimeMillis() - pair.second < SELF_REPLY_ECHO_WINDOW_MS
+        return withinWindow && pair.first.equals(clean, ignoreCase = true)
+    }
+
+    fun isDuplicateIncoming(appKey: String, senderTitle: String, incomingText: String): Boolean {
+        val clean = incomingText.trim()
+        if (clean.isBlank()) return true
+        val key = contactKey(appKey, senderTitle)
+        val now = System.currentTimeMillis()
+        val prev = lastIncomingByContact[key]
+        if (prev != null && prev.first.equals(clean, ignoreCase = true) && now - prev.second < DUPLICATE_INCOMING_WINDOW_MS) {
+            return true
+        }
+        lastIncomingByContact[key] = clean to now
+        return false
+    }
+
+    fun tryBeginAutoReply(appKey: String, senderTitle: String): Boolean {
+        val key = contactKey(appKey, senderTitle)
+        val last = lastAutoReplyBySender[key] ?: 0L
+        val now = System.currentTimeMillis()
+        if (inFlightAutoReplyBySender.putIfAbsent(key, true) != null) {
+            // Mark follow-up so a newer message arriving during generation is NOT dropped
+            pendingFollowUpBySender[key] = true
+            return false
+        }
+        if (now - last < AUTO_REPLY_COOLDOWN_MS) {
+            inFlightAutoReplyBySender.remove(key)
+            return false
+        }
+        return true
+    }
+
+    /**
+     * Releases the in-flight lock and returns true if a newer message from this contact arrived while replying.
+     */
+    fun finishAutoReply(appKey: String, senderTitle: String, succeeded: Boolean): Boolean {
+        val key = contactKey(appKey, senderTitle)
         if (succeeded) {
             lastAutoReplyBySender[key] = System.currentTimeMillis()
         }
+        val hasFollowUp = pendingFollowUpBySender.remove(key) == true
+        inFlightAutoReplyBySender.remove(key)
+        return hasFollowUp
     }
 
     fun canAutoReplySender(appKey: String, senderTitle: String): Boolean =
         tryBeginAutoReply(appKey, senderTitle)
+
+    fun findBestReplyTargetForContact(
+        appKeys: Set<String>,
+        queryName: String,
+        requireLiveHandle: Boolean = true,
+    ): CapturedNotification? {
+        val pool = _notifications.value.filter { item ->
+            (appKeys.isEmpty() || item.appKey in appKeys) &&
+                item.senderTitle.isNotBlank() &&
+                (!requireLiveHandle || hasReplyHandle(item.id))
+        }
+        if (pool.isEmpty()) return null
+        val normQuery = normalizeForMatch(queryName)
+        if (normQuery.isBlank()) {
+            return pool.maxByOrNull { it.timestampMs }
+        }
+        return pool
+            .mapNotNull { item ->
+                val normSender = normalizeForMatch(item.senderTitle)
+                val score = when {
+                    normSender == normQuery -> 0
+                    normSender.startsWith(normQuery) || normQuery.startsWith(normSender) -> 1
+                    normSender.contains(normQuery) -> 2
+                    else -> {
+                        val words = normSender.split(" ").filter { it.length >= 2 }
+                        val wordDist = words.minOfOrNull { levenshteinSimple(normQuery, it) } ?: 99
+                        val fullDist = levenshteinSimple(normQuery, normSender)
+                        val d = minOf(wordDist, fullDist)
+                        val maxAllowed = (normQuery.length / 3).coerceAtLeast(2)
+                        if (d <= maxAllowed) 3 + d else 999
+                    }
+                }
+                if (score < 999) score to item else null
+            }
+            .minWithOrNull(compareBy<Pair<Int, CapturedNotification>> { it.first }.thenByDescending { it.second.timestampMs })
+            ?.second
+    }
+
+    private fun normalizeForMatch(raw: String): String =
+        raw.trim().lowercase().replace('l', 'r').replace(Regex("""[^a-z0-9\s]"""), "").replace(Regex("""\s+"""), " ")
+
+    private fun levenshteinSimple(a: String, b: String): Int {
+        if (a == b) return 0
+        if (a.isEmpty()) return b.length
+        if (b.isEmpty()) return a.length
+        val dp = IntArray(b.length + 1) { it }
+        for (i in 1..a.length) {
+            var prev = dp[0]
+            dp[0] = i
+            for (j in 1..b.length) {
+                val temp = dp[j]
+                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                dp[j] = minOf(dp[j] + 1, dp[j - 1] + 1, prev + cost)
+                prev = temp
+            }
+        }
+        return dp[b.length]
+    }
+
+    private fun pkgContactKey(packageName: String, senderTitle: String): String =
+        "${packageName.lowercase().trim()}::${senderTitle.lowercase().trim()}"
 
     private fun contactKey(appKey: String, senderTitle: String): String =
         "${appKey.lowercase().trim()}::${senderTitle.lowercase().trim()}"
@@ -278,10 +395,13 @@ object DolphinNotificationStore {
     ): Boolean {
         val clean = replyText.trim()
         if (clean.isEmpty()) return false
-        val handle = replyHandles[notificationId] ?: run {
-            Log.w(TAG, "sendDirectReply: no reply handle for $notificationId")
-            return false
-        }
+        val item = _notifications.value.firstOrNull { it.id == notificationId }
+        val handle = replyHandles[notificationId]
+            ?: item?.let { replyHandlesByContact[pkgContactKey(it.packageName, it.senderTitle)] }
+            ?: run {
+                Log.w(TAG, "sendDirectReply: no reply handle for $notificationId")
+                return false
+            }
 
         return runCatching {
             val intent = Intent()
@@ -293,11 +413,19 @@ object DolphinNotificationStore {
                 RemoteInput.setResultsSource(intent, RemoteInput.SOURCE_FREE_FORM_INPUT)
             }
             handle.pendingIntent.send(context, 0, intent)
+            if (item != null) {
+                lastSentReplyByContact[contactKey(item.appKey, item.senderTitle)] =
+                    clean to System.currentTimeMillis()
+            }
             recordReplySent(context, notificationId, clean, autoReplied)
             Log.i(TAG, "sendDirectReply succeeded for $notificationId (auto=$autoReplied)")
             true
         }.onFailure { err ->
             Log.w(TAG, "sendDirectReply failed for $notificationId", err)
+            if (err is PendingIntent.CanceledException && item != null) {
+                replyHandles.remove(notificationId)
+                replyHandlesByContact.remove(pkgContactKey(item.packageName, item.senderTitle))
+            }
         }.getOrDefault(false)
     }
 
@@ -322,6 +450,8 @@ object DolphinNotificationStore {
             } else it
         }
         matchedItem?.let { item ->
+            lastSentReplyByContact[contactKey(item.appKey, item.senderTitle)] =
+                replyText.trim() to System.currentTimeMillis()
             recordContactTurn(context, item.appKey, item.senderTitle, "model", replyText)
         }
         _notifications.value = updated
@@ -346,6 +476,10 @@ object DolphinNotificationStore {
 
     fun clearAll(context: Context) {
         replyHandles.clear()
+        replyHandlesByContact.clear()
+        lastSentReplyByContact.clear()
+        lastIncomingByContact.clear()
+        pendingFollowUpBySender.clear()
         _notifications.value = emptyList()
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().remove(KEY_ITEMS).apply()
     }
