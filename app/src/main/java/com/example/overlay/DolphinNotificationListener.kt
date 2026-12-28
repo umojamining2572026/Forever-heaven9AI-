@@ -9,9 +9,12 @@ import android.os.PowerManager
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
+import com.example.ai.BackendNotConfiguredException
 import com.example.ai.ChatIntentDetector
 import com.example.ai.RenderBackendClient
+import com.example.auth.IntruderGuardStore
 import com.example.data.AppSettingsStore
+import com.example.data.DolphinMemoryStore
 import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
@@ -121,14 +124,35 @@ class DolphinNotificationListener : NotificationListenerService() {
         val settingsStore = AppSettingsStore(this)
         val settings = settingsStore.current()
         val appAllowed = appKey == "other" || settings.allowedSocialApps.contains(appKey)
+        val emergencyStopped = IntruderGuardStore.isEmergencyStopActive(this)
 
         Log.i(
             TAG,
-            "Incoming app=$appKey($pkg) sender=${captured.senderTitle} autoReply=${settings.autoReplyWhileAwayEnabled} allowed=$appAllowed hasHandle=${replyHandle != null}"
+            "Incoming app=$appKey($pkg) sender=${captured.senderTitle} autoReply=${settings.autoReplyWhileAwayEnabled} allowed=$appAllowed hasHandle=${replyHandle != null} emergencyStop=$emergencyStopped"
         )
 
         // Official Android Auto-Reply While Away (uses RemoteInput direct-reply action)
+        when {
+            emergencyStopped -> {
+                DolphinNotificationStore.updateAutoReplyStatus(this, captured.id, "Yahagaze: Emergency Stop iracanye")
+            }
+            !settings.autoReplyWhileAwayEnabled -> {
+                DolphinNotificationStore.updateAutoReplyStatus(this, captured.id, "Auto-reply irazimijwe muri Social")
+            }
+            !appAllowed -> {
+                DolphinNotificationStore.updateAutoReplyStatus(this, captured.id, "Iyi app ntiremerewe muri Social")
+            }
+            replyHandle == null && isMessagingApp -> {
+                DolphinNotificationStore.updateAutoReplyStatus(
+                    this,
+                    captured.id,
+                    "Notification nta buto yo gusubiza ifise (reba Settings ya Notifications ya $appLabel)"
+                )
+            }
+        }
+
         if (
+            !emergencyStopped &&
             settings.autoReplyWhileAwayEnabled &&
             appAllowed &&
             replyHandle != null &&
@@ -139,26 +163,28 @@ class DolphinNotificationListener : NotificationListenerService() {
                 appKey = appKey,
                 senderTitle = captured.senderTitle,
                 excludeId = captured.id,
-                maxTurns = 6,
+                maxTurns = 10,
             )
             serviceScope.launch {
                 val pm = getSystemService(PowerManager::class.java)
                 val wakeLock = runCatching {
                     pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DolphinAI:AutoReplyWake")?.apply {
                         setReferenceCounted(false)
-                        acquire(50_000L)
+                        acquire(28_000L)
                     }
                 }.getOrNull()
                 var sent = false
                 try {
-                    val replyText = generateAutoReply(
+                    val aiReply = generateAutoReply(
                         settingsStore = settingsStore,
                         appLabel = appLabel,
                         sender = captured.senderTitle,
                         message = captured.messageText,
                         awayNote = settings.awayReplyNote,
                         historyTurns = contactHistory,
-                    ) ?: buildHumanFallbackReply(
+                    )
+                    val usedAi = !aiReply.isNullOrBlank()
+                    val replyText = aiReply?.takeIf { it.isNotBlank() } ?: buildHumanFallbackReply(
                         incomingText = captured.messageText,
                         awayNote = settings.awayReplyNote,
                         preferredLang = settings.appLanguage,
@@ -170,6 +196,24 @@ class DolphinNotificationListener : NotificationListenerService() {
                             replyText = replyText,
                             autoReplied = true,
                         )
+                        if (sent) {
+                            DolphinNotificationStore.updateAutoReplyStatus(
+                                this@DolphinNotificationListener,
+                                captured.id,
+                                if (usedAi) "Yasubijwe neza (AI)" else "Yasubijwe vuba (Offline)",
+                            )
+                            DolphinMemoryStore.recordConversationMemory(
+                                context = this@DolphinNotificationListener,
+                                userText = "$appLabel / ${captured.senderTitle}: ${captured.messageText}",
+                                assistantText = replyText,
+                            )
+                        } else {
+                            DolphinNotificationStore.updateAutoReplyStatus(
+                                this@DolphinNotificationListener,
+                                captured.id,
+                                "PendingIntent yanze kohereza igisubizo muri $appLabel",
+                            )
+                        }
                         if (sent && settings.proactiveOverlayEnabled && DolphinPermissionsHelper.canDrawOverlays(this@DolphinNotificationListener)) {
                             DolphinPermissionsHelper.showProactivePopup(
                                 this@DolphinNotificationListener,
@@ -254,10 +298,14 @@ class DolphinNotificationListener : NotificationListenerService() {
                 put(JSONObject().put("role", role).put("text", text.take(240)))
             }
         }
+        val memoryCtx = DolphinMemoryStore.buildContextPrompt(this)
         val systemPrompt = buildString {
             append("You are replying directly on WhatsApp/social messages AS Delphine herself (the owner of this phone). NEVER reveal, hint, or say that you are an AI, assistant, bot, program, automated reply, or language model.\n")
             append("App: $appLabel | Contact: $sender.\n")
             append("ALWAYS answer EVERY question clearly, warmly, and naturally in first person (\"je\", \"I\", \"nd-\", \"ni...\") following the conversation history with $sender so the tone and context match seamlessly.$extraNote\n")
+            if (memoryCtx.isNotBlank()) {
+                append(memoryCtx.take(550)).append("\n")
+            }
             append("Write ONLY the ready-to-send reply (1-2 short sentences, max 40 words) in the SAME language as the incoming message (default to Kirundi if unclear). No quotes, no labels, no AI disclaimers.")
         }
         val payload = JSONObject().apply {
@@ -267,22 +315,21 @@ class DolphinNotificationListener : NotificationListenerService() {
             put("isAutoReply", true)
             put("model", settingsStore.current().defaultAiModelId)
         }
-        repeat(2) { attempt ->
-            val result = runCatching {
-                val raw = backendClient.postJson(
-                    endpointPath = RenderBackendClient.CHAT_ENDPOINT,
-                    payload = payload,
-                    readTimeoutMs = 32_000,
-                )
-                val extracted = RenderBackendClient.extractTextFromResponse(raw).trim().trim('"').take(260)
-                ChatIntentDetector.sanitizeHumanReply(extracted)
-            }.onFailure { err ->
-                Log.w(TAG, "Auto-reply attempt ${attempt + 1} failed", err)
-            }.getOrNull()?.takeIf { it.isNotBlank() }
-            if (result != null) return result
-            if (attempt == 0) delay(450)
+        // Fail fast so WhatsApp/Messenger PendingIntent never expires waiting on a slow backend!
+        return try {
+            val raw = backendClient.postJson(
+                endpointPath = RenderBackendClient.CHAT_ENDPOINT,
+                payload = payload,
+                readTimeoutMs = 9_500,
+            )
+            val extracted = RenderBackendClient.extractTextFromResponse(raw).trim().trim('"').take(260)
+            ChatIntentDetector.sanitizeHumanReply(extracted).takeIf { it.isNotBlank() }
+        } catch (_: BackendNotConfiguredException) {
+            null
+        } catch (err: Exception) {
+            Log.w(TAG, "Auto-reply backend call failed; using instant human fallback", err)
+            null
         }
-        return null
     }
 
     /**
@@ -333,25 +380,31 @@ class DolphinNotificationListener : NotificationListenerService() {
     }
 
     private fun extractReplyAction(notification: Notification): ReplyActionHandle? {
-        // 1. Standard notification actions (prefer explicit SEMANTIC_ACTION_REPLY first)
-        val stdActions = notification.actions.orEmpty()
-        stdActions.sortedByDescending { action ->
+        fun pickFreeForm(action: Notification.Action): ReplyActionHandle? {
+            val intent = action.actionIntent ?: return null
+            val inputs = action.remoteInputs.orEmpty()
+            val best = inputs.firstOrNull { it.allowFreeFormInput } ?: inputs.firstOrNull()
+            return best?.let { ReplyActionHandle(intent, it) }
+        }
+
+        // 1. Standard notification actions (prefer explicit SEMANTIC_ACTION_REPLY and free-form text)
+        val stdActions = notification.actions.orEmpty().sortedByDescending { action ->
+            var score = 0
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
                 action.semanticAction == Notification.Action.SEMANTIC_ACTION_REPLY
-            ) 1 else 0
-        }.forEach { action ->
-            val remoteInput = action.remoteInputs?.firstOrNull()
-            if (remoteInput != null && action.actionIntent != null) {
-                return ReplyActionHandle(action.actionIntent, remoteInput)
-            }
+            ) score += 10
+            val title = action.title?.toString()?.lowercase(Locale.ROOT).orEmpty()
+            if (listOf("reply", "subiza", "répond", "repond", "jibu", "respond").any { it in title }) score += 5
+            if (action.remoteInputs?.any { it.allowFreeFormInput } == true) score += 3
+            score
         }
-        // 2. WearableExtender actions (used by WhatsApp, Messenger, Telegram, Instagram)
-        val wearableActions = Notification.WearableExtender(notification).actions
-        wearableActions.forEach { action ->
-            val remoteInput = action.remoteInputs?.firstOrNull()
-            if (remoteInput != null && action.actionIntent != null) {
-                return ReplyActionHandle(action.actionIntent, remoteInput)
-            }
+        stdActions.forEach { action ->
+            pickFreeForm(action)?.let { return it }
+        }
+
+        // 2. WearableExtender actions (used by WhatsApp, Messenger, Telegram, Instagram, imo)
+        Notification.WearableExtender(notification).actions.forEach { action ->
+            pickFreeForm(action)?.let { return it }
         }
         return null
     }
@@ -364,6 +417,7 @@ class DolphinNotificationListener : NotificationListenerService() {
             "facebook" in lower -> "facebook"
             "instagram" in lower -> "instagram"
             "telegram" in lower -> "telegram"
+            "imo" in lower -> "imo"
             "mms" in lower || "messaging" in lower || "sms" in lower || "telephony" in lower -> "sms"
             else -> "other"
         }

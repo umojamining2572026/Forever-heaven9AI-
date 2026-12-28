@@ -39,6 +39,7 @@ class DolphinDeviceAdminReceiver : DeviceAdminReceiver() {
         val attempts = IntruderGuardStore.recordFailedAttempt(
             context = context,
             note = "PIN ya telefone (Lock Screen)",
+            source = "lock_screen",
         )
         if (attempts <= 0) return
 

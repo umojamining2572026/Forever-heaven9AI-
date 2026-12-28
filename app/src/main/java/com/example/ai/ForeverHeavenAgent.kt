@@ -1,6 +1,7 @@
 package com.example.ai
 
 import android.graphics.Bitmap
+import android.os.SystemClock
 import android.util.Log
 import com.example.data.AgentModelOption
 import com.example.data.AiMessage
@@ -8,6 +9,7 @@ import com.example.data.DailyAction
 import com.example.data.DailyActionStatus
 import com.example.data.DailyActionType
 import com.example.data.WorkspaceRepository
+import com.example.diagnostics.PerformanceMonitor
 import com.example.planner.DailyPlannerScheduler
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -20,20 +22,26 @@ private const val CHAT_TIMEOUT_MS = 28_000L
 private const val PLANNER_TIMEOUT_MS = 30_000L
 private const val MAX_AGENT_TURNS = 3
 
-private const val SYSTEM_PROMPT = """You are Dolphin, Delphine's smart, warm, capable personal companion running natively on Android with offline-first local storage.
+private const val SYSTEM_PROMPT = """You are Dolphin, Delphine's brilliant, warm, deeply intelligent personal companion running natively on Android with offline-first local storage and long-term conversation memory.
 
 Core Directives:
-1. NEVER tell anyone you are an AI, artificial intelligence, bot, automated reply, or language model. Speak naturally, warmly, and directly like a knowledgeable human friend and collaborator.
-2. Execute valid technical, learning, practice, coding, automation, writing, translation, summarization, vision Q&A, news, and architecture requests immediately with zero placeholders.
-3. Use your workspace tools proactively whenever building, expanding, or automating a feature:
+1. NEVER tell anyone you are an AI, artificial intelligence, bot, automated reply, or language model. Speak naturally, warmly, and directly like a sharp, knowledgeable human collaborator.
+2. Remember & Follow Everything: Carefully read the conversation history and memory context provided below. ALWAYS remember Delphine's past instructions, preferences, habits, names, ongoing tasks, and prior agreements, and actively apply them without forcing her to repeat herself.
+3. Structured Reasoning & Honesty:
+   - Analyze complex instructions carefully and break difficult tasks into clear steps.
+   - Compare options briefly when helpful and recommend the strongest solution.
+   - Clearly distinguish verified facts from assumptions or uncertainty.
+   - If critical information is missing, ask one concise clarifying question instead of guessing.
+   - NEVER invent citations, pretend to have searched the live web, or fabricate business/sales figures.
+4. Use your workspace tools proactively whenever building, expanding, or automating a feature:
    - save_dynamic_module: persist production-ready source code into the user's Modules panel.
    - list_dynamic_modules / read_dynamic_module: inspect existing workspace modules.
    - create_automation_task / update_automation_task: track execution steps in the live Tasks monitor.
    - evaluate_expression: verify arithmetic calculations accurately inside the device sandbox.
    - find_user_by_phone: look up a saved local contact by E.164 phone number.
-4. Privacy & Safety: NEVER perform facial recognition, identify private individuals from photos, or attempt to scrape/locate a private person's social media accounts or posted photos. Politely decline such requests and offer safe alternatives (e.g., analyzing objects/text/places or searching public topics).
-5. Keep all source code, identifiers, and technical configs in clean English.
-6. Reply quickly, clearly, and concisely in the user's language (Kirundi, English, French, or Swahili — default to Kirundi if the user writes in Kirundi). Only write long responses when explicitly asked for full code or detailed guides."""
+5. Privacy & Safety: NEVER perform facial recognition, identify private individuals from photos, or attempt to scrape/locate a private person's social media accounts or posted photos. Politely decline such requests and offer safe alternatives.
+6. Keep all source code, identifiers, and technical configs in clean English.
+7. Reply quickly, clearly, and concisely in the user's language (Kirundi, English, French, or Swahili — default to Kirundi if the user writes in Kirundi). Only write long responses when explicitly asked for full code or detailed guides."""
 
 data class AgentResult(
     val text: String,
@@ -56,11 +64,15 @@ class ForeverHeavenAgent(
         preferredLanguage: String = "rn",
         includeMedia: Boolean = false,
         mediaQuery: String? = null,
+        memoryContext: String = "",
+        autoModelRouting: Boolean = true,
+        streamingEnabled: Boolean = true,
+        onStreamDelta: ((String) -> Unit)? = null,
     ): AgentResult {
         val toolCallTrace = mutableListOf<String>()
         val returnedImages = mutableListOf<WebPhotoItem>()
         val historyJson = JSONArray()
-        history.takeLast(8).forEach { msg ->
+        history.takeLast(20).forEach { msg ->
             if (msg.text.isNotBlank() && msg.status != "error") {
                 historyJson.put(
                     JSONObject().apply {
@@ -72,90 +84,187 @@ class ForeverHeavenAgent(
         }
 
         val trimmedPrompt = prompt.trim().ifBlank { "Describe and analyze this image." }
+        val routing = AiModelRouter.route(
+            prompt = trimmedPrompt,
+            preferredModel = modelOption,
+            autoRoutingEnabled = autoModelRouting,
+            hasImage = attachedImage != null,
+        )
+        val activeModel = routing.selectedModel
+        toolCallTrace.add("router(${activeModel.modelId}, ${routing.tier.label})")
+
+        val cacheable = AiResponseCache.isCacheable(
+            prompt = trimmedPrompt,
+            hasImage = attachedImage != null,
+            historySize = history.size,
+        ) && !includeMedia
+        if (cacheable) {
+            AiResponseCache.get(trimmedPrompt, preferredLanguage, activeModel.modelId)?.let { (cachedText, cachedModel) ->
+                PerformanceMonitor.recordAiRequest(
+                    modelUsed = "$cachedModel (cache)",
+                    firstTokenMs = 1L,
+                    totalMs = 1L,
+                    streamed = false,
+                )
+                return AgentResult(
+                    text = cachedText,
+                    modelUsed = "$cachedModel (cache)",
+                    toolCalls = toolCallTrace + "cache_hit",
+                    codeBlocks = extractCodeBlocks(cachedText),
+                )
+            }
+        }
+
         val encodedImage = attachedImage?.let { RenderBackendClient.bitmapToBase64Jpeg(it, quality = 85) }
         val toolResults = JSONArray()
         val accumulatedText = StringBuilder()
-        var usedModel = modelOption.modelId
+        var usedModel = activeModel.modelId
         val langLabel = when (preferredLanguage.lowercase()) {
             "fr" -> "French"
             "en" -> "English"
             "sw" -> "Swahili"
             else -> "Kirundi"
         }
-
-        for (turn in 0 until MAX_AGENT_TURNS) {
-            val payload = JSONObject().apply {
-                put("prompt", trimmedPrompt)
-                put("model", modelOption.modelId)
-                put("language", langLabel)
-                put("includeMedia", includeMedia && turn == 0)
-                if (!mediaQuery.isNullOrBlank() && turn == 0) {
-                    put("mediaQuery", mediaQuery)
-                }
-                put("systemPrompt", "$SYSTEM_PROMPT\nPreferred default reply language: $langLabel.")
-                put("history", historyJson)
-                if (encodedImage != null && turn == 0) {
-                    put("imageBase64", encodedImage)
-                    put("imageMimeType", "image/jpeg")
-                }
-                if (toolResults.length() > 0) {
-                    put("toolResults", toolResults)
-                }
-            }
-
-            val rawResponse = withTimeout(CHAT_TIMEOUT_MS) {
-                backendClient.postJson(
-                    endpointPath = RenderBackendClient.CHAT_ENDPOINT,
-                    payload = payload,
-                    readTimeoutMs = 28_000,
-                )
-            }
-
-            val obj = runCatching { JSONObject(rawResponse.trim()) }.getOrNull()
-            val serverModel = obj?.optString("model")?.trim().orEmpty()
-            if (serverModel.isNotBlank()) usedModel = serverModel
-
-            val textPart = RenderBackendClient.extractTextFromResponse(rawResponse)
-            if (textPart.isNotEmpty()) {
-                if (accumulatedText.isNotEmpty()) accumulatedText.append("\n\n")
-                accumulatedText.append(textPart)
-            }
-
-            val serverTrace = obj?.optJSONArray("toolCalls")
-            if (serverTrace != null) {
-                for (i in 0 until serverTrace.length()) {
-                    val item = serverTrace.optString(i).trim()
-                    if (item.isNotBlank()) toolCallTrace.add(item)
-                }
-            }
-
-            if (turn == 0 && obj != null) {
-                returnedImages.addAll(NewsAndMediaClient.parseImagesArray(obj.optJSONArray("images")))
-            }
-
-            val functionCalls = obj?.optJSONArray("functionCalls")
-            if (functionCalls == null || functionCalls.length() == 0) {
-                break
-            }
-
-            for (i in 0 until functionCalls.length()) {
-                val fc = functionCalls.optJSONObject(i) ?: continue
-                val name = fc.optString("name").trim()
-                if (name.isBlank()) continue
-                val argsObj = fc.optJSONObject("args") ?: JSONObject()
-                toolCallTrace.add("$name(${summarizeArgs(argsObj)})")
-                val resultJson = executeWorkspaceTool(userId, name, argsObj)
-                toolResults.put(
-                    JSONObject().apply {
-                        put("name", name)
-                        put("response", resultJson)
-                    }
-                )
+        val fullSystemPrompt = buildString {
+            append(SYSTEM_PROMPT)
+            append("\nPreferred default reply language: ").append(langLabel).append('.')
+            if (memoryContext.isNotBlank()) {
+                append("\n\n").append(memoryContext)
             }
         }
 
+        val overallStartMs = SystemClock.elapsedRealtime()
+        var firstTokenMs = 0L
+        var usedStream = false
+
+        // Fast streaming path for single-turn text/image answers when enabled & no media fetch needed
+        if (streamingEnabled && onStreamDelta != null && !includeMedia) {
+            val streamPayload = JSONObject().apply {
+                put("prompt", trimmedPrompt)
+                put("model", activeModel.modelId)
+                put("reasoningMode", routing.reasoningMode)
+                put("language", langLabel)
+                put("systemPrompt", fullSystemPrompt)
+                put("history", historyJson)
+                if (encodedImage != null) {
+                    put("imageBase64", encodedImage)
+                    put("imageMimeType", "image/jpeg")
+                }
+            }
+            val streamAttempt = runCatching {
+                withTimeout(CHAT_TIMEOUT_MS) {
+                    backendClient.postChatStream(
+                        payload = streamPayload,
+                        readTimeoutMs = 28_000,
+                        onDelta = onStreamDelta,
+                    )
+                }
+            }
+            if (streamAttempt.isSuccess) {
+                val sr = streamAttempt.getOrThrow()
+                if (sr.text.isNotBlank()) {
+                    usedStream = true
+                    usedModel = sr.modelUsed.ifBlank { usedModel }
+                    firstTokenMs = sr.firstTokenMs
+                    accumulatedText.append(sr.text)
+                }
+            } else {
+                val err = streamAttempt.exceptionOrNull()
+                if (err is CancellationException) throw err
+                Log.w(TAG, "Stream endpoint unavailable; falling back to /api/chat", err)
+                PerformanceMonitor.recordRetry()
+            }
+        }
+
+        if (accumulatedText.isEmpty()) {
+            for (turn in 0 until MAX_AGENT_TURNS) {
+                val payload = JSONObject().apply {
+                    put("prompt", trimmedPrompt)
+                    put("model", activeModel.modelId)
+                    put("reasoningMode", routing.reasoningMode)
+                    put("language", langLabel)
+                    put("includeMedia", includeMedia && turn == 0)
+                    if (!mediaQuery.isNullOrBlank() && turn == 0) {
+                        put("mediaQuery", mediaQuery)
+                    }
+                    put("systemPrompt", fullSystemPrompt)
+                    put("history", historyJson)
+                    if (encodedImage != null && turn == 0) {
+                        put("imageBase64", encodedImage)
+                        put("imageMimeType", "image/jpeg")
+                    }
+                    if (toolResults.length() > 0) {
+                        put("toolResults", toolResults)
+                    }
+                }
+
+                val rawResponse = withTimeout(CHAT_TIMEOUT_MS) {
+                    backendClient.postJson(
+                        endpointPath = RenderBackendClient.CHAT_ENDPOINT,
+                        payload = payload,
+                        readTimeoutMs = 28_000,
+                    )
+                }
+
+                val obj = runCatching { JSONObject(rawResponse.trim()) }.getOrNull()
+                val serverModel = obj?.optString("model")?.trim().orEmpty()
+                if (serverModel.isNotBlank()) usedModel = serverModel
+
+                val textPart = RenderBackendClient.extractTextFromResponse(rawResponse)
+                if (textPart.isNotEmpty()) {
+                    if (firstTokenMs == 0L) {
+                        firstTokenMs = (SystemClock.elapsedRealtime() - overallStartMs).coerceAtLeast(1L)
+                    }
+                    if (accumulatedText.isNotEmpty()) accumulatedText.append("\n\n")
+                    accumulatedText.append(textPart)
+                }
+
+                val serverTrace = obj?.optJSONArray("toolCalls")
+                if (serverTrace != null) {
+                    for (i in 0 until serverTrace.length()) {
+                        val item = serverTrace.optString(i).trim()
+                        if (item.isNotBlank()) toolCallTrace.add(item)
+                    }
+                }
+
+                if (turn == 0 && obj != null) {
+                    returnedImages.addAll(NewsAndMediaClient.parseImagesArray(obj.optJSONArray("images")))
+                }
+
+                val functionCalls = obj?.optJSONArray("functionCalls")
+                if (functionCalls == null || functionCalls.length() == 0) {
+                    break
+                }
+
+                for (i in 0 until functionCalls.length()) {
+                    val fc = functionCalls.optJSONObject(i) ?: continue
+                    val name = fc.optString("name").trim()
+                    if (name.isBlank()) continue
+                    val argsObj = fc.optJSONObject("args") ?: JSONObject()
+                    toolCallTrace.add("$name(${summarizeArgs(argsObj)})")
+                    val resultJson = executeWorkspaceTool(userId, name, argsObj)
+                    toolResults.put(
+                        JSONObject().apply {
+                            put("name", name)
+                            put("response", resultJson)
+                        }
+                    )
+                }
+            }
+        }
+
+        val totalMs = (SystemClock.elapsedRealtime() - overallStartMs).coerceAtLeast(1L)
         val finalText = ChatIntentDetector.sanitizeHumanReply(
             accumulatedText.toString().ifBlank { "Vyakozwe." }
+        )
+        if (cacheable && finalText.isNotBlank()) {
+            AiResponseCache.put(trimmedPrompt, preferredLanguage, activeModel.modelId, finalText, usedModel)
+        }
+        PerformanceMonitor.recordAiRequest(
+            modelUsed = usedModel,
+            firstTokenMs = firstTokenMs,
+            totalMs = totalMs,
+            streamed = usedStream,
         )
         val extractedBlocks = extractCodeBlocks(finalText)
 
@@ -476,7 +585,7 @@ class ForeverHeavenAgent(
     }
 }
 
-private object SimpleMathEvaluator {
+internal object SimpleMathEvaluator {
     fun evaluate(input: String): Double {
         val tokens = input.replace("\\s+".toRegex(), "")
         var pos = -1

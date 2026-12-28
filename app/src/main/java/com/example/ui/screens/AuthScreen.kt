@@ -69,9 +69,9 @@ import com.example.auth.PinSecurityManager
 import com.example.data.AppSettingsStore
 import com.example.ui.theme.Cyan400
 import com.example.ui.theme.Emerald400
-import com.example.ui.theme.Obsidian800
-import com.example.ui.theme.Obsidian850
-import com.example.ui.theme.Obsidian950
+import com.example.ui.theme.Chocolate800
+import com.example.ui.theme.Chocolate850
+import com.example.ui.theme.Chocolate950
 import com.example.ui.theme.Rose400
 import com.example.ui.theme.Rose900
 import com.example.ui.theme.Sapphire400
@@ -136,22 +136,16 @@ fun AuthScreen(
         } else {
             val count = IntruderGuardStore.recordFailedAttempt(context)
             failedAttempts = count
-            errorMessage = if (count >= 2) {
-                "Ndabiga ko ukoze kuri phone ya bosi wanje! (Inshuro $count)"
-            } else {
-                "$wrongPinText · Ibi biramenyeshwa nyene telefone."
-            }
-            if (count >= 2) {
-                showChallenge = true
-                challengeSaved = false
-                if (IntruderGuardStore.isSpeakWarningEnabled(context)) {
-                    voiceEngine.speakWithSettings(
-                        rawText = IntruderGuardStore.BOSS_WARNING_SPEECH,
-                        utteranceId = "intruder_warn_${System.currentTimeMillis()}",
-                        settings = settingsStore.current(),
-                        fallbackLanguage = "rn",
-                    )
-                }
+            errorMessage = "Ndabivuga kwa boss wanje ko wakoze kuri phone! (Inshuro $count)"
+            showChallenge = true
+            challengeSaved = false
+            if (IntruderGuardStore.isSpeakWarningEnabled(context)) {
+                voiceEngine.speakWithSettings(
+                    rawText = IntruderGuardStore.BOSS_WARNING_SPEECH,
+                    utteranceId = "intruder_warn_${System.currentTimeMillis()}",
+                    settings = settingsStore.current(),
+                    fallbackLanguage = "rn",
+                )
             }
             if (count >= 3) {
                 cooldownSeconds = 20
@@ -164,7 +158,7 @@ fun AuthScreen(
                         spring(stiffness = Spring.StiffnessHigh),
                     )
                 }
-                delay(160)
+                delay(120)
                 pin = ""
             }
         }
@@ -202,10 +196,50 @@ fun AuthScreen(
         painterResource(R.drawable.ic_fh_custom_cover)
     } else null
 
+    if (showChallenge) {
+        SecurityChallengeOverlay(
+            failedAttempts = failedAttempts.coerceAtLeast(1),
+            cooldownSeconds = cooldownSeconds,
+            onSubmitAnswer = { who, why, contact, photoPath ->
+                val summary = buildString {
+                    if (who.isNotBlank()) append("Izina: $who")
+                    if (why.isNotBlank()) {
+                        if (isNotEmpty()) append(" | ")
+                        append("Impamvu: $why")
+                    }
+                    if (contact.isNotBlank()) {
+                        if (isNotEmpty()) append(" | ")
+                        append("Contact: $contact")
+                    }
+                }
+                if (summary.isNotBlank()) {
+                    IntruderGuardStore.attachNoteToLatestEvent(context, summary)
+                }
+                if (photoPath.isNotBlank()) {
+                    IntruderGuardStore.attachPhotoToLatestEvent(context, photoPath)
+                }
+                challengeSaved = true
+                if (IntruderGuardStore.isSpeakWarningEnabled(context)) {
+                    voiceEngine.speakWithSettings(
+                        rawText = IntruderGuardStore.BOSS_WARNING_ACK_SPEECH,
+                        utteranceId = "intruder_ack_${System.currentTimeMillis()}",
+                        settings = settingsStore.current(),
+                        fallbackLanguage = "rn",
+                    )
+                }
+            },
+            onReturnToPin = {
+                showChallenge = false
+                pin = ""
+            },
+        )
+        return
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Obsidian950)
+            .background(Chocolate950)
     ) {
         AsyncImage(
             model = customCoverModel,
@@ -223,10 +257,10 @@ fun AuthScreen(
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
-                            Obsidian950.copy(alpha = 0.25f),
-                            Obsidian950.copy(alpha = 0.86f),
-                            Obsidian950,
-                            Obsidian950,
+                            Chocolate950.copy(alpha = 0.25f),
+                            Chocolate950.copy(alpha = 0.86f),
+                            Chocolate950,
+                            Chocolate950,
                         )
                     )
                 )
@@ -318,7 +352,7 @@ fun AuthScreen(
                         successFlash -> Emerald400
                         errorMessage != null -> Rose400
                         filled -> Cyan400
-                        else -> Obsidian800
+                        else -> Chocolate800
                     }
                     Box(
                         modifier = Modifier
@@ -502,7 +536,7 @@ private fun KeypadDigitButton(
 ) {
     Surface(
         shape = CircleShape,
-        color = Obsidian850.copy(alpha = 0.92f),
+        color = Chocolate850.copy(alpha = 0.92f),
         modifier = Modifier
             .size(72.dp)
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)

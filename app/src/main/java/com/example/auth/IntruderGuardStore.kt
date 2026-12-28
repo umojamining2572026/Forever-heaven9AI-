@@ -4,14 +4,17 @@ import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.example.MainActivity
 import com.example.R
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -24,6 +27,8 @@ data class IntruderEvent(
     val timestampMs: Long,
     val attempts: Int,
     val note: String = "",
+    val photoPath: String = "",
+    val source: String = "app_pin",
 ) {
     fun formattedTime(): String {
         val fmt = SimpleDateFormat("dd/MM/yyyy HH:mm:ss", Locale.getDefault())
@@ -31,29 +36,49 @@ data class IntruderEvent(
     }
 }
 
+data class TrustedEntry(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val role: String,
+    val active: Boolean = true,
+    val addedAtMs: Long = System.currentTimeMillis(),
+)
+
 /**
- * Transparent, Play-policy-compliant anti-intrusion guard for Dolphin AI's PIN screen.
- * Logs failed PIN attempts with exact timestamps, records optional caller-written answers
- * to the security challenge question, and alerts the owner immediately via notification.
- * Never performs covert/hidden camera spying.
+ * Transparent, Play-policy-compliant Security Guard store for AI Dolphin.
+ * Works 100% offline:
+ * - Logs failed PIN attempts with exact timestamps and optional AES-GCM encrypted notes.
+ * - Stores owner-authorized, visibly captured security photos inside app-private storage.
+ * - Tracks trusted users/devices and an instant Emergency Stop kill-switch.
+ * - Alerts the owner via high-priority notification.
  */
 object IntruderGuardStore {
     private const val PREFS_NAME = "dolphin_intruder_guard"
     private const val KEY_ENABLED = "guard_enabled"
     private const val KEY_SPEAK_WARNING = "speak_warning"
+    private const val KEY_CAMERA_ENABLED = "security_camera_enabled"
+    private const val KEY_EMERGENCY_STOP = "emergency_stop_active"
     private const val KEY_FAILED_COUNT = "failed_count"
     private const val KEY_EVENTS_JSON = "events_json"
+    private const val KEY_TRUSTED_USERS_JSON = "trusted_users_json"
+    private const val KEY_TRUSTED_DEVICES_JSON = "trusted_devices_json"
     private const val CHANNEL_ID = "dolphin_security_alerts"
     private const val NOTIF_ID = 8199
 
     const val BOSS_WARNING_SPEECH =
-        "Ndabiga ko ukoze kuri phone ya bosi wanje! Uri nde? Kubera iki uri gukora kuri iyi telefone?"
+        "Ndabivuga kwa boss wanje ko wakoze kuri phone! Uri nde? Kubera iki uri gukora kuri iyi telefone?"
+
+    const val ENGLISH_WARNING_MESSAGE =
+        "Hello. I am AI DOLPHIN, the personal assistant of this phone's owner. Please identify yourself. Your activity may be reported to my owner."
 
     const val BOSS_WARNING_ACK_SPEECH =
-        "Urakoze. Ndabibwiye nyene telefone — subiza telefone nyeneyo!"
+        "Urakoze. Ndabibwiye nyene telefone kandi vyose vyabitswe — subiza telefone nyeneyo!"
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun securityCapturesDir(context: Context): File =
+        File(context.applicationContext.filesDir, "security_captures").apply { mkdirs() }
 
     fun isEnabled(context: Context): Boolean =
         prefs(context).getBoolean(KEY_ENABLED, true)
@@ -69,6 +94,20 @@ object IntruderGuardStore {
         prefs(context).edit().putBoolean(KEY_SPEAK_WARNING, enabled).apply()
     }
 
+    fun isSecurityCameraEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_CAMERA_ENABLED, false)
+
+    fun setSecurityCameraEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_CAMERA_ENABLED, enabled).apply()
+    }
+
+    fun isEmergencyStopActive(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_EMERGENCY_STOP, false)
+
+    fun setEmergencyStopActive(context: Context, active: Boolean) {
+        prefs(context).edit().putBoolean(KEY_EMERGENCY_STOP, active).apply()
+    }
+
     fun getFailedCount(context: Context): Int =
         prefs(context).getInt(KEY_FAILED_COUNT, 0)
 
@@ -76,7 +115,12 @@ object IntruderGuardStore {
         prefs(context).edit().putInt(KEY_FAILED_COUNT, 0).apply()
     }
 
-    fun recordFailedAttempt(context: Context, note: String = ""): Int {
+    fun recordFailedAttempt(
+        context: Context,
+        note: String = "",
+        photoPath: String = "",
+        source: String = "app_pin",
+    ): Int {
         if (!isEnabled(context)) return 0
         val next = getFailedCount(context) + 1
         prefs(context).edit().putInt(KEY_FAILED_COUNT, next).apply()
@@ -87,16 +131,18 @@ object IntruderGuardStore {
             IntruderEvent(
                 timestampMs = System.currentTimeMillis(),
                 attempts = next,
-                note = note.trim().take(200),
+                note = note.trim().take(320),
+                photoPath = photoPath.trim(),
+                source = source,
             )
         )
         saveEvents(context, events)
-        postAlertNotification(context, attempts = next, note = note)
+        postAlertNotification(context, attempts = next, note = note, hasPhoto = photoPath.isNotBlank())
         return next
     }
 
     fun attachNoteToLatestEvent(context: Context, note: String) {
-        val clean = note.trim().take(200)
+        val clean = note.trim().take(320)
         if (clean.isBlank()) return
         val events = getEvents(context).toMutableList()
         if (events.isNotEmpty()) {
@@ -113,7 +159,33 @@ object IntruderGuardStore {
             )
         }
         saveEvents(context, events)
-        postAlertNotification(context, attempts = events[0].attempts, note = clean)
+        postAlertNotification(
+            context,
+            attempts = events[0].attempts,
+            note = clean,
+            hasPhoto = events[0].photoPath.isNotBlank(),
+        )
+    }
+
+    fun attachPhotoToLatestEvent(context: Context, photoPath: String) {
+        val clean = photoPath.trim()
+        if (clean.isBlank()) return
+        val events = getEvents(context).toMutableList()
+        if (events.isNotEmpty()) {
+            events[0] = events[0].copy(photoPath = clean)
+        } else {
+            events.add(
+                0,
+                IntruderEvent(
+                    timestampMs = System.currentTimeMillis(),
+                    attempts = getFailedCount(context).coerceAtLeast(1),
+                    note = "Ifoto y'umutekano yafashwe",
+                    photoPath = clean,
+                )
+            )
+        }
+        saveEvents(context, events)
+        postAlertNotification(context, attempts = events[0].attempts, note = events[0].note, hasPhoto = true)
     }
 
     fun getEvents(context: Context): List<IntruderEvent> {
@@ -128,12 +200,41 @@ object IntruderGuardStore {
                             id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
                             timestampMs = o.optLong("timestampMs", 0L),
                             attempts = o.optInt("attempts", 1),
-                            note = o.optString("note").trim(),
+                            note = SecurityCryptoHelper.decrypt(o.optString("note").trim()),
+                            photoPath = o.optString("photoPath").trim(),
+                            source = o.optString("source").ifBlank { "app_pin" },
                         )
                     )
                 }
             }
         }.getOrDefault(emptyList())
+    }
+
+    fun listSecurityPhotos(context: Context): List<File> =
+        securityCapturesDir(context).listFiles()
+            .orEmpty()
+            .filter { it.isFile && it.length() > 0L && it.extension.lowercase(Locale.ROOT) in setOf("jpg", "jpeg", "png") }
+            .sortedByDescending { it.lastModified() }
+
+    fun deleteSecurityPhoto(file: File): Boolean =
+        runCatching { file.delete() }.getOrDefault(false)
+
+    fun shareSecurityPhoto(context: Context, file: File): Boolean {
+        if (!file.exists()) return false
+        return runCatching {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "image/jpeg"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                clipData = ClipData.newUri(context.contentResolver, file.name, uri)
+            }
+            val chooser = Intent.createChooser(intent, "Sangira ifoto y'umutekano").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(chooser)
+            true
+        }.getOrDefault(false)
     }
 
     fun clearEvents(context: Context) {
@@ -142,20 +243,111 @@ object IntruderGuardStore {
 
     private fun saveEvents(context: Context, list: List<IntruderEvent>) {
         val arr = JSONArray()
-        list.take(30).forEach { e ->
+        list.take(40).forEach { e ->
             arr.put(
                 JSONObject().apply {
                     put("id", e.id)
                     put("timestampMs", e.timestampMs)
                     put("attempts", e.attempts)
-                    put("note", e.note)
+                    put("note", SecurityCryptoHelper.encrypt(e.note))
+                    put("photoPath", e.photoPath)
+                    put("source", e.source)
                 }
             )
         }
         prefs(context).edit().putString(KEY_EVENTS_JSON, arr.toString()).apply()
     }
 
-    fun postAlertNotification(context: Context, attempts: Int, note: String = ""): Boolean {
+    // Trusted Users & Trusted Devices Management
+    fun getTrustedUsers(context: Context): List<TrustedEntry> = loadTrustedList(context, KEY_TRUSTED_USERS_JSON)
+    fun getTrustedDevices(context: Context): List<TrustedEntry> = loadTrustedList(context, KEY_TRUSTED_DEVICES_JSON)
+
+    fun addTrustedUser(context: Context, name: String, role: String): List<TrustedEntry> =
+        addTrustedEntry(context, KEY_TRUSTED_USERS_JSON, name, role)
+
+    fun addTrustedDevice(context: Context, name: String, role: String): List<TrustedEntry> =
+        addTrustedEntry(context, KEY_TRUSTED_DEVICES_JSON, name, role)
+
+    fun toggleTrustedUser(context: Context, id: String): List<TrustedEntry> =
+        toggleTrustedEntry(context, KEY_TRUSTED_USERS_JSON, id)
+
+    fun toggleTrustedDevice(context: Context, id: String): List<TrustedEntry> =
+        toggleTrustedEntry(context, KEY_TRUSTED_DEVICES_JSON, id)
+
+    fun removeTrustedUser(context: Context, id: String): List<TrustedEntry> =
+        removeTrustedEntry(context, KEY_TRUSTED_USERS_JSON, id)
+
+    fun removeTrustedDevice(context: Context, id: String): List<TrustedEntry> =
+        removeTrustedEntry(context, KEY_TRUSTED_DEVICES_JSON, id)
+
+    private fun loadTrustedList(context: Context, key: String): List<TrustedEntry> {
+        val raw = prefs(context).getString(key, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val name = o.optString("name").trim()
+                    if (name.isBlank()) continue
+                    add(
+                        TrustedEntry(
+                            id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
+                            name = name,
+                            role = o.optString("role").ifBlank { "Trusted" },
+                            active = o.optBoolean("active", true),
+                            addedAtMs = o.optLong("addedAtMs", System.currentTimeMillis()),
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun addTrustedEntry(context: Context, key: String, name: String, role: String): List<TrustedEntry> {
+        val cleanName = name.trim().take(80)
+        if (cleanName.isBlank()) return loadTrustedList(context, key)
+        val list = loadTrustedList(context, key).toMutableList()
+        list.add(0, TrustedEntry(name = cleanName, role = role.trim().ifBlank { "Trusted" }.take(60)))
+        saveTrustedList(context, key, list)
+        return list
+    }
+
+    private fun toggleTrustedEntry(context: Context, key: String, id: String): List<TrustedEntry> {
+        val list = loadTrustedList(context, key).map {
+            if (it.id == id) it.copy(active = !it.active) else it
+        }
+        saveTrustedList(context, key, list)
+        return list
+    }
+
+    private fun removeTrustedEntry(context: Context, key: String, id: String): List<TrustedEntry> {
+        val list = loadTrustedList(context, key).filterNot { it.id == id }
+        saveTrustedList(context, key, list)
+        return list
+    }
+
+    private fun saveTrustedList(context: Context, key: String, list: List<TrustedEntry>) {
+        val arr = JSONArray()
+        list.take(30).forEach { item ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", item.id)
+                    put("name", item.name)
+                    put("role", item.role)
+                    put("active", item.active)
+                    put("addedAtMs", item.addedAtMs)
+                }
+            )
+        }
+        prefs(context).edit().putString(key, arr.toString()).apply()
+    }
+
+    fun postAlertNotification(
+        context: Context,
+        attempts: Int,
+        note: String = "",
+        hasPhoto: Boolean = false,
+    ): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = context.getSystemService(NotificationManager::class.java)
             nm?.createNotificationChannel(
@@ -171,10 +363,9 @@ object IntruderGuardStore {
         if (!canPost) return false
 
         val body = buildString {
-            append("Hariho umuntu yagerageje gufungura Dolphin AI na PIN mbi (inshuro $attempts).")
-            if (note.isNotBlank()) {
-                append("\nInyishu yatanze: \"$note\"")
-            }
+            append("Hariho umuntu yagerageje gufungura telefone na PIN mbi (inshuro $attempts).")
+            if (hasPhoto) append("\nIfoto y'umutekano yafashwe kandi yabitswe.")
+            if (note.isNotBlank()) append("\nInyishu yatanze: \"$note\"")
         }
         val openIntent = PendingIntent.getActivity(
             context,
@@ -186,7 +377,7 @@ object IntruderGuardStore {
         )
         val notif = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification_fh)
-            .setContentTitle("Hariho umuntu yagerageje phone yawe!")
+            .setContentTitle("AI Dolphin · Umuntu yagerageje phone yawe!")
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)

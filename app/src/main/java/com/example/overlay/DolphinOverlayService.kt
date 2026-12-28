@@ -52,7 +52,9 @@ import com.example.ai.GeneratedImageAspect
 import com.example.ai.NewsAndMediaClient
 import com.example.ai.RenderBackendClient
 import com.example.audio.DolphinVoiceEngine
+import com.example.auth.IntruderGuardStore
 import com.example.data.AppSettingsStore
+import com.example.data.DolphinMemoryStore
 import com.example.data.PhoneFavoritesStore
 import com.example.music.PhoneMusicRepository
 import com.example.planner.AppCommandLauncher
@@ -180,14 +182,14 @@ class DolphinOverlayService : Service() {
                 }
                 if (spoken.isNotBlank()) {
                     updateBubbleReply("Navuze: \"$spoken\"\nNdiriko ndabikora...")
-                    sendQuickReply(spoken, speakResult = true)
+                    sendQuickReply(spoken, speakResult = settingsStore.current().speakCommandReplies)
                 }
             }
 
             ACTION_SECURITY_WARNING -> {
                 val warnMsg = intent.getStringExtra(EXTRA_MESSAGE)
                     ?.takeIf { it.isNotBlank() }
-                    ?: "Ndabiga ko ukoze kuri phone ya bosi wanje! Uri nde? Kubera iki uri gukora kuri iyi telefone?"
+                    ?: "Ndabivuga kwa boss wanje ko wakoze kuri phone! Uri nde? Kubera iki uri gukora kuri iyi telefone?"
                 val speakWarn = intent.getBooleanExtra(EXTRA_SPEAK_WARNING, true)
                 lastMessageText = warnMsg
                 lastActionUrl = ""
@@ -196,7 +198,7 @@ class DolphinOverlayService : Service() {
                     showPopupCard()
                 }
                 if (speakWarn) {
-                    speakShort(warnMsg)
+                    speakShort(warnMsg, forceSpeak = true)
                 }
             }
 
@@ -237,10 +239,11 @@ class DolphinOverlayService : Service() {
         }
     }
 
-    private fun speakShort(rawText: String) {
+    private fun speakShort(rawText: String, forceSpeak: Boolean = false) {
+        val settings = settingsStore.current()
+        if (!forceSpeak && !settings.speakCommandReplies) return
         val clean = rawText.take(420).trim()
         if (clean.isEmpty()) return
-        val settings = settingsStore.current()
         voiceEngine?.speakWithSettings(
             rawText = clean,
             utteranceId = "dolphin_overlay_${System.currentTimeMillis()}",
@@ -435,8 +438,8 @@ class DolphinOverlayService : Service() {
     private fun ensureTextBubble() {
         if (textBubbleView != null) return
         val params = WindowManager.LayoutParams(
-            dp(56),
-            dp(56),
+            dp(60),
+            dp(60),
             overlayWindowType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT,
@@ -449,20 +452,39 @@ class DolphinOverlayService : Service() {
         val root = FrameLayout(this).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#2563EB"))
-                setStroke(dp(2), Color.parseColor("#60A5FA"))
+                orientation = GradientDrawable.Orientation.TL_BR
+                colors = intArrayOf(Color.parseColor("#00E5FF"), Color.parseColor("#7C3AED"), Color.parseColor("#EC4899"))
             }
-            elevation = dp(8).toFloat()
+            setPadding(dp(2), dp(2), dp(2), dp(2))
+            elevation = dp(12).toFloat()
             contentDescription = "Open Dolphin text command popup"
         }
-        val label = TextView(this).apply {
-            text = "AI"
-            setTextColor(Color.WHITE)
-            textSize = 15f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
+
+        val orbImage = ImageView(this).apply {
+            setImageResource(com.example.R.drawable.img_dolphin_orb)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            clipToOutline = true
+            outlineProvider = object : android.view.ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: android.graphics.Outline) {
+                    outline.setOval(0, 0, view.width, view.height)
+                }
+            }
         }
-        root.addView(label, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        root.addView(orbImage, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+
+        // Glowing neon green online dot (top-right)
+        val onlineDot = View(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#00F090"))
+                setStroke(dp(1), Color.parseColor("#030816"))
+            }
+        }
+        val dotParams = FrameLayout.LayoutParams(dp(12), dp(12), Gravity.TOP or Gravity.END).apply {
+            topMargin = dp(2)
+            marginEnd = dp(2)
+        }
+        root.addView(onlineDot, dotParams)
 
         attachDraggableClick(root, params) {
             if (cardView == null) showPopupCard() else removeCard()
@@ -518,12 +540,13 @@ class DolphinOverlayService : Service() {
     private fun buildVoiceBubbleDrawable(listening: Boolean): GradientDrawable =
         GradientDrawable().apply {
             shape = GradientDrawable.OVAL
+            orientation = GradientDrawable.Orientation.TL_BR
             if (listening) {
-                setColor(Color.parseColor("#EF4444"))
+                colors = intArrayOf(Color.parseColor("#FF4D6D"), Color.parseColor("#9F1239"))
                 setStroke(dp(2), Color.parseColor("#FCA5A5"))
             } else {
-                setColor(Color.parseColor("#0EA5E9"))
-                setStroke(dp(2), Color.parseColor("#BAE6FD"))
+                colors = intArrayOf(Color.parseColor("#00E5FF"), Color.parseColor("#4F46E5"))
+                setStroke(dp(2), Color.parseColor("#A5F3FC"))
             }
         }
 
@@ -608,11 +631,12 @@ class DolphinOverlayService : Service() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(14))
             background = GradientDrawable().apply {
-                cornerRadius = dp(20).toFloat()
-                setColor(Color.parseColor("#3A1F16"))
-                setStroke(dp(2), Color.parseColor("#60A5FA"))
+                cornerRadius = dp(18).toFloat()
+                orientation = GradientDrawable.Orientation.TL_BR
+                colors = intArrayOf(Color.parseColor("#07142E"), Color.parseColor("#111738"))
+                setStroke(dp(2), Color.parseColor("#00E5FF"))
             }
-            elevation = dp(12).toFloat()
+            elevation = dp(16).toFloat()
         }
 
         // Header row
@@ -621,9 +645,10 @@ class DolphinOverlayService : Service() {
             gravity = Gravity.CENTER_VERTICAL
         }
         val title = TextView(this).apply {
-            text = "Dolphin AI"
-            setTextColor(Color.parseColor("#60A5FA"))
-            textSize = 15f
+            text = "DOLPHIN 🐬"
+            setTextColor(Color.parseColor("#00E5FF"))
+            textSize = 14f
+            letterSpacing = 0.08f
             typeface = Typeface.DEFAULT_BOLD
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -647,7 +672,7 @@ class DolphinOverlayService : Service() {
         }
         val openAppBtn = Button(this).apply {
             text = "App"
-            setTextColor(Color.parseColor("#F2DFD5"))
+            setTextColor(Color.parseColor("#D5E4F7"))
             textSize = 12f
             isAllCaps = false
             maxLines = 1
@@ -667,7 +692,7 @@ class DolphinOverlayService : Service() {
         }
         val closeBtn = Button(this).apply {
             text = "Funga"
-            setTextColor(Color.parseColor("#FF858F"))
+            setTextColor(Color.parseColor("#FF4D6D"))
             textSize = 12f
             isAllCaps = false
             maxLines = 1
@@ -694,7 +719,7 @@ class DolphinOverlayService : Service() {
         }
         val msgView = TextView(this).apply {
             text = lastMessageText
-            setTextColor(Color.parseColor("#FFF5F0"))
+            setTextColor(Color.parseColor("#F0F6FF"))
             textSize = 14f
             maxLines = 8
         }
@@ -705,13 +730,14 @@ class DolphinOverlayService : Service() {
         // Dynamic action button
         val actionBtn = Button(this).apply {
             text = "Reba Video / Soma"
-            setTextColor(Color.parseColor("#FFF8F3"))
+            setTextColor(Color.parseColor("#F0F6FF"))
             textSize = 12f
             isAllCaps = false
             visibility = if (lastActionUrl.isNotBlank()) View.VISIBLE else View.GONE
             background = GradientDrawable().apply {
-                cornerRadius = dp(10).toFloat()
-                setColor(Color.parseColor("#1D4ED8"))
+                cornerRadius = dp(8).toFloat()
+                setColor(Color.parseColor("#0052CC"))
+                setStroke(dp(1), Color.parseColor("#00E5FF"))
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -734,8 +760,8 @@ class DolphinOverlayService : Service() {
         }
         val replyInput = EditText(this).apply {
             hint = "Andika itegeko canke fyonda Vuga..."
-            setHintTextColor(Color.parseColor("#C9ADA0"))
-            setTextColor(Color.WHITE)
+            setHintTextColor(Color.parseColor("#7AA2D6"))
+            setTextColor(Color.parseColor("#F0F6FF"))
             textSize = 13.5f
             maxLines = 3
             setHorizontallyScrolling(false)
@@ -747,8 +773,9 @@ class DolphinOverlayService : Service() {
             isFocusableInTouchMode = true
             setPadding(dp(12), dp(10), dp(12), dp(10))
             background = GradientDrawable().apply {
-                cornerRadius = dp(12).toFloat()
-                setColor(Color.parseColor("#5D3324"))
+                cornerRadius = dp(8).toFloat()
+                setColor(Color.parseColor("#132647"))
+                setStroke(dp(1), Color.parseColor("#234785"))
             }
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener {
@@ -772,7 +799,7 @@ class DolphinOverlayService : Service() {
         }
         val sendBtn = Button(this).apply {
             text = "Kora"
-            setTextColor(Color.parseColor("#FFF8F3"))
+            setTextColor(Color.parseColor("#F0F6FF"))
             textSize = 13f
             isAllCaps = false
             maxLines = 1
@@ -781,7 +808,9 @@ class DolphinOverlayService : Service() {
             setPadding(dp(16), dp(4), dp(16), dp(4))
             background = GradientDrawable().apply {
                 cornerRadius = dp(12).toFloat()
-                setColor(Color.parseColor("#2563EB"))
+                orientation = GradientDrawable.Orientation.LEFT_RIGHT
+                colors = intArrayOf(Color.parseColor("#0066FF"), Color.parseColor("#7C3AED"))
+                setStroke(dp(1), Color.parseColor("#00E5FF"))
             }
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(48)).apply {
                 marginStart = dp(8)
@@ -797,7 +826,7 @@ class DolphinOverlayService : Service() {
 
         val quickHint = TextView(this).apply {
             text = "AI = Andika · Mic = Vuga ikore yonyene · WhatsApp · Facebook · Settings · Ifoto"
-            setTextColor(Color.parseColor("#C9ADA0"))
+            setTextColor(Color.parseColor("#7AA2D6"))
             textSize = 10.5f
             setPadding(dp(2), dp(6), dp(2), 0)
         }
@@ -835,7 +864,19 @@ class DolphinOverlayService : Service() {
         view.clearFocus()
     }
 
-    private fun sendQuickReply(prompt: String, speakResult: Boolean) {
+    private fun sendQuickReply(rawPrompt: String, speakResult: Boolean) {
+        val prompt = rawPrompt
+            .trim()
+            .replace(Regex("""^(?:hey|ok|hello|mwaramutse)\s+dolphin[,:\s]*""", RegexOption.IGNORE_CASE), "")
+            .trim()
+            .ifBlank { rawPrompt.trim() }
+        if (IntruderGuardStore.isEmergencyStopActive(this)) {
+            updateBubbleReply(
+                "Emergency Stop iracanye — ibikorwa vyikora vyahagaritswe. Genda muri Owner Dashboard kugira usubize system gukora.",
+                speak = speakResult,
+            )
+            return
+        }
         sendBtnView?.isEnabled = false
         replyInputView?.setText("")
         hideKeyboard(replyInputView)
@@ -925,6 +966,7 @@ class DolphinOverlayService : Service() {
                     "sw" -> "Swahili"
                     else -> "Kirundi"
                 }
+                val memoryContext = DolphinMemoryStore.buildContextPrompt(this@DolphinOverlayService)
                 val raw = backendClient.postJson(
                     endpointPath = RenderBackendClient.CHAT_ENDPOINT,
                     payload = JSONObject().apply {
@@ -933,21 +975,32 @@ class DolphinOverlayService : Service() {
                         put("isAutoReply", true)
                         put(
                             "systemPrompt",
-                            "You are replying directly and warmly for Delphine. NEVER say you are an AI, bot, or language model. Reply briefly and helpfully in $langName. Previous context: ${previousContext.take(240)}"
+                            buildString {
+                                append("You are replying directly and warmly for Delphine. NEVER say you are an AI, bot, or language model. Reply briefly and helpfully in $langName. Previous context: ${previousContext.take(240)}")
+                                if (memoryContext.isNotBlank()) {
+                                    append("\n")
+                                    append(memoryContext.take(600))
+                                }
+                            }
                         )
                     },
                 )
                 val reply = ChatIntentDetector.sanitizeHumanReply(
                     RenderBackendClient.extractTextFromResponse(raw).ifBlank { "Vyakiriwe." }
                 )
-                updateBubbleReply(reply, speak = speakResult)
+                DolphinMemoryStore.recordConversationMemory(
+                    context = this@DolphinOverlayService,
+                    userText = prompt,
+                    assistantText = reply,
+                )
+                updateBubbleReply(reply, speak = speakResult && settings.speakCommandReplies)
             } catch (_: BackendNotConfiguredException) {
                 updateBubbleReply(
                     "Andika link ya server muri Settings → Render Backend URL kugira ubaze ibibazo canke ukore amafoto. Ariko amategeko ya telefone (WhatsApp, Facebook, Settings, Apps, Itara, Volume) arakora ubu!",
-                    speak = speakResult,
+                    speak = false,
                 )
             } catch (e: Exception) {
-                updateBubbleReply("Ikosa: ${e.localizedMessage ?: "Suzuma internet canke Settings."}", speak = speakResult)
+                updateBubbleReply("Ikosa: ${e.localizedMessage ?: "Suzuma internet canke Settings."}", speak = false)
             } finally {
                 sendBtnView?.isEnabled = true
             }

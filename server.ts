@@ -560,9 +560,10 @@ app.post("/api/chat", async (req: Request, res: Response) => {
       return;
     }
 
+    const reqStartMs = Date.now();
     const contents: Array<{ role: "user" | "model"; parts: Array<Record<string, unknown>> }> = [];
     if (Array.isArray(history)) {
-      for (const item of history.slice(-8)) {
+      for (const item of history.slice(-20)) {
         const text = String(item?.text || "").trim();
         if (!text) continue;
         const role: "user" | "model" =
@@ -623,10 +624,12 @@ app.post("/api/chat", async (req: Request, res: Response) => {
     state.totalChatsHandled += 1;
     addLog("chat", `Autonomous=${state.autonomousMode} | Model=${modelUsed} | Prompt: "${cleanPrompt.slice(0, 60)}"`, "ok");
 
+    const latencyMs = Date.now() - reqStartMs;
     res.json({
       text: reply,
       reply,
       model: modelUsed,
+      latencyMs,
       images: relatedImages,
       autonomousMode: state.autonomousMode,
     });
@@ -634,6 +637,144 @@ app.post("/api/chat", async (req: Request, res: Response) => {
     const message = err?.message || "Chat generation failed.";
     addLog("chat", message, "error");
     res.status(502).json({ error: message });
+  }
+});
+
+app.post("/api/chat/stream", async (req: Request, res: Response) => {
+  if (!requireGeminiKey(res)) return;
+  const reqStartMs = Date.now();
+  try {
+    const {
+      prompt = "",
+      systemPrompt = DEFAULT_SYSTEM_PROMPT,
+      history = [],
+      imageBase64,
+      imageMimeType = "image/jpeg",
+      model,
+      reasoningMode = false,
+      isAutoReply = false,
+    } = req.body || {};
+
+    const cleanPrompt = String(prompt || "").trim();
+    if (!cleanPrompt && !imageBase64) {
+      res.status(400).json({ error: "prompt or imageBase64 is required." });
+      return;
+    }
+
+    const activeModel = resolveTextModel(model, Boolean(reasoningMode));
+    const contents: Array<{ role: "user" | "model"; parts: Array<Record<string, unknown>> }> = [];
+    if (Array.isArray(history)) {
+      for (const item of history.slice(-20)) {
+        const text = String(item?.text || "").trim();
+        if (!text) continue;
+        const role: "user" | "model" =
+          item?.role === "model" || item?.role === "assistant" ? "model" : "user";
+        if (contents.length === 0 && role === "model") continue;
+        const prev = contents[contents.length - 1];
+        if (prev && prev.role === role) {
+          prev.parts.push({ text });
+        } else {
+          contents.push({ role, parts: [{ text }] });
+        }
+      }
+    }
+
+    const userParts: Array<Record<string, unknown>> = [];
+    if (imageBase64 && typeof imageBase64 === "string") {
+      userParts.push({
+        inlineData: {
+          mimeType: String(imageMimeType || "image/jpeg"),
+          data: imageBase64.replace(/^data:[^;]+;base64,/, ""),
+        },
+      });
+    }
+    userParts.push({ text: cleanPrompt || "Describe and analyze this image clearly." });
+    const lastTurn = contents[contents.length - 1];
+    if (lastTurn && lastTurn.role === "user") {
+      lastTurn.parts.push(...userParts);
+    } else {
+      contents.push({ role: "user", parts: userParts });
+    }
+
+    const streamUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(activeModel)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(GEMINI_API_KEY)}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), reasoningMode ? 28000 : 18000);
+    const upstream = await fetch(streamUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: String(systemPrompt || DEFAULT_SYSTEM_PROMPT) }] },
+        contents,
+        generationConfig: {
+          maxOutputTokens: reasoningMode ? 2048 : 900,
+          temperature: 0.7,
+        },
+      }),
+      signal: controller.signal,
+    }).finally(() => clearTimeout(timer));
+
+    if (!upstream.ok || !upstream.body) {
+      const errText = await upstream.text().catch(() => "");
+      res.status(502).json({ error: `Streaming HTTP ${upstream.status}: ${errText.slice(0, 200)}` });
+      return;
+    }
+
+    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Connection", "keep-alive");
+    res.flushHeaders?.();
+
+    const reader = upstream.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+    let fullText = "";
+    let ttftMs = 0;
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() || "";
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line.startsWith("data:")) continue;
+        const jsonPart = line.slice(5).trim();
+        if (!jsonPart || jsonPart === "[DONE]") continue;
+        try {
+          const parsed = JSON.parse(jsonPart) as any;
+          const parts = parsed?.candidates?.[0]?.content?.parts;
+          if (Array.isArray(parts)) {
+            for (const p of parts) {
+              const delta = String(p?.text || "");
+              if (delta) {
+                if (ttftMs === 0) ttftMs = Date.now() - reqStartMs;
+                fullText += delta;
+                res.write(`data: ${JSON.stringify({ delta })}\n\n`);
+              }
+            }
+          }
+        } catch {
+          // ignore malformed partial SSE chunk
+        }
+      }
+    }
+
+    const finalReply = isAutoReply ? sanitizeNoAiDisclosure(fullText) : fullText;
+    const latencyMs = Date.now() - reqStartMs;
+    state.totalChatsHandled += 1;
+    addLog("chat", `Stream=${activeModel} | TTFT=${ttftMs}ms | Total=${latencyMs}ms`, "ok");
+    res.write(`data: ${JSON.stringify({ done: true, model: activeModel, ttftMs, latencyMs, text: finalReply })}\n\n`);
+    res.end();
+  } catch (err: any) {
+    const message = err?.message || "Streaming failed.";
+    addLog("chat", message, "error");
+    if (!res.headersSent) {
+      res.status(502).json({ error: message });
+    } else {
+      res.write(`data: ${JSON.stringify({ error: message, done: true })}\n\n`);
+      res.end();
+    }
   }
 });
 
@@ -1369,6 +1510,70 @@ app.post("/api/social/facebook/post", async (req: Request, res: Response) => {
     const message = err?.message || "Facebook publish failed.";
     addLog("facebook", message, "error");
     res.status(502).json({ ok: false, error: message });
+  }
+});
+
+// Read-only Self-Diagnostics endpoint (never alters existing connections)
+app.get("/api/diagnostics", (_req: Request, res: Response) => {
+  res.json({
+    ok: true,
+    service: "Dolphin AI Backend",
+    uptimeSeconds: Math.round(process.uptime()),
+    autonomousMode: state.autonomousMode,
+    geminiConfigured: Boolean(GEMINI_API_KEY),
+    facebookConfigured: Boolean(FB_PAGE_ID && FB_ACCESS_TOKEN),
+    textModel: GEMINI_TEXT_MODEL,
+    reasoningModel: GEMINI_REASONING_MODEL,
+    imageModel: GEMINI_IMAGE_MODEL,
+    stats: {
+      totalChatsHandled: state.totalChatsHandled,
+      totalMediaGenerated: state.totalMediaGenerated,
+      totalSocialPosts: state.totalSocialPosts,
+      logCount: state.logs.length,
+    },
+    externalConnections: {
+      render: "active (this server)",
+      firebase: "external / managed outside this server",
+      github: "external / managed outside this server",
+    },
+    timestamp: new Date().toISOString(),
+  });
+});
+
+// Document Intelligence endpoint (summarize, translate, extract, report)
+app.post("/api/document/analyze", async (req: Request, res: Response) => {
+  if (!requireGeminiKey(res)) return;
+  try {
+    const text = String(req.body?.text || "").trim().slice(0, 12000);
+    const task = String(req.body?.task || "summarize").trim().toLowerCase();
+    const language = String(req.body?.language || "rn").trim().toLowerCase();
+    if (!text) {
+      res.status(400).json({ error: "text is required for document analysis." });
+      return;
+    }
+    const langName =
+      language === "en" ? "English" : language === "fr" ? "French" : language === "sw" ? "Swahili" : "Kirundi";
+    const taskPrompt =
+      task === "translate"
+        ? `Translate this document accurately into ${langName}.`
+        : task === "extract"
+        ? `Extract key facts, dates, numbers, names, and action items as clear bullet points in ${langName}.`
+        : task === "report"
+        ? `Create a concise executive report with sections (Summary, Key Findings, Next Steps) in ${langName}.`
+        : `Summarize this document clearly and concisely in ${langName} using short bullets and a 1-line takeaway.`;
+
+    const activeModel = resolveTextModel(req.body?.model, false);
+    const { data, modelUsed } = await callGeminiGenerateContent(activeModel, {
+      contents: [{ role: "user", parts: [{ text: `${taskPrompt}\n\nDocument:\n${text}` }] }],
+      generationConfig: { maxOutputTokens: 1200, temperature: 0.3 },
+    });
+    const result = extractGeminiText(data);
+    addLog("system", `Document analyzed (task=${task}, chars=${text.length}, model=${modelUsed})`, "ok");
+    res.json({ result, task, language: langName, model: modelUsed });
+  } catch (err: any) {
+    const message = err?.message || "Document analysis failed.";
+    addLog("system", message, "error");
+    res.status(502).json({ error: message });
   }
 });
 

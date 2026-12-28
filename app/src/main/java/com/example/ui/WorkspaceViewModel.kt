@@ -16,6 +16,7 @@ import com.example.ai.GeneratedImageAspect
 import com.example.ai.NewsAndMediaClient
 import com.example.ai.RenderBackendClient
 import com.example.ai.RichMediaPayload
+import com.example.ai.SimpleMathEvaluator
 import com.example.data.AgentModelOption
 import com.example.data.AppSettings
 import com.example.data.AppSettingsStore
@@ -28,7 +29,10 @@ import com.example.data.DailyActionStatus
 import com.example.data.DailyActionType
 import com.example.data.DirectChat
 import com.example.data.DirectMessage
+import com.example.data.DolphinMemoryStore
 import com.example.data.NetworkMonitor
+import com.example.diagnostics.OwnerDiagnosticsHelper
+import com.example.diagnostics.PerformanceMonitor
 import com.example.data.PhoneDirectoryEntry
 import com.example.data.PlannerPreferences
 import com.example.data.PlannerPreferencesStore
@@ -845,15 +849,20 @@ class WorkspaceViewModel(
                 val visualQuery = if (attachedImage == null) {
                     ChatIntentDetector.extractVisualSearchQuery(prompt)
                 } else null
+                val settingsSnap = appSettings.value
+                val memoryContext = DolphinMemoryStore.buildContextPrompt(appContext, prompt)
                 val result = agent.runAutonomousTurn(
                     userId = LOCAL_USER_ID,
                     history = history,
                     prompt = prompt,
                     modelOption = _selectedModel.value,
                     attachedImage = attachedImage,
-                    preferredLanguage = appSettings.value.appLanguage,
+                    preferredLanguage = settingsSnap.appLanguage,
                     includeMedia = visualQuery != null,
                     mediaQuery = visualQuery,
+                    memoryContext = memoryContext,
+                    autoModelRouting = settingsSnap.autoModelRouting,
+                    streamingEnabled = settingsSnap.streamingEnabled,
                 )
                 val photos = if (result.webImages.isNotEmpty()) {
                     result.webImages
@@ -883,30 +892,123 @@ class WorkspaceViewModel(
                     toolCalls = result.toolCalls,
                     codeBlocks = mergedBlocks,
                 )
+                DolphinMemoryStore.recordConversationMemory(
+                    context = appContext,
+                    userText = prompt,
+                    assistantText = result.text,
+                )
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "AI agent timed out", e)
-                repository.addAiMessage(
-                    conversationId = conversationId,
-                    role = "assistant",
-                    text = "Request timed out. Please retry when your connection stabilizes.",
-                    status = "error",
-                )
+                PerformanceMonitor.recordNetworkFailure()
+                PerformanceMonitor.recordModuleIssue(appContext, "AI Chat", "Request timed out")
+                val localReply = if (appSettings.value.offlineLocalFallbackEnabled) buildSmartOfflineReply(prompt) else null
+                if (localReply != null) {
+                    repository.addAiMessage(
+                        conversationId = conversationId,
+                        role = "assistant",
+                        text = localReply,
+                        status = "delivered",
+                        model = "local-offline",
+                    )
+                } else {
+                    repository.addAiMessage(
+                        conversationId = conversationId,
+                        role = "assistant",
+                        text = "Umuhora watevye kwishura. Subiramwo gato ufashe internet ikomeye.",
+                        status = "error",
+                    )
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "AI agent failed", e)
-                repository.addAiMessage(
-                    conversationId = conversationId,
-                    role = "assistant",
-                    text = "Execution error: ${e.localizedMessage ?: "Unable to reach Gemini AI service."}",
-                    status = "error",
-                )
+                PerformanceMonitor.recordNetworkFailure()
+                PerformanceMonitor.recordModuleIssue(appContext, "AI Chat", e.localizedMessage ?: e.javaClass.simpleName)
+                val localReply = if (appSettings.value.offlineLocalFallbackEnabled) buildSmartOfflineReply(prompt) else null
+                if (localReply != null) {
+                    repository.addAiMessage(
+                        conversationId = conversationId,
+                        role = "assistant",
+                        text = localReply,
+                        status = "delivered",
+                        model = "local-offline",
+                    )
+                    DolphinMemoryStore.recordConversationMemory(
+                        context = appContext,
+                        userText = prompt,
+                        assistantText = localReply,
+                    )
+                } else {
+                    repository.addAiMessage(
+                        conversationId = conversationId,
+                        role = "assistant",
+                        text = "Execution error: ${e.localizedMessage ?: "Unable to reach Gemini AI service."}",
+                        status = "error",
+                    )
+                }
             } finally {
                 attachedImage?.recycle()
                 _agentThinking.value = false
                 dispatchingQueuedIds.remove(userMessageId)
             }
         }
+    }
+
+    private fun buildSmartOfflineReply(rawPrompt: String): String? {
+        val text = rawPrompt.trim()
+        val low = text.lowercase(java.util.Locale.ROOT)
+        if (text.isBlank()) return null
+
+        // 1. Direct arithmetic expression support offline (e.g. "25 * 4", "100+250", "kubarura 1200 / 4")
+        val exprMatch = Regex("(-?\\d+(?:\\.\\d+)?(?:\\s*[+\\-*/]\\s*-?\\d+(?:\\.\\d+)?)+)").find(text)
+        if (exprMatch != null) {
+            val expr = exprMatch.groupValues[1]
+            val calc = runCatching { SimpleMathEvaluator.evaluate(expr) }.getOrNull()
+            if (calc != null && !calc.isNaN() && !calc.isInfinite()) {
+                val formatted = if (calc % 1.0 == 0.0) calc.toLong().toString() else String.format(java.util.Locale.US, "%.4f", calc).trimEnd('0').trimEnd('.')
+                return "Inyishu ya $expr = $formatted"
+            }
+        }
+
+        // 2. Date / time queries
+        if (low.contains("isaha") || low.contains("what time") || low.contains("quelle heure") || low.contains("saa ngapi")) {
+            val now = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date())
+            return "Ubu ni isaha $now."
+        }
+        if (low.contains("itariki") || low.contains("umusi") || low.contains("today") || low.contains("date") || low.contains("aujourd'hui")) {
+            val date = java.text.SimpleDateFormat("EEEE, dd MMMM yyyy", java.util.Locale.getDefault()).format(java.util.Date())
+            return "Uyu musi ni $date."
+        }
+
+        // 3. Battery / storage / network status offline
+        if (low.contains("battery") || low.contains("bateri") || low.contains("umuriro") || low.contains("charge")) {
+            val health = OwnerDiagnosticsHelper.readDeviceHealth(appContext)
+            val chargeLabel = if (health.isCharging) "iriko iracajwa" else "ntiriko iracajwa"
+            return "Battery ya telephone iri kuri ${health.batteryPercent}% ($chargeLabel)."
+        }
+        if (low.contains("storage") || low.contains("ububiko") || low.contains("memoire") || low.contains("space") || low.contains("ram")) {
+            val health = OwnerDiagnosticsHelper.readDeviceHealth(appContext)
+            return String.format(
+                java.util.Locale.US,
+                "Storage isigaye: %.1f / %.1f GB · RAM isigaye: %d / %d MB.",
+                health.storageFreeGb,
+                health.storageTotalGb,
+                health.ramFreeMb,
+                health.ramTotalMb,
+            )
+        }
+
+        // 4. Memory recall queries offline
+        if (low.contains("wibuka") || low.contains("remember") || low.contains("memory") || low.contains("ivyo twaganiriye") || low.contains("twavuganye")) {
+            val mems = DolphinMemoryStore.getAll(appContext).take(6)
+            if (mems.isEmpty()) {
+                return "Sindabika ibintu vyinshi muri Memory. Komeza kumbwira ivyo ukunda canke ibibazo vyawe, nzobibika vyose."
+            }
+            val lines = mems.joinToString("\n") { "• [${it.category}] ${it.content}" }
+            return "Ego, ndavyibuka! Ngibi ibintu vya vuba nabitse:\n$lines"
+        }
+
+        return null
     }
 
     // --- MODULES ---

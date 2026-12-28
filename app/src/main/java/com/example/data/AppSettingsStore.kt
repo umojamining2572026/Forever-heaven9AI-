@@ -33,6 +33,10 @@ data class AppSettings(
     val autoReplyWhileAwayEnabled: Boolean = true,
     val allowedSocialApps: Set<String> = DEFAULT_SOCIAL_APPS,
     val awayReplyNote: String = "",
+    val speakCommandReplies: Boolean = false,
+    val autoModelRouting: Boolean = true,
+    val streamingEnabled: Boolean = true,
+    val offlineLocalFallbackEnabled: Boolean = true,
 ) {
     companion object {
         val DEFAULT_SOCIAL_APPS: Set<String> = setOf(
@@ -95,6 +99,10 @@ class AppSettingsStore(private val context: Context) {
                 ?.toSet()
                 ?: AppSettings.DEFAULT_SOCIAL_APPS,
             awayReplyNote = prefs.getString(KEY_AWAY_REPLY_NOTE, "").orEmpty(),
+            speakCommandReplies = prefs.getBoolean(KEY_SPEAK_COMMAND_REPLIES, false),
+            autoModelRouting = prefs.getBoolean(KEY_AUTO_MODEL_ROUTING, true),
+            streamingEnabled = prefs.getBoolean(KEY_STREAMING_ENABLED, true),
+            offlineLocalFallbackEnabled = prefs.getBoolean(KEY_OFFLINE_FALLBACK_ENABLED, true),
         )
     }
 
@@ -131,6 +139,10 @@ class AppSettingsStore(private val context: Context) {
             .putBoolean(KEY_AUTO_REPLY_EXPLICIT, true)
             .putStringSet(KEY_ALLOWED_SOCIAL_APPS, updated.allowedSocialApps)
             .putString(KEY_AWAY_REPLY_NOTE, updated.awayReplyNote.take(180))
+            .putBoolean(KEY_SPEAK_COMMAND_REPLIES, updated.speakCommandReplies)
+            .putBoolean(KEY_AUTO_MODEL_ROUTING, updated.autoModelRouting)
+            .putBoolean(KEY_STREAMING_ENABLED, updated.streamingEnabled)
+            .putBoolean(KEY_OFFLINE_FALLBACK_ENABLED, updated.offlineLocalFallbackEnabled)
             .apply()
         _settings.value = updated
     }
@@ -200,5 +212,9 @@ class AppSettingsStore(private val context: Context) {
         private const val KEY_AUTO_REPLY_EXPLICIT = "auto_reply_explicitly_set"
         private const val KEY_ALLOWED_SOCIAL_APPS = "allowed_social_apps"
         private const val KEY_AWAY_REPLY_NOTE = "away_reply_note"
+        private const val KEY_SPEAK_COMMAND_REPLIES = "speak_command_replies"
+        private const val KEY_AUTO_MODEL_ROUTING = "auto_model_routing"
+        private const val KEY_STREAMING_ENABLED = "streaming_enabled"
+        private const val KEY_OFFLINE_FALLBACK_ENABLED = "offline_fallback_enabled"
     }
 }

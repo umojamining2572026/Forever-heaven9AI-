@@ -37,6 +37,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -145,6 +146,43 @@ fun VoiceSettingsCard(
                         text = "Hindura ururimi rwose kw'isi, ijwi, ubwoko (umukobwa/umuhungu), umuvuduko n'uburebure.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            // 0. Silent command execution toggle (OFF by default per owner preference)
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Obsidian800,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Vuga inyishu (Read replies aloud)",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = if (settings.speakCommandReplies) {
+                                "Iracanye — irasoma ivyo ikoze n'ijwi."
+                            } else {
+                                "Irazimijwe (Silent) — irakora ivyo utegetse itavuze."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (settings.speakCommandReplies) Cyan400 else Emerald400,
+                        )
+                    }
+                    Switch(
+                        checked = settings.speakCommandReplies,
+                        onCheckedChange = { enabled ->
+                            onUpdateSettings { it.copy(speakCommandReplies = enabled) }
+                        },
+                        modifier = Modifier.testTag("speak_command_replies_switch"),
                     )
                 }
             }

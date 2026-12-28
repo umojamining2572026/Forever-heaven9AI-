@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,10 +30,16 @@ import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.School
+import android.content.Intent
+import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.School
@@ -39,9 +47,12 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import com.example.overlay.DolphinNotificationStore
 import com.example.overlay.DolphinPermissionsHelper
+import com.example.overlay.DolphinVoiceCommandActivity
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -63,6 +74,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -70,6 +82,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalInspectionMode
@@ -87,6 +100,7 @@ import com.example.ui.components.MiniMusicPlayerBar
 import java.io.File
 import com.example.ui.theme.Amber400
 import com.example.ui.theme.Amber900
+import com.example.ui.theme.Cyan400
 import com.example.ui.theme.Emerald400
 import com.example.ui.theme.Emerald900
 import com.example.ui.theme.Obsidian850
@@ -135,7 +149,15 @@ fun MainWorkspaceScreen(
     }
     var studioSubTab by rememberSaveable { mutableStateOf(0) } // 0 = AI Video, 1 = Indirimbo, 2 = Recorder
     var planSubTab by rememberSaveable { mutableStateOf(0) } // 0 = Ejo, 1 = Tasks, 2 = Mods
+    var showHomeGrid by rememberSaveable {
+        mutableStateOf(!openLearnOnLaunch && !openPlannerOnLaunch)
+    }
     var showSettings by rememberSaveable { mutableStateOf(false) }
+    var showOwnerDashboard by rememberSaveable { mutableStateOf(false) }
+    var dashboardInitialSection by rememberSaveable { mutableIntStateOf(0) }
+    var showCapabilityCenter by rememberSaveable { mutableStateOf(false) }
+    var capabilityInitialTab by rememberSaveable { mutableIntStateOf(0) }
+    var showPhoneMenu by rememberSaveable { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(activeTab, studioSubTab, showSettings) {
@@ -146,6 +168,7 @@ fun MainWorkspaceScreen(
 
     LaunchedEffect(openPlannerOnLaunch) {
         if (openPlannerOnLaunch) {
+            showHomeGrid = false
             activeTab = WorkspaceTab.PLAN
             planSubTab = 0
             onPlannerLaunchHandled()
@@ -154,6 +177,7 @@ fun MainWorkspaceScreen(
 
     LaunchedEffect(openLearnOnLaunch) {
         if (openLearnOnLaunch) {
+            showHomeGrid = false
             activeTab = WorkspaceTab.LEARN
             onLearnLaunchHandled()
         }
@@ -219,6 +243,250 @@ fun MainWorkspaceScreen(
         return
     }
 
+    fun routeDestination(dest: PhoneMenuDestination) {
+        when (dest) {
+            PhoneMenuDestination.DOLPHIN_AI -> {
+                showHomeGrid = false
+                activeTab = WorkspaceTab.CONSOLE
+            }
+            PhoneMenuDestination.LEARN -> {
+                showHomeGrid = false
+                activeTab = WorkspaceTab.LEARN
+            }
+            PhoneMenuDestination.VOICE_BUBBLE -> {
+                if (DolphinPermissionsHelper.canDrawOverlays(context)) {
+                    DolphinPermissionsHelper.startOverlay(context, expand = false)
+                }
+                runCatching {
+                    context.startActivity(
+                        Intent(context, DolphinVoiceCommandActivity::class.java).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                    )
+                }
+            }
+            PhoneMenuDestination.OVERLAY_CHAT -> {
+                if (DolphinPermissionsHelper.canDrawOverlays(context)) {
+                    val digest = DolphinNotificationStore.buildProactiveDigest()
+                        ?: "Mwaramutse Delphine! Ndi Dolphin AI — mbwira ico ushaka ko ngufasha."
+                    DolphinPermissionsHelper.startOverlay(context, digest, expand = true)
+                } else {
+                    DolphinPermissionsHelper.openOverlayPermissionSettings(context)
+                }
+            }
+            PhoneMenuDestination.VIDEO_STUDIO -> {
+                showHomeGrid = false
+                activeTab = WorkspaceTab.STUDIO
+                studioSubTab = 0
+            }
+            PhoneMenuDestination.MUSIC -> {
+                showHomeGrid = false
+                activeTab = WorkspaceTab.STUDIO
+                studioSubTab = 1
+            }
+            PhoneMenuDestination.RECORDER -> {
+                showHomeGrid = false
+                activeTab = WorkspaceTab.STUDIO
+                studioSubTab = 2
+            }
+            PhoneMenuDestination.SOCIAL -> {
+                showHomeGrid = false
+                activeTab = WorkspaceTab.SOCIAL
+            }
+            PhoneMenuDestination.PHOTO_SEARCH -> {
+                showHomeGrid = false
+                activeTab = WorkspaceTab.SOCIAL
+                viewModel.showInfoBanner("Manuka hasi muri Social ubone igice 'Rondera n'Ifoto'.")
+            }
+            PhoneMenuDestination.PLANNER -> {
+                showHomeGrid = false
+                activeTab = WorkspaceTab.PLAN
+                planSubTab = 0
+            }
+            PhoneMenuDestination.TASKS -> {
+                showHomeGrid = false
+                activeTab = WorkspaceTab.PLAN
+                planSubTab = 1
+            }
+            PhoneMenuDestination.MODULES -> {
+                showHomeGrid = false
+                activeTab = WorkspaceTab.PLAN
+                planSubTab = 2
+            }
+            PhoneMenuDestination.DIAGNOSTICS -> {
+                dashboardInitialSection = 0
+                showOwnerDashboard = true
+            }
+            PhoneMenuDestination.BUSINESS -> {
+                dashboardInitialSection = 1
+                showOwnerDashboard = true
+            }
+            PhoneMenuDestination.MEMORY -> {
+                dashboardInitialSection = 2
+                showOwnerDashboard = true
+            }
+            PhoneMenuDestination.AUTOMATE -> {
+                dashboardInitialSection = 3
+                showOwnerDashboard = true
+            }
+            PhoneMenuDestination.SECURITY -> {
+                showSettings = true
+                viewModel.showInfoBanner("Security Guard na PIN Camera biri muri Settings.")
+            }
+            PhoneMenuDestination.SETTINGS -> showSettings = true
+            PhoneMenuDestination.AI_BRAIN -> {
+                capabilityInitialTab = 0
+                showCapabilityCenter = true
+            }
+            PhoneMenuDestination.SPEED_CENTER -> {
+                capabilityInitialTab = 1
+                showCapabilityCenter = true
+            }
+            PhoneMenuDestination.KNOWLEDGE -> {
+                capabilityInitialTab = 2
+                showCapabilityCenter = true
+            }
+            PhoneMenuDestination.BACKUP -> {
+                capabilityInitialTab = 3
+                showCapabilityCenter = true
+            }
+            PhoneMenuDestination.PRIVACY -> {
+                capabilityInitialTab = 4
+                showCapabilityCenter = true
+            }
+            PhoneMenuDestination.DEVELOPER -> {
+                capabilityInitialTab = 5
+                showCapabilityCenter = true
+            }
+        }
+    }
+
+    if (showPhoneMenu) {
+        PhoneMenuScreen(
+            onClose = { showPhoneMenu = false },
+            onSelect = { dest ->
+                showPhoneMenu = false
+                routeDestination(dest)
+            },
+        )
+        return
+    }
+
+    if (showCapabilityCenter) {
+        CapabilityCenterScreen(
+            settings = appSettings,
+            initialTab = capabilityInitialTab,
+            onUpdateSettings = viewModel::updateAppSettings,
+            onClose = { showCapabilityCenter = false },
+        )
+        return
+    }
+
+    if (showOwnerDashboard) {
+        OwnerDashboardScreen(
+            settings = appSettings,
+            backendClient = viewModel.backendClient,
+            initialSection = dashboardInitialSection,
+            onClose = { showOwnerDashboard = false },
+        )
+        return
+    }
+
+    if (showHomeGrid) {
+        Scaffold(
+            containerColor = Color(0xFF030816),
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            bottomBar = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color(0xFF071530), Color(0xFF030918))
+                            )
+                        )
+                        .navigationBarsPadding(),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(Color(0xFF0D2554), Color(0xFF38BDF8), Color(0xFF0D2554))
+                                )
+                            )
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        @Composable
+                        fun bottomSlot(label: String, icon: ImageVector, selected: Boolean, tag: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clickable { onClick() }
+                                    .padding(horizontal = 4.dp, vertical = 4.dp)
+                                    .testTag(tag),
+                            ) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = label,
+                                    tint = if (selected) Color(0xFF38BDF8) else Color(0xFFCBD5E1),
+                                    modifier = Modifier.size(23.dp),
+                                )
+                                Text(
+                                    text = label,
+                                    color = if (selected) Color(0xFF38BDF8) else Color(0xFFCBD5E1),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (selected) {
+                                    Spacer(Modifier.height(2.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .width(28.dp)
+                                            .height(2.dp)
+                                            .background(Color(0xFF00E5FF), RoundedCornerShape(2.dp))
+                                    )
+                                }
+                            }
+                        }
+                        bottomSlot("Home", Icons.Rounded.Home, true, "studio_nav_home", Modifier.weight(1f)) {}
+                        bottomSlot("Tools", Icons.Rounded.GridView, false, "studio_nav_tools", Modifier.weight(1f)) {
+                            capabilityInitialTab = 0
+                            showCapabilityCenter = true
+                        }
+                        bottomSlot("History", Icons.Rounded.History, false, "studio_nav_history", Modifier.weight(1f)) {
+                            showHomeGrid = false
+                            activeTab = WorkspaceTab.CONSOLE
+                        }
+                        bottomSlot("More", Icons.Rounded.MoreHoriz, false, "studio_nav_more", Modifier.weight(1f)) {
+                            showSettings = true
+                        }
+                    }
+                }
+            },
+        ) { homePadding ->
+            Box(modifier = Modifier.fillMaxSize().padding(homePadding)) {
+                StudioAiHomeScreen(
+                    isOnline = isOnline,
+                    onSelect = ::routeDestination,
+                    onMicClick = { routeDestination(PhoneMenuDestination.VOICE_BUBBLE) },
+                    onLockClick = onLockApp,
+                )
+            }
+        }
+        return
+    }
+
     val topBarLogoModel: Any = if (appSettings.customPhotoPath.isNotBlank() && File(appSettings.customPhotoPath).exists()) {
         File(appSettings.customPhotoPath)
     } else {
@@ -228,6 +496,10 @@ fun MainWorkspaceScreen(
     val iconPreviewPainter = if (LocalInspectionMode.current) {
         painterResource(R.drawable.ic_fh_custom_cover)
     } else null
+
+    BackHandler(enabled = !showHomeGrid) {
+        showHomeGrid = true
+    }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize().background(Obsidian950)) {
         val useRail = maxWidth >= 600.dp
@@ -245,8 +517,18 @@ fun MainWorkspaceScreen(
                     title = {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
+                            IconButton(
+                                onClick = { showHomeGrid = true },
+                                modifier = Modifier.testTag("back_to_home_grid_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Home,
+                                    contentDescription = "Home",
+                                    tint = Cyan400,
+                                )
+                            }
                             AsyncImage(
                                 model = topBarLogoModel,
                                 contentDescription = stringResource(R.string.app_name),
@@ -315,6 +597,16 @@ fun MainWorkspaceScreen(
                             )
                         }
                         IconButton(
+                            onClick = { showPhoneMenu = true },
+                            modifier = Modifier.testTag("open_phone_menu_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Apps,
+                                contentDescription = "Menu ya Dolphin",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        IconButton(
                             onClick = { showSettings = true },
                             modifier = Modifier.testTag("open_settings_button"),
                         ) {
@@ -355,6 +647,13 @@ fun MainWorkspaceScreen(
                         NavigationBar(
                             containerColor = Obsidian900,
                             tonalElevation = 0.dp,
+                            modifier = Modifier.border(
+                                width = 1.dp,
+                                brush = Brush.horizontalGradient(
+                                    listOf(Sapphire900, Cyan400.copy(alpha = 0.55f), Sapphire900)
+                                ),
+                                shape = RoundedCornerShape(0.dp),
+                            ),
                         ) {
                             WorkspaceTab.entries.forEach { tab ->
                                 val selected = activeTab == tab
@@ -427,6 +726,16 @@ fun MainWorkspaceScreen(
                 } ?: GeneratedImageAspect.SQUARE
 
                 Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(1.5.dp)
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(Sapphire900, Cyan400.copy(alpha = 0.7f), Sapphire500, Sapphire900)
+                                )
+                            )
+                    )
                     AnimatedContent(
                         targetState = activeTab,
                         transitionSpec = {

@@ -28,6 +28,7 @@ data class CapturedNotification(
     val canDirectReply: Boolean = false,
     val wasAutoReplied: Boolean = false,
     val lastReplyText: String = "",
+    val autoReplyStatus: String = "",
 )
 
 data class ReplyActionHandle(
@@ -86,6 +87,7 @@ object DolphinNotificationStore {
                     canDirectReply = replyHandles.containsKey(id),
                     wasAutoReplied = obj.optBoolean("wasAutoReplied", false),
                     lastReplyText = obj.optString("lastReplyText", ""),
+                    autoReplyStatus = obj.optString("autoReplyStatus", ""),
                 )
             }
         }.getOrDefault(emptyList())
@@ -202,6 +204,7 @@ object DolphinNotificationStore {
         id: String,
         replyText: String,
         autoReplied: Boolean,
+        statusLabel: String = "Yasubijwe neza",
     ) {
         hydrate(context)
         val updated = _notifications.value.map {
@@ -210,8 +213,18 @@ object DolphinNotificationStore {
                     handled = true,
                     wasAutoReplied = autoReplied || it.wasAutoReplied,
                     lastReplyText = replyText.take(240),
+                    autoReplyStatus = statusLabel,
                 )
             } else it
+        }
+        _notifications.value = updated
+        persist(context, updated)
+    }
+
+    fun updateAutoReplyStatus(context: Context, id: String, status: String) {
+        hydrate(context)
+        val updated = _notifications.value.map {
+            if (it.id == id) it.copy(autoReplyStatus = status.take(120)) else it
         }
         _notifications.value = updated
         persist(context, updated)
@@ -263,6 +276,7 @@ object DolphinNotificationStore {
                     .put("handled", n.handled)
                     .put("wasAutoReplied", n.wasAutoReplied)
                     .put("lastReplyText", n.lastReplyText)
+                    .put("autoReplyStatus", n.autoReplyStatus)
             )
         }
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

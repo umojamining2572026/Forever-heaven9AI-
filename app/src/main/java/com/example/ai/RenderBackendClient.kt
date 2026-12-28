@@ -24,6 +24,13 @@ class BackendNotConfiguredException(message: String) : IllegalStateException(mes
 
 class BackendHttpException(val statusCode: Int, message: String) : RuntimeException(message)
 
+data class StreamChatResult(
+    val text: String,
+    val modelUsed: String,
+    val firstTokenMs: Long,
+    val totalLatencyMs: Long,
+)
+
 class RenderBackendClient(
     private val settingsStore: AppSettingsStore,
 ) {
@@ -86,6 +93,82 @@ class RenderBackendClient(
                 throw BackendHttpException(status, "Server yagarukanye ikosa ($status): $parsedError")
             }
             body
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    suspend fun postChatStream(
+        payload: JSONObject,
+        readTimeoutMs: Int = DEFAULT_READ_TIMEOUT_MS,
+        onDelta: (accumulatedText: String) -> Unit,
+    ): StreamChatResult = withContext(Dispatchers.IO) {
+        val baseUrl = requireValidHttpsBaseUrl()
+        val targetUrl = "$baseUrl$STREAM_CHAT_ENDPOINT"
+        val startMs = android.os.SystemClock.elapsedRealtime()
+        var firstTokenMs = 0L
+        var modelUsed = payload.optString("model")
+        val accumulated = StringBuilder()
+
+        val conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = DEFAULT_CONNECT_TIMEOUT_MS
+            readTimeout = readTimeoutMs
+            doInput = true
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            setRequestProperty("Accept", "text/event-stream")
+            setRequestProperty("Cache-Control", "no-cache")
+        }
+
+        try {
+            val bytes = payload.toString().toByteArray(Charsets.UTF_8)
+            conn.outputStream.use { os ->
+                os.write(bytes)
+                os.flush()
+            }
+            val status = conn.responseCode
+            if (status !in 200..299) {
+                val errBody = conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                throw BackendHttpException(status, "Stream HTTP $status: ${errBody.take(180)}")
+            }
+            conn.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                var line: String?
+                while (reader.readLine().also { line = it } != null) {
+                    val trimmed = line?.trim().orEmpty()
+                    if (!trimmed.startsWith("data:")) continue
+                    val dataStr = trimmed.removePrefix("data:").trim()
+                    if (dataStr.isBlank() || dataStr == "[DONE]") continue
+                    val obj = runCatching { JSONObject(dataStr) }.getOrNull() ?: continue
+                    val err = obj.optString("error")
+                    if (err.isNotBlank()) throw IllegalStateException(err)
+                    val delta = obj.optString("delta")
+                    if (delta.isNotEmpty()) {
+                        if (firstTokenMs == 0L) {
+                            firstTokenMs = (android.os.SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L)
+                        }
+                        accumulated.append(delta)
+                        onDelta(accumulated.toString())
+                    }
+                    if (obj.optBoolean("done", false)) {
+                        val srvModel = obj.optString("model")
+                        if (srvModel.isNotBlank()) modelUsed = srvModel
+                        val finalText = obj.optString("text")
+                        if (finalText.isNotBlank() && accumulated.isEmpty()) {
+                            accumulated.append(finalText)
+                            onDelta(finalText)
+                        }
+                        break
+                    }
+                }
+            }
+            val totalMs = (android.os.SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L)
+            StreamChatResult(
+                text = accumulated.toString(),
+                modelUsed = modelUsed,
+                firstTokenMs = firstTokenMs,
+                totalLatencyMs = totalMs,
+            )
         } finally {
             conn.disconnect()
         }
@@ -224,6 +307,7 @@ class RenderBackendClient(
 
     companion object {
         const val CHAT_ENDPOINT = "/api/chat"
+        const val STREAM_CHAT_ENDPOINT = "/api/chat/stream"
         const val IMAGE_ENDPOINT = "/api/image"
         const val NEWS_ENDPOINT = "/api/news"
         const val MEDIA_SEARCH_ENDPOINT = "/api/media/search"

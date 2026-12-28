@@ -26,6 +26,7 @@ import com.example.planner.DailyPlannerScheduler
 import com.example.ui.WorkspaceViewModel
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.MainWorkspaceScreen
+import com.example.ui.theme.DolphinLockTheme
 import com.example.ui.theme.ForeverHeavenTheme
 
 import android.view.KeyEvent
@@ -33,6 +34,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.AppSettingsStore
+import com.example.diagnostics.PerformanceMonitor
 import com.example.learn.LearningStore
 import com.example.overlay.DolphinAlwaysOnHelper
 
@@ -43,6 +45,7 @@ class MainActivity : ComponentActivity() {
     private var recorderSideButtonActive = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        PerformanceMonitor.markAppCreateStart()
         super.onCreate(savedInstanceState)
 
         // STEP 1: Ensure notification channels & daily check-in + learning practice schedules are registered.
@@ -112,6 +115,11 @@ private fun AppContent(
 ) {
     var isUnlocked by rememberSaveable { mutableStateOf(false) }
     val appSettings by appSettingsStore.settings.collectAsStateWithLifecycle()
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+
+    LaunchedEffect(Unit) {
+        PerformanceMonitor.markFirstFrameReady(ctx)
+    }
 
     LaunchedEffect(isUnlocked) {
         if (!isUnlocked) {
@@ -120,10 +128,12 @@ private fun AppContent(
     }
 
     if (!isUnlocked) {
-        AuthScreen(
-            customPhotoPath = appSettings.customPhotoPath,
-            onUnlocked = { isUnlocked = true },
-        )
+        DolphinLockTheme {
+            AuthScreen(
+                customPhotoPath = appSettings.customPhotoPath,
+                onUnlocked = { isUnlocked = true },
+            )
+        }
     } else {
         val viewModel: WorkspaceViewModel = viewModel(
             factory = viewModelFactory {

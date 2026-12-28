@@ -468,6 +468,14 @@ fun SocialInboxNotificationRow(
                             maxLines = 2,
                         )
                     }
+                    if (item.autoReplyStatus.isNotBlank()) {
+                        Text(
+                            text = item.autoReplyStatus,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (item.wasAutoReplied) Emerald400 else Cyan400,
+                            maxLines = 2,
+                        )
+                    }
                 }
                 if (canReplyNow) {
                     TextButton(
