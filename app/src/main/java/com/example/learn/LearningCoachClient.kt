@@ -338,4 +338,94 @@ class LearningCoachClient(
                 .ifBlank { "Sinashoboye gusubiza ubu. Subira ugerageze." }
         )
     }
+
+    /**
+     * Generates a batch of progressive lessons at once (e.g. 5 lessons) so the user never gets stuck with only 1 lesson.
+     */
+    suspend fun generateLessonBatch(
+        course: LearningCourse,
+        count: Int = 5,
+    ): Result<List<LearningLesson>> = runCatching {
+        val safeCount = count.coerceIn(2, 6)
+        val startNum = (course.lessons.maxOfOrNull { it.lessonNumber } ?: 0) + 1
+        val langName = languageLabel(course.language)
+        val existingTitles = course.lessons.takeLast(8).joinToString("; ") { it.title }
+        val prompt = buildString {
+            append("Create $safeCount DISTINCT progressive lessons (numbered $startNum to ${startNum + safeCount - 1}) ")
+            append("about \"${course.topic}\" at level \"${course.level}\" in $langName. ")
+            if (existingTitles.isNotBlank()) {
+                append("Do NOT repeat these existing lessons: $existingTitles. ")
+            }
+            append("Respond ONLY with valid JSON (no markdown fences): ")
+            append("""{"lessons":[{"lessonNumber":$startNum,"title":"...","summary":"clear teaching explanation with examples","keyPoints":["p1","p2","p3"],"miniExercise":"short practical writing/speaking task","nextLessonTitle":"..."}]}""")
+        }
+        val raw = withTimeout(LEARN_TIMEOUT_MS) {
+            backendClient.postJson(
+                endpointPath = RenderBackendClient.CHAT_ENDPOINT,
+                payload = JSONObject().apply {
+                    put("prompt", prompt)
+                    put(
+                        "systemPrompt",
+                        "You are an expert teacher creating a structured multi-lesson curriculum strictly as JSON in $langName. Never say you are an AI or bot."
+                    )
+                    put("language", langName)
+                },
+            )
+        }
+        val text = RenderBackendClient.extractTextFromResponse(raw).trim()
+        val root = extractJsonObject(text) ?: error("Invalid batch lesson JSON")
+        val arr = root.optJSONArray("lessons") ?: error("Missing lessons array")
+        val out = (0 until arr.length()).mapNotNull { i ->
+            val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+            val parsed = parseLessonObject(obj, course.topic, startNum + i)
+            parsed.takeIf { it.summary.isNotBlank() }
+        }
+        if (out.isEmpty()) error("Empty lessons list")
+        out
+    }
+
+    /**
+     * Generates topic-specific spelling & word-writing words with syllable breakdown and Kirundi meaning.
+     */
+    suspend fun generateSpellingWords(
+        course: LearningCourse,
+        count: Int = 8,
+    ): Result<List<SpellingWord>> = runCatching {
+        val safeCount = count.coerceIn(4, 12)
+        val langName = languageLabel(course.language)
+        val prompt = buildString {
+            append("Create $safeCount useful words for spelling and writing practice in $langName about \"${course.topic}\" (level: ${course.level}). ")
+            append("Respond ONLY with valid JSON: ")
+            append("""{"words":[{"word":"exact word","meaningKirundi":"insiguro mu Kirundi","syllables":"syl-la-bles","exampleSentence":"short sentence in $langName"}]}""")
+        }
+        val raw = withTimeout(LEARN_TIMEOUT_MS) {
+            backendClient.postJson(
+                endpointPath = RenderBackendClient.CHAT_ENDPOINT,
+                payload = JSONObject().apply {
+                    put("prompt", prompt)
+                    put(
+                        "systemPrompt",
+                        "You are a warm language & spelling teacher returning strictly valid JSON. Always explain word meaning in Kirundi."
+                    )
+                    put("language", langName)
+                },
+            )
+        }
+        val text = RenderBackendClient.extractTextFromResponse(raw).trim()
+        val root = extractJsonObject(text) ?: error("Invalid spelling JSON")
+        val arr = root.optJSONArray("words") ?: error("Missing words array")
+        val words = (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val w = o.optString("word").trim()
+            if (w.isBlank()) null else SpellingWord(
+                word = w,
+                meaningKirundi = o.optString("meaningKirundi").trim().ifBlank { w },
+                syllables = o.optString("syllables").trim().ifBlank { w },
+                exampleSentence = o.optString("exampleSentence").trim(),
+                language = course.language,
+            )
+        }
+        if (words.isEmpty()) error("No spelling words returned")
+        words
+    }
 }

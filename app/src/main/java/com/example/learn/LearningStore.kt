@@ -28,6 +28,15 @@ class LearningStore(context: Context) {
             val updatedCourse = existing.copy(
                 level = level.wireValue,
                 language = language,
+                lessons = if (existing.lessons.size <= 1) {
+                    val starter = StarterCurriculumLibrary.buildDefaultLessons(cleaned, language)
+                    if (existing.lessons.isEmpty()) starter else (existing.lessons + starter.drop(1)).mapIndexed { idx, l ->
+                        l.copy(lessonNumber = idx + 1)
+                    }
+                } else existing.lessons,
+                spellingWords = existing.spellingWords.ifEmpty {
+                    StarterCurriculumLibrary.buildDefaultSpellingWords(language)
+                },
                 updatedAtMs = System.currentTimeMillis(),
             )
             val updatedList = listOf(updatedCourse) + _state.value.courses.filterNot { it.id == existing.id }
@@ -35,11 +44,14 @@ class LearningStore(context: Context) {
             return updatedCourse
         }
 
+        // Start every new course with a FULL 5-lesson starter pack + spelling words so the user never sees only 1 lesson!
         val course = LearningCourse(
             id = "crs_${UUID.randomUUID().toString().take(10)}",
             topic = cleaned,
             level = level.wireValue,
             language = language,
+            lessons = StarterCurriculumLibrary.buildDefaultLessons(cleaned, language),
+            spellingWords = StarterCurriculumLibrary.buildDefaultSpellingWords(language),
         )
         val updated = _state.value.copy(
             courses = listOf(course) + _state.value.courses,
@@ -66,16 +78,101 @@ class LearningStore(context: Context) {
     }
 
     fun appendLesson(courseId: String, lesson: LearningLesson) {
+        appendLessons(courseId, listOf(lesson))
+    }
+
+    /**
+     * Appends one or more lessons while guaranteeing strictly unique sequential lessonNumber values.
+     */
+    fun appendLessons(courseId: String, newLessons: List<LearningLesson>) {
+        if (newLessons.isEmpty()) return
         val now = System.currentTimeMillis()
         val updatedCourses = _state.value.courses.map { course ->
             if (course.id == courseId) {
-                val nextLessons = (course.lessons + lesson).takeLast(30)
+                var nextNum = (course.lessons.maxOfOrNull { it.lessonNumber } ?: 0) + 1
+                val normalized = newLessons.map { lesson ->
+                    val assigned = lesson.copy(lessonNumber = nextNum)
+                    nextNum += 1
+                    assigned
+                }
+                val nextLessons = (course.lessons + normalized).takeLast(60)
                 course.copy(lessons = nextLessons, updatedAtMs = now)
             } else {
                 course
             }
         }
         updateState(_state.value.copy(courses = updatedCourses))
+    }
+
+    fun addSpellingWords(courseId: String, words: List<SpellingWord>) {
+        if (words.isEmpty()) return
+        val updatedCourses = _state.value.courses.map { course ->
+            if (course.id == courseId) {
+                val merged = (words + course.spellingWords)
+                    .distinctBy { it.word.trim().lowercase(Locale.ROOT) }
+                    .take(40)
+                course.copy(spellingWords = merged, updatedAtMs = System.currentTimeMillis())
+            } else course
+        }
+        updateState(_state.value.copy(courses = updatedCourses))
+    }
+
+    fun startOrResumeTwoHourTimer() {
+        val current = _state.value
+        val remaining = current.practicePausedRemainingMs
+            .takeIf { it > 1_000L }
+            ?: LearningState.TWO_HOURS_MS
+        updateState(
+            current.copy(
+                practiceTimerRunning = true,
+                practiceTimerEndMs = System.currentTimeMillis() + remaining,
+                practicePausedRemainingMs = remaining,
+            )
+        )
+    }
+
+    fun pauseTwoHourTimer() {
+        val current = _state.value
+        if (!current.practiceTimerRunning) return
+        val remaining = (current.practiceTimerEndMs - System.currentTimeMillis()).coerceAtLeast(0L)
+        updateState(
+            current.copy(
+                practiceTimerRunning = false,
+                practiceTimerEndMs = 0L,
+                practicePausedRemainingMs = remaining,
+            )
+        )
+    }
+
+    fun resetTwoHourTimer() {
+        val current = _state.value
+        updateState(
+            current.copy(
+                practiceTimerRunning = false,
+                practiceTimerEndMs = 0L,
+                practicePausedRemainingMs = LearningState.TWO_HOURS_MS,
+            )
+        )
+    }
+
+    fun recordSpellingCompletion(courseId: String, correct: Boolean): Int {
+        val xp = if (correct) 10 else 2
+        val current = _state.value
+        val today = todayKey()
+        val yesterday = yesterdayKey()
+        val newStreak = when (current.lastPracticeDayKey) {
+            today -> current.streakDays.coerceAtLeast(1)
+            yesterday -> current.streakDays + 1
+            else -> 1
+        }
+        updateState(
+            current.copy(
+                totalXp = current.totalXp + xp,
+                streakDays = newStreak,
+                lastPracticeDayKey = today,
+            )
+        )
+        return xp
     }
 
     fun recordPracticeCompletion(courseId: String, scorePercent: Int): Int {
@@ -147,6 +244,7 @@ class LearningStore(context: Context) {
             val coursesArr = obj.optJSONArray("courses") ?: JSONArray()
             val courses = (0 until coursesArr.length()).mapNotNull { i ->
                 val c = coursesArr.optJSONObject(i) ?: return@mapNotNull null
+                val lang = c.optString("language", "rn")
                 val lessonsArr = c.optJSONArray("lessons") ?: JSONArray()
                 val lessons = (0 until lessonsArr.length()).mapNotNull { j ->
                     val l = lessonsArr.optJSONObject(j) ?: return@mapNotNull null
@@ -155,7 +253,7 @@ class LearningStore(context: Context) {
                         ptsArr.optString(k).takeIf { it.isNotBlank() }
                     }
                     LearningLesson(
-                        lessonNumber = l.optInt("lessonNumber", j + 1),
+                        lessonNumber = j + 1,
                         title = l.optString("title"),
                         summary = l.optString("summary"),
                         keyPoints = pts,
@@ -164,12 +262,25 @@ class LearningStore(context: Context) {
                         createdAtMs = l.optLong("createdAtMs"),
                     )
                 }
+                val spellArr = c.optJSONArray("spellingWords") ?: JSONArray()
+                val spellingWords = (0 until spellArr.length()).mapNotNull { j ->
+                    val s = spellArr.optJSONObject(j) ?: return@mapNotNull null
+                    val w = s.optString("word").trim()
+                    if (w.isBlank()) null else SpellingWord(
+                        word = w,
+                        meaningKirundi = s.optString("meaningKirundi"),
+                        syllables = s.optString("syllables").ifBlank { w },
+                        exampleSentence = s.optString("exampleSentence"),
+                        language = s.optString("language", lang),
+                    )
+                }.ifEmpty { StarterCurriculumLibrary.buildDefaultSpellingWords(lang) }
                 LearningCourse(
                     id = c.optString("id"),
                     topic = c.optString("topic"),
                     level = c.optString("level", LearningLevel.BEGINNER.wireValue),
-                    language = c.optString("language", "rn"),
+                    language = lang,
                     lessons = lessons,
+                    spellingWords = spellingWords,
                     practiceCount = c.optInt("practiceCount", 0),
                     lastScorePercent = c.optInt("lastScorePercent", -1),
                     createdAtMs = c.optLong("createdAtMs"),
@@ -193,6 +304,11 @@ class LearningStore(context: Context) {
                 hour = (remObj?.optInt("hour", 18) ?: 18).coerceIn(0, 23),
                 minute = (remObj?.optInt("minute", 0) ?: 0).coerceIn(0, 59),
             )
+            val savedRunning = obj.optBoolean("practiceTimerRunning", false)
+            val savedEndMs = obj.optLong("practiceTimerEndMs", 0L)
+            val savedRemaining = obj.optLong("practicePausedRemainingMs", LearningState.TWO_HOURS_MS)
+                .coerceIn(0L, LearningState.TWO_HOURS_MS)
+            val stillRunning = savedRunning && savedEndMs > System.currentTimeMillis()
             LearningState(
                 courses = courses,
                 activeCourseId = obj.optString("activeCourseId").takeIf { it.isNotBlank() }
@@ -203,6 +319,9 @@ class LearningStore(context: Context) {
                 totalSessions = obj.optInt("totalSessions", 0),
                 reminder = reminder,
                 recentHistory = history,
+                practiceTimerEndMs = if (stillRunning) savedEndMs else 0L,
+                practicePausedRemainingMs = if (savedRunning && !stillRunning) 0L else savedRemaining,
+                practiceTimerRunning = stillRunning,
             )
         }.getOrElse { LearningState() }
     }
@@ -223,6 +342,17 @@ class LearningStore(context: Context) {
                         .put("createdAtMs", l.createdAtMs)
                 )
             }
+            val spellArr = JSONArray()
+            c.spellingWords.forEach { s ->
+                spellArr.put(
+                    JSONObject()
+                        .put("word", s.word)
+                        .put("meaningKirundi", s.meaningKirundi)
+                        .put("syllables", s.syllables)
+                        .put("exampleSentence", s.exampleSentence)
+                        .put("language", s.language)
+                )
+            }
             coursesArr.put(
                 JSONObject()
                     .put("id", c.id)
@@ -230,6 +360,7 @@ class LearningStore(context: Context) {
                     .put("level", c.level)
                     .put("language", c.language)
                     .put("lessons", lessonsArr)
+                    .put("spellingWords", spellArr)
                     .put("practiceCount", c.practiceCount)
                     .put("lastScorePercent", c.lastScorePercent)
                     .put("createdAtMs", c.createdAtMs)
@@ -262,6 +393,9 @@ class LearningStore(context: Context) {
                     .put("minute", state.reminder.minute)
             )
             .put("recentHistory", histArr)
+            .put("practiceTimerEndMs", state.practiceTimerEndMs)
+            .put("practicePausedRemainingMs", state.practicePausedRemainingMs)
+            .put("practiceTimerRunning", state.practiceTimerRunning)
         prefs.edit().putString(KEY_STATE, root.toString()).apply()
     }
 

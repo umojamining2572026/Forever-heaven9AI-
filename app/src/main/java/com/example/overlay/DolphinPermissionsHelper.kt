@@ -73,6 +73,38 @@ object DolphinPermissionsHelper {
         ).show()
     }
 
+    /**
+     * Opens OEM "Auto-start / Background running" settings on Tecno/Infinix (HiOS/XOS),
+     * Xiaomi (MIUI/HyperOS), Oppo/Realme, Vivo, Huawei, or falls back to Unrestricted Battery settings.
+     */
+    fun openAutoStartOrBatterySettings(context: Context) {
+        val oemCandidates = listOf(
+            ComponentName("com.transsion.phonemaster", "com.cyin.himgr.autostart.AutoStartActivity"),
+            ComponentName("com.transsion.phonemaster", "com.transsion.phonemaster.autostart.AutoStartActivity"),
+            ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"),
+            ComponentName("com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity"),
+            ComponentName("com.oppo.safe", "com.oppo.safe.permission.startup.StartupAppListActivity"),
+            ComponentName("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"),
+            ComponentName("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"),
+            ComponentName("com.samsung.android.lool", "com.samsung.android.sm.battery.ui.BatteryActivity"),
+        )
+        for (cn in oemCandidates) {
+            val intent = Intent().apply {
+                component = cn
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (runCatching { context.startActivity(intent); true }.getOrDefault(false)) {
+                Toast.makeText(
+                    context,
+                    "Emerera Dolphin AI muri Auto-start / Background kugira ntihagarare.",
+                    Toast.LENGTH_LONG,
+                ).show()
+                return
+            }
+        }
+        openBatteryOptimizationSettings(context)
+    }
+
     fun openSystemWriteSettings(context: Context) {
         val candidates = listOf(
             Intent(
@@ -164,16 +196,20 @@ object DolphinPermissionsHelper {
         }
     }
 
-    fun startAlwaysOnService(context: Context) {
+    fun startAlwaysOnService(context: Context): Boolean {
         val intent = Intent(context, DolphinOverlayService::class.java).apply {
             action = DolphinOverlayService.ACTION_KEEP_ALIVE
         }
-        runCatching {
+        return runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
             } else {
                 context.startService(intent)
             }
+            true
+        }.getOrElse { err ->
+            android.util.Log.w("DolphinPermissions", "startAlwaysOnService blocked or failed: ${err.message}")
+            false
         }
     }
 

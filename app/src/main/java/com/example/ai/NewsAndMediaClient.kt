@@ -7,6 +7,7 @@ import android.util.Log
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -24,49 +25,68 @@ data class NewsSearchResult(
     val modelUsed: String,
 )
 
+private data class NewsFeedSource(
+    val name: String,
+    val url: String,
+    val isRegionalKirundi: Boolean = false,
+)
+
 class NewsAndMediaClient(
     private val backendClient: RenderBackendClient,
 ) {
     /**
-     * Fetches real current news with photos and video search links.
-     * Uses Render `/api/news` first, and gracefully falls back to direct public Google News RSS
-     * + Wikipedia thumbnails if the backend hasn't been redeployed yet.
+     * Pulls real current news in parallel from MULTIPLE global & African news platforms
+     * (BBC Gahuza, BBC Afrique, BBC World, RFI Afrique, France 24, Al Jazeera, Google News),
+     * then explains the stories clearly in Kirundi (or preferredLanguage).
      */
     suspend fun fetchNewsWithMedia(
         query: String,
         preferredLanguage: String = "rn",
     ): NewsSearchResult = withContext(Dispatchers.IO) {
         val cleanQuery = query.trim().ifBlank { "Burundi Africa world news" }
-        val backendResult = runCatching {
-            val payload = JSONObject().apply {
-                put("query", cleanQuery)
-                put("language", preferredLanguage)
-            }
-            val raw = backendClient.postJson(
-                endpointPath = RenderBackendClient.NEWS_ENDPOINT,
-                payload = payload,
-                readTimeoutMs = 22_000,
-            )
-            parseBackendNewsResponse(raw, cleanQuery)
-        }.onFailure { err ->
-            Log.w(TAG, "Backend /api/news unavailable, using direct RSS/media fallback", err)
-        }.getOrNull()
-
-        if (backendResult != null && (backendResult.media.articles.isNotEmpty() || backendResult.summary.isNotBlank())) {
-            return@withContext backendResult
+        val targetLang = preferredLanguage.ifBlank { "rn" }
+        val langLabel = when (targetLang.lowercase(Locale.ROOT)) {
+            "fr" -> "French"
+            "en" -> "English"
+            "sw" -> "Swahili"
+            else -> "Kirundi"
         }
 
-        // Direct fallback: real Google News RSS + real Wikipedia photo thumbnails
-        val articles = fetchGoogleNewsRss(cleanQuery, preferredLanguage)
+        // 1. Fetch live feeds from ALL platforms directly in parallel + optional Render /api/news
+        val directArticles = fetchMultiSourceNews(cleanQuery, targetLang)
+        val backendResult = if (directArticles.size < 4) {
+            runCatching {
+                val payload = JSONObject().apply {
+                    put("query", cleanQuery)
+                    put("language", targetLang)
+                }
+                val raw = backendClient.postJson(
+                    endpointPath = RenderBackendClient.NEWS_ENDPOINT,
+                    payload = payload,
+                    readTimeoutMs = 18_000,
+                )
+                parseBackendNewsResponse(raw, cleanQuery)
+            }.onFailure { err ->
+                Log.w(TAG, "Backend /api/news unavailable, continuing with multi-source RSS", err)
+            }.getOrNull()
+        } else {
+            null
+        }
+
+        val mergedArticles = (directArticles + backendResult?.media?.articles.orEmpty())
+            .distinctBy { normalizeTitleKey(it.title) }
+            .take(10)
+
+        // 2. Enrich top articles with real HTTPS thumbnails
         val enrichedArticles = coroutineScope {
-            articles.take(6).mapIndexed { idx, article ->
+            mergedArticles.mapIndexed { idx, article ->
                 async {
-                    if (article.imageUrl.startsWith("https://") || idx >= 4) {
+                    if (article.imageUrl.startsWith("https://") || idx >= 5) {
                         article
                     } else {
                         val thumb = fetchWikipediaThumbnailForQuery(
                             article.title.substringBefore(" - ").take(80),
-                            preferredLanguage,
+                            targetLang,
                         )
                         if (!thumb.isNullOrBlank()) article.copy(imageUrl = thumb) else article
                     }
@@ -74,26 +94,42 @@ class NewsAndMediaClient(
             }.awaitAll()
         }
 
-        val topicPhotos = fetchDirectPhotos(cleanQuery, preferredLanguage, limit = 4)
+        val topicPhotos = fetchDirectPhotos(cleanQuery, targetLang, limit = 4)
         val articlePhotos = enrichedArticles.mapNotNull { a ->
             a.imageUrl.takeIf { it.startsWith("https://") }?.let { url ->
                 WebPhotoItem(title = a.title, imageUrl = url, pageUrl = a.url, source = a.source)
             }
         }
-        val combinedPhotos = (articlePhotos + topicPhotos).distinctBy { it.imageUrl }.take(6)
+        val combinedPhotos = (articlePhotos + topicPhotos + backendResult?.media?.images.orEmpty())
+            .distinctBy { it.imageUrl }
+            .take(8)
         val videoSearchUrl = buildYouTubeSearchUrl("$cleanQuery news")
 
-        val summary = if (enrichedArticles.isNotEmpty()) {
-            buildString {
-                appendLine("Aya ni amakuru agezweho kuri \"$cleanQuery\":")
-                enrichedArticles.take(5).forEachIndexed { i, art ->
-                    val src = if (art.source.isNotBlank()) " (${art.source})" else ""
+        // 3. Always explain all multi-source headlines clearly in Kirundi (via Render /api/chat)
+        val aiKirundiSummary = if (enrichedArticles.isNotEmpty()) {
+            explainHeadlinesInLanguage(
+                query = cleanQuery,
+                articles = enrichedArticles.take(8),
+                langLabel = langLabel,
+            )
+        } else {
+            null
+        }
+
+        val usedSources = enrichedArticles.map { it.source }.filter { it.isNotBlank() }.distinct()
+        val summary = when {
+            !aiKirundiSummary.isNullOrBlank() -> aiKirundiSummary
+            backendResult != null && backendResult.summary.isNotBlank() -> backendResult.summary
+            enrichedArticles.isNotEmpty() -> buildString {
+                val srcLabel = if (usedSources.isNotEmpty()) " (${usedSources.joinToString(", ")})" else ""
+                appendLine("Amakuru agezweho avuye ku mbuga zitandukanye$srcLabel:")
+                enrichedArticles.take(8).forEachIndexed { i, art ->
+                    val src = if (art.source.isNotBlank()) " [${art.source}]" else ""
                     appendLine("${i + 1}. ${art.title}$src")
                 }
-                append("\nFyonda kuri \"Soma\" canke \"Video\" hasi kugira urabe ifoto, inkuru yose na video!")
+                append("\nFyonda kuri \"Soma\" canke \"Video\" hasi kugira urabe inkuru yose, ifoto na video!")
             }.trim()
-        } else {
-            "Sinashoboye kuronka amakuru mashya kuri \"$cleanQuery\" ubu. Suzuma internet canke ufyonde kuri Video hasi."
+            else -> "Sinashoboye kuronka amakuru mashya kuri \"$cleanQuery\" ubu. Suzuma internet canke ufyonde kuri Video hasi."
         }
 
         NewsSearchResult(
@@ -104,9 +140,157 @@ class NewsAndMediaClient(
                 videoSearchUrl = videoSearchUrl,
                 videoQuery = "$cleanQuery news",
             ),
-            modelUsed = "live-news-rss",
+            modelUsed = if (!aiKirundiSummary.isNullOrBlank()) "multi-source+kirundi-ai" else "multi-source-rss",
         )
     }
+
+    private suspend fun explainHeadlinesInLanguage(
+        query: String,
+        articles: List<NewsArticleItem>,
+        langLabel: String,
+    ): String? = runCatching {
+        val sourcesLine = articles.map { it.source }.filter { it.isNotBlank() }.distinct().joinToString(", ")
+        val listBlock = articles.mapIndexed { idx, a ->
+            "${idx + 1}. [${a.source.ifBlank { "News" }}] ${a.title} (${a.publishedAt})"
+        }.joinToString("\n")
+        val prompt = buildString {
+            appendLine("Summarize and clearly EXPLAIN these REAL current news headlines strictly in natural $langLabel (Kirundi if requested).")
+            appendLine("Sources gathered: $sourcesLine")
+            appendLine("Topic: $query")
+            appendLine("Rules:")
+            appendLine("- Give 6 to 8 short numbered items.")
+            appendLine("- For EACH item, name its source in brackets (e.g. [BBC Gahuza], [RFI], [France 24], [Al Jazeera], [BBC World], [Google News]) and explain what happened in simple, clear $langLabel.")
+            appendLine("- Do NOT invent facts beyond what is written in the headlines.")
+            appendLine("- NEVER say you are an AI or bot.")
+            appendLine("Headlines:")
+            append(listBlock)
+        }
+        val raw = backendClient.postJson(
+            endpointPath = RenderBackendClient.CHAT_ENDPOINT,
+            payload = JSONObject().apply {
+                put("prompt", prompt)
+                put(
+                    "systemPrompt",
+                    "You are a clear, trustworthy news anchor explaining world and African news in fluent $langLabel. Only state facts present in the provided headlines."
+                )
+                put("language", langLabel)
+            },
+            readTimeoutMs = 20_000,
+        )
+        ChatIntentDetector.sanitizeHumanReply(
+            RenderBackendClient.extractTextFromResponse(raw)
+        ).trim().takeIf { it.length >= 25 }
+    }.onFailure { err ->
+        Log.w(TAG, "Kirundi news explanation fallback to multi-source headlines", err)
+    }.getOrNull()
+
+    /**
+     * Fetches real RSS feeds from multiple platforms in parallel and blends diverse sources.
+     */
+    private suspend fun fetchMultiSourceNews(
+        query: String,
+        preferredLanguage: String,
+    ): List<NewsArticleItem> = coroutineScope {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val isGeneralQuery = isGeneralDailyNewsQuery(query)
+
+        val sources = buildList {
+            // 1. Targeted Google News searches (FR & EN)
+            add(
+                NewsFeedSource(
+                    name = "Google News FR",
+                    url = "https://news.google.com/rss/search?q=$encoded&hl=fr&gl=FR&ceid=FR:fr",
+                )
+            )
+            add(
+                NewsFeedSource(
+                    name = "Google News EN",
+                    url = "https://news.google.com/rss/search?q=$encoded&hl=en-US&gl=US&ceid=US:en",
+                )
+            )
+            // 2. Trusted African, Regional Kirundi/Kinyarwanda, & Global News Platforms
+            add(NewsFeedSource(name = "BBC Gahuza", url = "https://www.bbc.com/gahuza/index.xml", isRegionalKirundi = true))
+            add(NewsFeedSource(name = "BBC Afrique", url = "https://www.bbc.com/afrique/index.xml"))
+            add(NewsFeedSource(name = "RFI Afrique", url = "https://www.rfi.fr/fr/afrique/rss"))
+            add(NewsFeedSource(name = "France 24", url = "https://www.france24.com/fr/rss"))
+            add(NewsFeedSource(name = "BBC World", url = "https://feeds.bbci.co.uk/news/world/rss.xml"))
+            add(NewsFeedSource(name = "Al Jazeera", url = "https://www.aljazeera.com/xml/rss/all.xml"))
+        }
+
+        val perSource = sources.map { source ->
+            async {
+                val items = parseRssFeed(source.url, source.name, maxItems = 5)
+                source to items
+            }
+        }.awaitAll()
+
+        val queryTokens = query.lowercase(Locale.ROOT)
+            .split(Regex("""[^a-z0-9]+"""))
+            .filter { it.length >= 4 && it !in GENERAL_NEWS_STOPWORDS }
+
+        val ranked = mutableListOf<NewsArticleItem>()
+        if (isGeneralQuery || queryTokens.isEmpty()) {
+            // Round-robin pick from ALL platforms so user sees Burundi + Africa + World from every source!
+            val buckets = perSource
+                .sortedByDescending { it.first.isRegionalKirundi }
+                .map { it.second.toMutableList() }
+                .filter { it.isNotEmpty() }
+            var round = 0
+            while (ranked.size < 10 && round < 5) {
+                for (bucket in buckets) {
+                    if (bucket.isNotEmpty() && ranked.size < 10) {
+                        ranked.add(bucket.removeAt(0))
+                    }
+                }
+                round += 1
+            }
+        } else {
+            // Topic search: prefer matching headlines first across all sources, then Google News results
+            val all = perSource.flatMap { (src, items) ->
+                items.map { item ->
+                    val low = item.title.lowercase(Locale.ROOT)
+                    val hits = queryTokens.count { low.contains(it) }
+                    val boost = when {
+                        src.name.startsWith("Google News") -> 2
+                        src.isRegionalKirundi -> 2
+                        else -> 0
+                    }
+                    Triple(hits + boost, item, hits)
+                }
+            }
+            val matched = all
+                .filter { it.third > 0 || it.second.source.startsWith("Google News") }
+                .sortedByDescending { it.first }
+                .map { it.second }
+            ranked.addAll(matched.take(10))
+            if (ranked.size < 4) {
+                ranked.addAll(
+                    all.sortedByDescending { it.first }
+                        .map { it.second }
+                        .take(8)
+                )
+            }
+        }
+
+        // Prioritize Kirundi/BBC Gahuza neatly while preserving multi-source diversity
+        val seen = mutableSetOf<String>()
+        ranked.filter { item -> seen.add(normalizeTitleKey(item.title)) }
+            .sortedByDescending { if (preferredLanguage.lowercase(Locale.ROOT) == "rn" && it.source == "BBC Gahuza") 1 else 0 }
+            .take(10)
+    }
+
+    private fun isGeneralDailyNewsQuery(query: String): Boolean {
+        val low = query.lowercase(Locale.ROOT)
+        return low.contains("burundi africa") ||
+            low.contains("world news") ||
+            low.contains("actualites aujourd") ||
+            low.contains("habari leo") ||
+            low.contains("amakuru") ||
+            low.contains("today")
+    }
+
+    private fun normalizeTitleKey(raw: String): String =
+        raw.substringBefore(" - ").lowercase(Locale.ROOT).replace(Regex("""[^a-z0-9]"""), "").take(48)
 
     /**
      * Fetches real illustrative HTTPS photos for any question or topic.
@@ -171,31 +355,25 @@ class NewsAndMediaClient(
         )
     }
 
-    private fun fetchGoogleNewsRss(query: String, preferredLanguage: String): List<NewsArticleItem> {
-        val encoded = URLEncoder.encode(query, "UTF-8")
-        val (hl, gl, ceid) = when (preferredLanguage.lowercase()) {
-            "fr", "rn" -> Triple("fr", "FR", "FR:fr")
-            else -> Triple("en-US", "US", "US:en")
-        }
-        val rssUrl = "https://news.google.com/rss/search?q=$encoded&hl=$hl&gl=$gl&ceid=$ceid"
+    private fun parseRssFeed(rssUrl: String, defaultSourceName: String, maxItems: Int): List<NewsArticleItem> {
         val xml = httpGetText(rssUrl) ?: return emptyList()
-
         val items = mutableListOf<NewsArticleItem>()
-        val itemRegex = Regex("""<item>([\s\S]*?)</item>""")
+        val itemRegex = Regex("""<item[\s\S]*?>([\s\S]*?)</item>""")
         val titleRegex = Regex("""<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:]]>)?</title>""")
-        val linkRegex = Regex("""<link>([\s\S]*?)</link>""")
-        val pubDateRegex = Regex("""<pubDate>([\s\S]*?)</pubDate>""")
-        val sourceRegex = Regex("""<source[^>]*>([\s\S]*?)</source>""")
+        val linkRegex = Regex("""<link>(?:<!\[CDATA\[)?([\s\S]*?)(?:]]>)?</link>""")
+        val pubDateRegex = Regex("""<pubDate>(?:<!\[CDATA\[)?([\s\S]*?)(?:]]>)?</pubDate>""")
+        val sourceRegex = Regex("""<source[^>]*>(?:<!\[CDATA\[)?([\s\S]*?)(?:]]>)?</source>""")
         val mediaImgRegex = Regex("""(?:url|src)=["'](https://[^"']+\.(?:jpg|jpeg|png|webp)[^"']*)["']""", RegexOption.IGNORE_CASE)
 
-        for (match in itemRegex.findAll(xml).take(6)) {
+        for (match in itemRegex.findAll(xml).take(maxItems)) {
             val block = match.groupValues[1]
             val titleRaw = decodeXmlEntities(titleRegex.find(block)?.groupValues?.get(1).orEmpty()).trim()
             if (titleRaw.isBlank()) continue
             val link = decodeXmlEntities(linkRegex.find(block)?.groupValues?.get(1).orEmpty()).trim()
             val pubDate = decodeXmlEntities(pubDateRegex.find(block)?.groupValues?.get(1).orEmpty())
                 .trim().take(22)
-            val source = decodeXmlEntities(sourceRegex.find(block)?.groupValues?.get(1).orEmpty()).trim()
+            val parsedSource = decodeXmlEntities(sourceRegex.find(block)?.groupValues?.get(1).orEmpty()).trim()
+            val source = parsedSource.ifBlank { defaultSourceName }
             val imageUrl = mediaImgRegex.find(block)?.groupValues?.get(1).orEmpty().trim()
             items.add(
                 NewsArticleItem(
@@ -258,7 +436,7 @@ class NewsAndMediaClient(
                 readTimeout = DIRECT_TIMEOUT_MS
                 instanceFollowRedirects = true
                 setRequestProperty("User-Agent", "DolphinApp/1.0 (Android)")
-                setRequestProperty("Accept", "application/json, application/rss+xml, text/xml")
+                setRequestProperty("Accept", "application/json, application/rss+xml, text/xml, application/xml")
             }
             if (conn.responseCode in 200..299) {
                 conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
@@ -281,6 +459,10 @@ class NewsAndMediaClient(
             .replace("&apos;", "'")
 
     companion object {
+        private val GENERAL_NEWS_STOPWORDS = setOf(
+            "news", "today", "latest", "actualites", "actualite", "aujourd", "habari", "amakuru", "world", "africa",
+        )
+
         fun parseImagesArray(arr: JSONArray?): List<WebPhotoItem> {
             if (arr == null) return emptyList()
             val out = mutableListOf<WebPhotoItem>()

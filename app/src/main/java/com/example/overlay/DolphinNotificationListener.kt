@@ -31,6 +31,7 @@ class DolphinNotificationListener : NotificationListenerService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var lastAutoPopupMs = 0L
+    private var lastServiceReviveMs = 0L
 
     override fun onListenerConnected() {
         super.onListenerConnected()
@@ -38,6 +39,7 @@ class DolphinNotificationListener : NotificationListenerService() {
         DolphinNotificationStore.hydrate(this)
         DolphinNotificationStore.setListenerConnected(true)
         Log.i(TAG, "NotificationListener connected — scanning active inbox")
+        DolphinAlwaysOnHelper.scheduleWatchdog(this)
         DolphinAlwaysOnHelper.ensureRunning(this)
         // Scan already-waiting unread notifications right after rebind/start so no contact is missed
         serviceScope.launch {
@@ -85,6 +87,11 @@ class DolphinNotificationListener : NotificationListenerService() {
     }
 
     private fun handleStatusBarNotification(sbn: StatusBarNotification, fromActiveScan: Boolean): Boolean {
+        val nowCheck = System.currentTimeMillis()
+        if (!DolphinNotificationStore.overlayRunning.value && nowCheck - lastServiceReviveMs > 120_000L) {
+            lastServiceReviveMs = nowCheck
+            DolphinAlwaysOnHelper.ensureRunning(this)
+        }
         val notification = sbn.notification ?: return false
         val pkg = sbn.packageName.orEmpty()
         if (pkg.isBlank() || pkg == packageName || pkg == "android" || pkg == "com.android.systemui") return false

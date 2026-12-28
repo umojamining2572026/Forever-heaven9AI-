@@ -98,6 +98,8 @@ class DolphinOverlayService : Service() {
 
     private var lastMessageText: String = "Mwaramutse! Ntegeka ico ushaka hano canke fyonda akadirisha k'ijwi."
     private var lastActionUrl: String = ""
+    private var stoppedByUser = false
+    private var heartbeatStarted = false
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -138,14 +140,23 @@ class DolphinOverlayService : Service() {
         registerNetworkMonitor()
         initTtsSafe()
         DolphinNotificationStore.setOverlayRunning(true)
+        DolphinAlwaysOnHelper.markAlive(this)
+        DolphinAlwaysOnHelper.scheduleWatchdog(this)
+        startHeartbeatLoop()
         runCatching { DolphinNotificationStore.hydrate(this) }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // Always ensure foreground state on every start/START_STICKY restart to prevent Android 8+ crashes
         startForegroundSafe()
+        DolphinNotificationStore.setOverlayRunning(true)
+        DolphinAlwaysOnHelper.markAlive(this)
+        DolphinAlwaysOnHelper.scheduleWatchdog(this)
+        rebindListenerIfNeeded()
         when (intent?.action) {
             ACTION_STOP -> {
+                stoppedByUser = true
+                DolphinAlwaysOnHelper.cancelWatchdog(this)
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -243,37 +254,13 @@ class DolphinOverlayService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
+        if (stoppedByUser) return
         val settings = settingsStore.current()
         if (IntruderGuardStore.isEmergencyStopActive(this)) return
         if (!settings.proactiveOverlayEnabled && !settings.autoReplyWhileAwayEnabled) return
 
-        // Schedule a lightweight inexact restart so OEM task killers don't leave Dolphin stopped
-        runCatching {
-            val restartIntent = Intent(applicationContext, DolphinOverlayService::class.java).apply {
-                action = ACTION_KEEP_ALIVE
-            }
-            val pi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                PendingIntent.getForegroundService(
-                    applicationContext,
-                    8044,
-                    restartIntent,
-                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-                )
-            } else {
-                PendingIntent.getService(
-                    applicationContext,
-                    8044,
-                    restartIntent,
-                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-                )
-            }
-            val am = getSystemService(AlarmManager::class.java)
-            am?.setAndAllowWhileIdle(
-                AlarmManager.RTC_WAKEUP,
-                System.currentTimeMillis() + 3_000L,
-                pi,
-            )
-        }
+        // Schedule quick recovery via BroadcastReceiver watchdog (more reliable across Android 12-16)
+        DolphinAlwaysOnHelper.scheduleWatchdog(applicationContext, 4_000L)
     }
 
     override fun onDestroy() {
@@ -284,7 +271,44 @@ class DolphinOverlayService : Service() {
         removeBubbles()
         removeCard()
         DolphinNotificationStore.setOverlayRunning(false)
+        if (!stoppedByUser && !IntruderGuardStore.isEmergencyStopActive(applicationContext)) {
+            val settings = settingsStore.current()
+            if (settings.proactiveOverlayEnabled || settings.autoReplyWhileAwayEnabled) {
+                Log.w(TAG, "DolphinOverlayService destroyed unexpectedly — scheduling watchdog restart")
+                DolphinAlwaysOnHelper.scheduleWatchdog(applicationContext, 4_000L)
+            }
+        }
         serviceScope.cancel()
+    }
+
+    private fun startHeartbeatLoop() {
+        if (heartbeatStarted) return
+        heartbeatStarted = true
+        serviceScope.launch(Dispatchers.Default) {
+            while (true) {
+                kotlinx.coroutines.delay(2L * 60L * 1000L)
+                if (stoppedByUser || IntruderGuardStore.isEmergencyStopActive(applicationContext)) break
+                DolphinAlwaysOnHelper.markAlive(applicationContext)
+                DolphinAlwaysOnHelper.scheduleWatchdog(applicationContext)
+                rebindListenerIfNeeded()
+                if (!networkCallbackRegistered) {
+                    mainHandler.post { registerNetworkMonitor() }
+                }
+            }
+        }
+    }
+
+    private fun rebindListenerIfNeeded() {
+        if (
+            DolphinPermissionsHelper.isNotificationListenerEnabled(applicationContext) &&
+            !DolphinNotificationStore.listenerConnected.value
+        ) {
+            runCatching {
+                NotificationListenerService.requestRebind(
+                    ComponentName(applicationContext, DolphinNotificationListener::class.java)
+                )
+            }
+        }
     }
 
     private fun initTtsSafe() {
@@ -451,17 +475,16 @@ class DolphinOverlayService : Service() {
                 newsClient.fetchNewsWithMedia(query = newsQuery, preferredLanguage = lang)
             }.getOrNull()
 
-            val topArticles = newsRes?.media?.articles.orEmpty().take(3)
-            val newsBlock = if (topArticles.isNotEmpty()) {
-                buildString {
-                    topArticles.forEachIndexed { idx, art ->
-                        val src = if (art.source.isNotBlank()) " (${art.source})" else ""
-                        appendLine("${idx + 1}. ${art.title}$src")
-                    }
-                }.trim()
-            } else {
-                newsRes?.summary?.take(360).orEmpty().trim()
-            }
+            val topArticles = newsRes?.media?.articles.orEmpty().take(5)
+            val newsBlock = newsRes?.summary?.trim()?.take(650)?.takeIf { it.isNotBlank() }
+                ?: if (topArticles.isNotEmpty()) {
+                    buildString {
+                        topArticles.forEachIndexed { idx, art ->
+                            val src = if (art.source.isNotBlank()) " [${art.source}]" else ""
+                            appendLine("${idx + 1}. ${art.title}$src")
+                        }
+                    }.trim()
+                } else ""
 
             val actionUrl = topArticles.firstOrNull()?.url?.takeIf { it.startsWith("http") }
                 ?: newsRes?.media?.videoSearchUrl.orEmpty()
@@ -576,6 +599,10 @@ class DolphinOverlayService : Service() {
             } else {
                 startForeground(NOTIF_ID, notif)
             }
+        }.onFailure { err ->
+            Log.w(TAG, "Typed startForeground failed, trying plain fallback", err)
+            runCatching { startForeground(NOTIF_ID, notif) }
+                .onFailure { fallbackErr -> Log.e(TAG, "Fallback startForeground failed", fallbackErr) }
         }
     }
 

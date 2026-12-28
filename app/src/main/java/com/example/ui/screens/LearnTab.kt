@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -127,6 +128,12 @@ fun LearnTab(
     onSelectCourse: (courseId: String) -> Unit,
     onDeleteCourse: (courseId: String) -> Unit,
     onGenerateNextLesson: (course: LearningCourse) -> Unit,
+    onGenerateMultipleLessons: (course: LearningCourse) -> Unit = {},
+    onGenerateSpellingWords: (course: LearningCourse) -> Unit = {},
+    onRecordSpellingResult: (courseId: String, correct: Boolean) -> Unit = { _, _ -> },
+    onStartTwoHourTimer: () -> Unit = {},
+    onPauseTwoHourTimer: () -> Unit = {},
+    onResetTwoHourTimer: () -> Unit = {},
     onStartPractice: (course: LearningCourse) -> Unit,
     onGradeOpenAnswer: (course: LearningCourse, questionIndex: Int, answerText: String) -> Unit,
     onClearOpenGrade: () -> Unit,
@@ -638,6 +645,20 @@ fun LearnTab(
                             }
                         }
 
+                        OutlinedButton(
+                            onClick = { onGenerateMultipleLessons(activeCourse) },
+                            enabled = !loadingLesson && !loadingQuiz,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("generate_5_lessons_button"),
+                        ) {
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = Cyan400, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Tegura Ivyigwa 5 icyarimwe", color = Cyan400)
+                        }
+
                         // Ask Tutor Follow-up Box (with Voice + Auto-Hide Keyboard)
                         OutlinedTextField(
                             value = tutorQuestionDraft,
@@ -728,8 +749,30 @@ fun LearnTab(
                 }
             }
 
-            // Saved Lessons (readable offline!)
-            items(activeCourse.lessons.reversed(), key = { "${activeCourse.id}_L${it.lessonNumber}" }) { lesson ->
+            item(key = "two_hour_practice_timer") {
+                TwoHourPracticeTimerCard(
+                    learningState = learningState,
+                    onStartOrResume = onStartTwoHourTimer,
+                    onPause = onPauseTwoHourTimer,
+                    onReset = onResetTwoHourTimer,
+                )
+            }
+
+            item(key = "word_spelling_trainer_${activeCourse.id}") {
+                WordSpellingTrainerCard(
+                    course = activeCourse,
+                    loadingWords = loadingQuiz,
+                    onSpeakWord = { key, word, lang -> toggleSpeak(key, word, lang) },
+                    onGenerateMoreWords = onGenerateSpellingWords,
+                    onRecordSpellingResult = onRecordSpellingResult,
+                )
+            }
+
+            // Saved Lessons (readable offline!) with guaranteed unique LazyColumn keys
+            itemsIndexed(
+                items = activeCourse.lessons.reversed(),
+                key = { idx, lesson -> "${activeCourse.id}_idx${idx}_L${lesson.lessonNumber}" },
+            ) { _, lesson ->
                 val speakKey = "${activeCourse.id}_L${lesson.lessonNumber}"
                 val isSpeaking = speakingLessonKey == speakKey
                 Surface(

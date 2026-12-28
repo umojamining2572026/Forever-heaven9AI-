@@ -1745,10 +1745,10 @@ class WorkspaceViewModel(
         val course = learningStore.addCourse(topic, level, language)
         _tutorReply.value = null
         if (isOnline.value) {
-            _bannerMessage.value = "Icirwa '${course.topic}' congewemwo! Ndiriko ndagutegurira Isomo rya 1..."
-            generateNextLesson(course)
+            _bannerMessage.value = "Icirwa '${course.topic}' congewemwo hamwe n'amasomo 5! Ndiriko ndongerako ayandi mashasha..."
+            generateMultipleLessons(course, count = 5)
         } else {
-            _bannerMessage.value = "Icirwa '${course.topic}' congewemwo! Fyonda 'Isomo Rishasha' umaze kuronka internet."
+            _bannerMessage.value = "Icirwa '${course.topic}' congewemwo hamwe n'amasomo 5 n'amajambo yo kwandika (offline)!"
         }
     }
 
@@ -1810,6 +1810,82 @@ class WorkspaceViewModel(
         }
     }
 
+    fun generateMultipleLessons(course: LearningCourse, count: Int = 5) {
+        if (_learningLessonLoading.value) return
+        if (!isOnline.value) {
+            val fallback = com.example.learn.StarterCurriculumLibrary.buildDefaultLessons(course.topic, course.language)
+            learningStore.appendLessons(course.id, fallback)
+            _bannerMessage.value = "Nongeyeko ivyigwa ${fallback.size} offline!"
+            return
+        }
+        viewModelScope.launch {
+            _learningLessonLoading.value = true
+            try {
+                learningCoach.generateLessonBatch(course, count = count)
+                    .onSuccess { lessons ->
+                        learningStore.appendLessons(course.id, lessons)
+                        _bannerMessage.value = "Ivyigwa ${lessons.size} bishasha vyateguwe kandi vyabitswe offline!"
+                    }
+                    .onFailure {
+                        // Fall back cleanly to single AI lesson or structured offline pack
+                        learningCoach.generateLesson(course)
+                            .onSuccess { lesson ->
+                                learningStore.appendLesson(course.id, lesson)
+                                _bannerMessage.value = "Isomo ${lesson.lessonNumber} ryateguwe!"
+                            }
+                            .onFailure { e ->
+                                _bannerMessage.value = e.localizedMessage ?: "Ntivyakunze gukora ivyigwa bishasha."
+                            }
+                    }
+            } finally {
+                _learningLessonLoading.value = false
+            }
+        }
+    }
+
+    fun generateSpellingWords(course: LearningCourse, count: Int = 8) {
+        if (_learningQuizLoading.value) return
+        if (!isOnline.value) {
+            _bannerMessage.value = "Amajambo ya offline arahari — kugira utegure amashasha na AI bikenera internet."
+            return
+        }
+        viewModelScope.launch {
+            _learningQuizLoading.value = true
+            try {
+                learningCoach.generateSpellingWords(course, count = count)
+                    .onSuccess { words ->
+                        learningStore.addSpellingWords(course.id, words)
+                        _bannerMessage.value = "Amajambo ${words.size} mashasha yo kwandika yongewemwo!"
+                    }
+                    .onFailure { e ->
+                        _bannerMessage.value = e.localizedMessage ?: "Ntivyakunze gutegura amajambo."
+                    }
+            } finally {
+                _learningQuizLoading.value = false
+            }
+        }
+    }
+
+    fun recordSpellingAttempt(courseId: String, correct: Boolean) {
+        val xp = learningStore.recordSpellingCompletion(courseId, correct)
+        if (correct) {
+            _bannerMessage.value = "Vyiza cane! Wanditse ijambo neza (+${xp} XP)!"
+        }
+    }
+
+    fun startOrResumeTwoHourTimer() {
+        learningStore.startOrResumeTwoHourTimer()
+        _bannerMessage.value = "Practice y'amasaha 2 (iminota 120) iratangiye! Komeza utacika intege."
+    }
+
+    fun pauseTwoHourTimer() {
+        learningStore.pauseTwoHourTimer()
+    }
+
+    fun resetTwoHourTimer() {
+        learningStore.resetTwoHourTimer()
+    }
+
     fun startDailyPractice(course: LearningCourse) {
         if (_learningQuizLoading.value) return
         if (!isOnline.value) {
@@ -1821,7 +1897,7 @@ class WorkspaceViewModel(
             _lastOpenGrade.value = null
             _lastAwardedXp.value = null
             try {
-                learningCoach.generatePracticeQuiz(course, count = 4)
+                learningCoach.generatePracticeQuiz(course, count = 6)
                     .onSuccess { session ->
                         _activePractice.value = session
                     }

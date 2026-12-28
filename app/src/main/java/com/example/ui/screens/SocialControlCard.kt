@@ -248,6 +248,41 @@ fun SocialControlCard(
                 }
             }
 
+            if (!batteryUnrestricted) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Amber400.copy(alpha = 0.14f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.WarningAmber,
+                            contentDescription = null,
+                            tint = Amber400,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Text(
+                            text = "Telefone irazimya app mugihe uyisohotsemwo! Emera Battery Unrestricted / Autostart kugira ikore 24/7.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Amber400,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = { DolphinPermissionsHelper.openAutoStartOrBatterySettings(context) },
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("social_fix_autostart_button"),
+                        ) {
+                            Text("Emera 24/7", color = Cyan400)
+                        }
+                    }
+                }
+            }
+
             if (appSettings.autoReplyWhileAwayEnabled && !notificationAccessGranted) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
