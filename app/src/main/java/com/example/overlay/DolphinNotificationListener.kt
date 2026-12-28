@@ -120,6 +120,12 @@ class DolphinNotificationListener : NotificationListenerService() {
             canDirectReply = replyHandle != null,
         )
         DolphinNotificationStore.record(this, captured, replyHandle)
+        val threadTurns = extractConversationHistoryFromExtras(extras, captured.senderTitle)
+        if (threadTurns.isNotEmpty()) {
+            DolphinNotificationStore.mergeContactThreadTurns(this, appKey, captured.senderTitle, threadTurns)
+        } else if (text.isNotBlank()) {
+            DolphinNotificationStore.recordContactTurn(this, appKey, captured.senderTitle, "user", text)
+        }
 
         val settingsStore = AppSettingsStore(this)
         val settings = settingsStore.current()
@@ -163,7 +169,8 @@ class DolphinNotificationListener : NotificationListenerService() {
                 appKey = appKey,
                 senderTitle = captured.senderTitle,
                 excludeId = captured.id,
-                maxTurns = 10,
+                maxTurns = 14,
+                context = this,
             )
             serviceScope.launch {
                 val pm = getSystemService(PowerManager::class.java)
@@ -274,6 +281,32 @@ class DolphinNotificationListener : NotificationListenerService() {
         return title to text
     }
 
+    /**
+     * Extracts real multi-turn conversation history from Android MessagingStyle notifications
+     * (including messages previously sent by the owner) so auto-reply mirrors each contact's exact chat.
+     */
+    private fun extractConversationHistoryFromExtras(extras: Bundle, senderTitle: String): List<Pair<String, String>> {
+        @Suppress("DEPRECATION")
+        val messagesParcel = extras.getParcelableArray(Notification.EXTRA_MESSAGES) ?: return emptyList()
+        val turns = mutableListOf<Pair<String, String>>()
+        for (raw in messagesParcel.takeLast(14)) {
+            val msg = raw as? Bundle ?: continue
+            val text = msg.getCharSequence("text")?.toString()?.trim().orEmpty()
+            if (text.isBlank()) continue
+            val msgSender = msg.getCharSequence("sender")?.toString()?.trim().orEmpty()
+                .ifBlank {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        msg.getParcelable<android.app.Person>("sender_person")?.name?.toString()?.trim().orEmpty()
+                    } else ""
+                }
+            val lowSender = msgSender.lowercase(Locale.ROOT)
+            val isOwner = lowSender.isBlank() && senderTitle.isNotBlank() && !msg.containsKey("sender_person") ||
+                lowSender in setOf("you", "me", "wewe", "jewe", "moi", "delphine")
+            turns.add((if (isOwner) "model" else "user") to text.take(260))
+        }
+        return turns
+    }
+
     private fun isSelfSentEcho(title: String, text: String): Boolean {
         val lowTitle = title.lowercase(Locale.ROOT)
         val lowText = text.lowercase(Locale.ROOT)
@@ -298,15 +331,15 @@ class DolphinNotificationListener : NotificationListenerService() {
                 put(JSONObject().put("role", role).put("text", text.take(240)))
             }
         }
-        val memoryCtx = DolphinMemoryStore.buildContextPrompt(this)
+        val memoryCtx = DolphinMemoryStore.buildContextPrompt(this, "$sender $message")
         val systemPrompt = buildString {
             append("You are replying directly on WhatsApp/social messages AS Delphine herself (the owner of this phone). NEVER reveal, hint, or say that you are an AI, assistant, bot, program, automated reply, or language model.\n")
             append("App: $appLabel | Contact: $sender.\n")
-            append("ALWAYS answer EVERY question clearly, warmly, and naturally in first person (\"je\", \"I\", \"nd-\", \"ni...\") following the conversation history with $sender so the tone and context match seamlessly.$extraNote\n")
+            append("STRICT PERSONALIZATION: Study the exact conversation history with $sender provided below. Match Delphine's exact relationship, tone (formal/friendly/respectful), language, nicknames, phrasing, and ongoing topic with $sender. Continue the conversation naturally from what you usually discuss with $sender.$extraNote\n")
             if (memoryCtx.isNotBlank()) {
-                append(memoryCtx.take(550)).append("\n")
+                append(memoryCtx.take(650)).append("\n")
             }
-            append("Write ONLY the ready-to-send reply (1-2 short sentences, max 40 words) in the SAME language as the incoming message (default to Kirundi if unclear). No quotes, no labels, no AI disclaimers.")
+            append("Write ONLY the ready-to-send reply (1-2 short sentences, max 45 words) in the SAME language used in the conversation with $sender (default to Kirundi if unclear). No quotes, no labels, no AI disclaimers.")
         }
         val payload = JSONObject().apply {
             put("prompt", message)

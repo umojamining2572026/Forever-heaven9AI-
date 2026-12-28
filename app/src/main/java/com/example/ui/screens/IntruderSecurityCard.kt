@@ -16,9 +16,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CameraFront
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Face
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Security
@@ -53,10 +55,13 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
 import com.example.audio.DolphinVoiceEngine
+import com.example.auth.BiometricFaceLockHelper
+import com.example.auth.BiometricStatus
 import com.example.auth.DolphinDeviceAdminReceiver
 import com.example.auth.IntruderEvent
 import com.example.auth.IntruderGuardStore
 import com.example.data.AppSettings
+import com.example.overlay.DolphinPermissionsHelper
 import com.example.ui.theme.Amber400
 import com.example.ui.theme.Cyan400
 import com.example.ui.theme.Emerald400
@@ -77,6 +82,9 @@ fun IntruderSecurityCard(
     var speakWarning by remember { mutableStateOf(IntruderGuardStore.isSpeakWarningEnabled(context)) }
     var cameraEnabled by remember { mutableStateOf(IntruderGuardStore.isSecurityCameraEnabled(context)) }
     var emergencyStop by remember { mutableStateOf(IntruderGuardStore.isEmergencyStopActive(context)) }
+    var autoLock5Min by remember { mutableStateOf(IntruderGuardStore.isAutoLock5MinEnabled(context)) }
+    var faceLockEnabled by remember { mutableStateOf(IntruderGuardStore.isFaceLockEnabled(context)) }
+    var biometricStatus by remember { mutableStateOf(BiometricFaceLockHelper.checkStatus(context)) }
     var hasCameraPerm by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
@@ -84,9 +92,22 @@ fun IntruderSecurityCard(
         )
     }
     var lockScreenAdminActive by remember { mutableStateOf(DolphinDeviceAdminReceiver.isAdminActive(context)) }
+    var ignoringBatteryOpt by remember { mutableStateOf(DolphinPermissionsHelper.isIgnoringBatteryOptimizations(context)) }
     var events by remember { mutableStateOf<List<IntruderEvent>>(emptyList()) }
     var securityPhotos by remember { mutableStateOf<List<File>>(emptyList()) }
     var testStatus by remember { mutableStateOf<String?>(null) }
+
+    val deviceAdminLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) {
+        val activeNow = DolphinDeviceAdminReceiver.isAdminActive(context)
+        lockScreenAdminActive = activeNow
+        testStatus = if (activeNow) {
+            "PIN ya telefone yemewe! Izokora 100% offline mu nyandiko gusa."
+        } else {
+            "Ntivyashoboye kwemezwa hano. Fyonda 'Settings' hama ufungure Device Admin apps → Dolphin AI."
+        }
+    }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -112,11 +133,15 @@ fun IntruderSecurityCard(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 lockScreenAdminActive = DolphinDeviceAdminReceiver.isAdminActive(context)
+                ignoringBatteryOpt = DolphinPermissionsHelper.isIgnoringBatteryOptimizations(context)
                 hasCameraPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
                     PackageManager.PERMISSION_GRANTED
                 events = IntruderGuardStore.getEvents(context)
                 securityPhotos = IntruderGuardStore.listSecurityPhotos(context)
                 emergencyStop = IntruderGuardStore.isEmergencyStopActive(context)
+                autoLock5Min = IntruderGuardStore.isAutoLock5MinEnabled(context)
+                faceLockEnabled = IntruderGuardStore.isFaceLockEnabled(context)
+                biometricStatus = BiometricFaceLockHelper.checkStatus(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -127,6 +152,7 @@ fun IntruderSecurityCard(
         events = IntruderGuardStore.getEvents(context)
         securityPhotos = IntruderGuardStore.listSecurityPhotos(context)
         lockScreenAdminActive = DolphinDeviceAdminReceiver.isAdminActive(context)
+        ignoringBatteryOpt = DolphinPermissionsHelper.isIgnoringBatteryOptimizations(context)
     }
 
     Surface(
@@ -153,7 +179,7 @@ fun IntruderSecurityCard(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        text = "Ikora 100% na offline: ifunga akadirisha k'ibibazo muri Dolphin AI, ikavuga ijwi ryo gucyaha, ikandika isaha (encrypted), kandi igafata ifoto igaragara igihe wayemeye.",
+                        text = "Ikora 100% na offline: ifunga akadirisha k'ibibazo mu nyandiko gusa (nta jwi rivuga), ikandika isaha (encrypted), kandi igafata ifoto igaragara igihe wayemeye.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -234,17 +260,28 @@ fun IntruderSecurityCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    "Vuga: \"Ndabivuga kwa boss wanje ko wakoze kuri phone\"",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f),
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "Ibibazo mu nyandiko gusa (Silent)",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        if (!speakWarning) {
+                            "Birafunze — nta jwi rizovuga, hazobazwa ibibazo byo kwandika gusa."
+                        } else {
+                            "Ijwi ryo gucyaha riracanye (uzimye kugira ibibazo bibe inyandiko gusa)."
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (!speakWarning) Emerald400 else Amber400,
+                    )
+                }
                 Switch(
-                    checked = speakWarning,
-                    onCheckedChange = {
-                        speakWarning = it
-                        IntruderGuardStore.setSpeakWarningEnabled(context, it)
+                    checked = !speakWarning,
+                    onCheckedChange = { silentOnly ->
+                        val speak = !silentOnly
+                        speakWarning = speak
+                        IntruderGuardStore.setSpeakWarningEnabled(context, speak)
                     },
                     modifier = Modifier.testTag("intruder_voice_switch"),
                 )
@@ -287,7 +324,213 @@ fun IntruderSecurityCard(
                 )
             }
 
+            // Real hardware-backed Android Face Lock / Biometric setup (100% offline, zero stored raw selfies)
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Obsidian800,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            Icons.Rounded.Face,
+                            contentDescription = null,
+                            tint = if (faceLockEnabled && biometricStatus == BiometricStatus.READY) Emerald400 else Cyan400,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Face Lock (Kugumenya mu maso)",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = when {
+                                    biometricStatus == BiometricStatus.UNAVAILABLE ->
+                                        "Iyi telefone ntishigikiye Face Lock / Biometric — koresha PIN."
+                                    biometricStatus == BiometricStatus.NOT_ENROLLED ->
+                                        "Banza ubike Face Lock muri Android Settings, hama uyicane hano."
+                                    faceLockEnabled ->
+                                        "Yemewe — Dolphin AI izokwama isaba Face Lock (canke PIN) mu kwifungura na kuri Owner Check-In."
+                                    else ->
+                                        "Icane kugira ikoreshe Face Lock ya telefone (100% offline, nta foto ibikwa muri app)."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = when {
+                                    faceLockEnabled && biometricStatus == BiometricStatus.READY -> Emerald400
+                                    biometricStatus == BiometricStatus.NOT_ENROLLED -> Amber400
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                        Switch(
+                            checked = faceLockEnabled && biometricStatus == BiometricStatus.READY,
+                            enabled = biometricStatus != BiometricStatus.UNAVAILABLE,
+                            onCheckedChange = { turnOn ->
+                                if (turnOn && biometricStatus == BiometricStatus.NOT_ENROLLED) {
+                                    BiometricFaceLockHelper.openEnrollSettings(context)
+                                    testStatus = "Bika Face Lock muri Settings ya telefone, hama ugaruke uyicane."
+                                } else if (turnOn) {
+                                    BiometricFaceLockHelper.promptFaceOrBiometric(
+                                        context = context,
+                                        title = "Emeza Face Lock · Dolphin AI",
+                                        subtitle = "Raba muri camera kugira wemeze ko ari wewe nyene.",
+                                        onSuccess = {
+                                            faceLockEnabled = true
+                                            IntruderGuardStore.setFaceLockEnabled(context, true)
+                                            testStatus = "Face Lock yabitswe kandi yemejwe neza!"
+                                        },
+                                        onError = { _, msg ->
+                                            testStatus = msg.ifBlank { "Ntivyemejwe." }
+                                        },
+                                    )
+                                } else {
+                                    faceLockEnabled = false
+                                    IntruderGuardStore.setFaceLockEnabled(context, false)
+                                }
+                            },
+                            modifier = Modifier.testTag("face_lock_switch"),
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            if (biometricStatus == BiometricStatus.READY) {
+                                BiometricFaceLockHelper.promptFaceOrBiometric(
+                                    context = context,
+                                    title = "Gerageza Face Lock",
+                                    subtitle = "Raba muri camera kugira urabe ko ikora neza.",
+                                    onSuccess = {
+                                        faceLockEnabled = true
+                                        IntruderGuardStore.setFaceLockEnabled(context, true)
+                                        testStatus = "Vyagenze neza! Face Lock yakumenye."
+                                    },
+                                    onError = { _, msg ->
+                                        testStatus = msg.ifBlank { "Ntabwo yakumenye." }
+                                    },
+                                )
+                            } else {
+                                BiometricFaceLockHelper.openEnrollSettings(context)
+                                testStatus = "Shiramwo Face Lock muri Android Security Settings."
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("enroll_or_test_face_lock_button"),
+                    ) {
+                        Text(
+                            if (biometricStatus == BiometricStatus.READY) "Gerageza Face Lock ubu"
+                            else "Bika Face Lock muri Settings"
+                        )
+                    }
+                }
+            }
+
+            // Honest, policy-compliant 5-minute Owner Check-In auto-lock inside Dolphin AI
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Rounded.Security, contentDescription = null, tint = Amber400, modifier = Modifier.size(20.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "Owner Check-In (Kwifunga buri minota 5)",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        if (autoLock5Min) {
+                            "Bikora — Dolphin AI izokwifunga buri minota 5 isabe PIN n'ibibazo mu nyandiko (n'ifoto igaragara nimba wayemeye)."
+                        } else {
+                            "Android ntirekurira gufungura camera mu ibanga buri minota 5 kuri izindi app, ariko Dolphin AI irashobora kwifunga yonyene buri minota 5."
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (autoLock5Min) Emerald400 else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = autoLock5Min,
+                    onCheckedChange = { turnOn ->
+                        autoLock5Min = turnOn
+                        IntruderGuardStore.setAutoLock5MinEnabled(context, turnOn)
+                    },
+                    modifier = Modifier.testTag("auto_lock_5min_switch"),
+                )
+            }
+
             // Official Android Lock-Screen PIN Watch (Device Admin <watch-login />)
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Obsidian800,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "PIN ya Telefone (Lock Screen)",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = if (lockScreenAdminActive) {
+                                    "Emerewe — ikora 100% offline n'iyo PIN ya telefone ishyizwemwo nabi."
+                                } else {
+                                    "Ntiremerewe — fyonda Emera (canke Settings nimba telefone ibyanga)."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (lockScreenAdminActive) Emerald400 else Amber400,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val opened = runCatching {
+                                    deviceAdminLauncher.launch(DolphinDeviceAdminReceiver.createEnableAdminIntent(context))
+                                    true
+                                }.getOrDefault(false)
+                                if (!opened) {
+                                    DolphinDeviceAdminReceiver.openDeviceAdminSettingsFallback(context)
+                                    testStatus = "Fungura Device Admin apps → Dolphin AI → Activate."
+                                }
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("enable_lockscreen_guard_button"),
+                        ) {
+                            Text(if (lockScreenAdminActive) "Reba" else "Emera")
+                        }
+                    }
+                    if (!lockScreenAdminActive) {
+                        OutlinedButton(
+                            onClick = {
+                                DolphinDeviceAdminReceiver.openDeviceAdminSettingsFallback(context)
+                                testStatus = "Toranya Device Admin apps → Dolphin AI → Activate."
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("open_device_admin_settings_button"),
+                        ) {
+                            Text("Fungura Device Admin muri Settings")
+                        }
+                    }
+                }
+            }
+
+            // Battery Unrestricted keep-alive so Android doesn't kill Dolphin AI when locked
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = Obsidian800,
@@ -298,29 +541,35 @@ fun IntruderSecurityCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    Icon(
+                        Icons.Rounded.BatteryChargingFull,
+                        contentDescription = null,
+                        tint = if (ignoringBatteryOpt) Emerald400 else Amber400,
+                        modifier = Modifier.size(20.dp),
+                    )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "PIN ya Telefone (Lock Screen)",
+                            text = "Ntuyikure (Keep App Alive 24/7)",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
-                            text = if (lockScreenAdminActive) {
-                                "Emerewe — Notification n'ijwi bizokora iyo PIN ya telefone ishyizwemwo nabi."
+                            text = if (ignoringBatteryOpt) {
+                                "Byemewe — Android ntizohagarika Dolphin AI naho telefone ifunzwe."
                             } else {
-                                "Ntiremerewe — fyonda Emera kugira ikore no kuri PIN ya telefone."
+                                "Emera Battery Unrestricted kugira app itaguma iyikuramwo."
                             },
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (lockScreenAdminActive) Emerald400 else Amber400,
+                            color = if (ignoringBatteryOpt) Emerald400 else Amber400,
                         )
                     }
                     OutlinedButton(
-                        onClick = { DolphinDeviceAdminReceiver.openEnableAdminPrompt(context) },
+                        onClick = { DolphinPermissionsHelper.openBatteryOptimizationSettings(context) },
                         modifier = Modifier
                             .heightIn(min = 48.dp)
-                            .testTag("enable_lockscreen_guard_button"),
+                            .testTag("keep_alive_battery_button"),
                     ) {
-                        Text(if (lockScreenAdminActive) "Reba" else "Emera")
+                        Text(if (ignoringBatteryOpt) "Reba" else "Emera")
                     }
                 }
             }
@@ -334,20 +583,12 @@ fun IntruderSecurityCard(
                         val notified = IntruderGuardStore.postAlertNotification(
                             context,
                             attempts = 1,
-                            note = "Test y'umutekano",
+                            note = "Test y'umutekano (offline)",
                         )
-                        if (speakWarning) {
-                            voiceEngine.speakWithSettings(
-                                rawText = IntruderGuardStore.BOSS_WARNING_SPEECH,
-                                utteranceId = "security_test_${System.currentTimeMillis()}",
-                                settings = settings,
-                                fallbackLanguage = "rn",
-                            )
-                        }
                         testStatus = if (notified) {
-                            "Notification y'igerageza yarungitswe kandi ijwi ryavuzwe!"
+                            "Notification y'igerageza yarungitswe (mu nyandiko gusa, nta jwi)!"
                         } else {
-                            "Ijwi ryavuzwe. Emera Notifications kugira ubone ubutumwa."
+                            "Emera Notifications kugira ubone ubutumwa bwa PIN mbi."
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Sapphire900),

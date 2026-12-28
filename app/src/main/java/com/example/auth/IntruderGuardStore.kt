@@ -58,6 +58,8 @@ object IntruderGuardStore {
     private const val KEY_SPEAK_WARNING = "speak_warning"
     private const val KEY_CAMERA_ENABLED = "security_camera_enabled"
     private const val KEY_EMERGENCY_STOP = "emergency_stop_active"
+    private const val KEY_AUTO_LOCK_5MIN = "auto_lock_5min_enabled"
+    private const val KEY_FACE_LOCK_ENABLED = "face_lock_enabled"
     private const val KEY_FAILED_COUNT = "failed_count"
     private const val KEY_EVENTS_JSON = "events_json"
     private const val KEY_TRUSTED_USERS_JSON = "trusted_users_json"
@@ -88,7 +90,7 @@ object IntruderGuardStore {
     }
 
     fun isSpeakWarningEnabled(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_SPEAK_WARNING, true)
+        prefs(context).getBoolean(KEY_SPEAK_WARNING, false)
 
     fun setSpeakWarningEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_SPEAK_WARNING, enabled).apply()
@@ -106,6 +108,20 @@ object IntruderGuardStore {
 
     fun setEmergencyStopActive(context: Context, active: Boolean) {
         prefs(context).edit().putBoolean(KEY_EMERGENCY_STOP, active).apply()
+    }
+
+    fun isAutoLock5MinEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_AUTO_LOCK_5MIN, false)
+
+    fun setAutoLock5MinEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_AUTO_LOCK_5MIN, enabled).apply()
+    }
+
+    fun isFaceLockEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_FACE_LOCK_ENABLED, false)
+
+    fun setFaceLockEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_FACE_LOCK_ENABLED, enabled).apply()
     }
 
     fun getFailedCount(context: Context): Int =
@@ -387,6 +403,64 @@ object IntruderGuardStore {
 
         return runCatching {
             context.getSystemService(NotificationManager::class.java)?.notify(NOTIF_ID, notif)
+            true
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Posts a high-priority, silent full-screen alert notification launching [SecurityChallengeActivity]
+     * after a failed phone Lock Screen PIN attempt. Works 100% offline.
+     */
+    fun postFullScreenChallengeNotification(context: Context, attempts: Int): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = context.getSystemService(NotificationManager::class.java)
+            nm?.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_ID,
+                    "Umutekano wa Telefone (Alerts)",
+                    NotificationManager.IMPORTANCE_HIGH,
+                ).apply {
+                    setSound(null, null)
+                    enableVibration(true)
+                }
+            )
+        }
+        val canPost = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        if (!canPost) return false
+
+        val challengeIntent = Intent(context, SecurityChallengeActivity::class.java).apply {
+            putExtra(SecurityChallengeActivity.EXTRA_FAILED_ATTEMPTS, attempts)
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP
+            )
+        }
+        val fullScreenPi = PendingIntent.getActivity(
+            context,
+            101,
+            challengeIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+
+        val body = "PIN ya telefone mbi (inshuro $attempts). Fyonda canke subiza ibibazo mu nyandiko — ifoto irafashwe igihe wayemeye."
+        val notif = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification_fh)
+            .setContentTitle("Dolphin AI · PIN Mbi!")
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setFullScreenIntent(fullScreenPi, true)
+            .setContentIntent(fullScreenPi)
+            .setSilent(true)
+            .setAutoCancel(true)
+            .build()
+
+        return runCatching {
+            context.getSystemService(NotificationManager::class.java)?.notify(NOTIF_ID + 1, notif)
             true
         }.getOrDefault(false)
     }

@@ -39,7 +39,10 @@ data class ReplyActionHandle(
 object DolphinNotificationStore {
     private const val PREFS_NAME = "dolphin_notifications_store"
     private const val KEY_ITEMS = "items_json"
+    private const val KEY_CONTACT_THREADS = "contact_threads_json"
     private const val MAX_ITEMS = 120
+    private const val MAX_THREAD_TURNS_PER_CONTACT = 24
+    private const val MAX_SAVED_CONTACTS = 60
     private const val AUTO_REPLY_COOLDOWN_MS = 4_000L
 
     private val _notifications = MutableStateFlow<List<CapturedNotification>>(emptyList())
@@ -134,6 +137,57 @@ object DolphinNotificationStore {
     fun canAutoReplySender(appKey: String, senderTitle: String): Boolean =
         tryBeginAutoReply(appKey, senderTitle)
 
+    private fun contactKey(appKey: String, senderTitle: String): String =
+        "${appKey.lowercase().trim()}::${senderTitle.lowercase().trim()}"
+
+    /**
+     * Persists a single conversation turn for a specific contact ("user" = contact, "model" = owner/auto-reply).
+     */
+    fun recordContactTurn(
+        context: Context,
+        appKey: String,
+        senderTitle: String,
+        role: String,
+        text: String,
+    ) {
+        val clean = text.trim().take(300)
+        if (clean.isBlank() || senderTitle.isBlank()) return
+        val key = contactKey(appKey, senderTitle)
+        val threads = loadContactThreads(context).toMutableMap()
+        val list = threads[key]?.toMutableList() ?: mutableListOf()
+        val last = list.lastOrNull()
+        if (last != null && last.first == role && last.second == clean) return
+        list.add(role to clean)
+        threads[key] = list.takeLast(MAX_THREAD_TURNS_PER_CONTACT)
+        saveContactThreads(context, threads)
+    }
+
+    /**
+     * Merges multi-turn history extracted directly from Android MessagingStyle EXTRA_MESSAGES
+     * so owner-typed replies and earlier chat messages are remembered per contact.
+     */
+    fun mergeContactThreadTurns(
+        context: Context,
+        appKey: String,
+        senderTitle: String,
+        extractedTurns: List<Pair<String, String>>,
+    ) {
+        if (extractedTurns.isEmpty() || senderTitle.isBlank()) return
+        val key = contactKey(appKey, senderTitle)
+        val threads = loadContactThreads(context).toMutableMap()
+        val existing = threads[key]?.toMutableList() ?: mutableListOf()
+        extractedTurns.forEach { (role, rawText) ->
+            val clean = rawText.trim().take(300)
+            if (clean.isBlank()) return@forEach
+            val alreadyRecent = existing.takeLast(6).any { it.first == role && it.second == clean }
+            if (!alreadyRecent) {
+                existing.add(role to clean)
+            }
+        }
+        threads[key] = existing.takeLast(MAX_THREAD_TURNS_PER_CONTACT)
+        saveContactThreads(context, threads)
+    }
+
     /**
      * Returns chronological conversation history (role to text) with a specific contact
      * so Dolphin AI replies consistently with past chats with that person.
@@ -142,9 +196,19 @@ object DolphinNotificationStore {
         appKey: String,
         senderTitle: String,
         excludeId: String = "",
-        maxTurns: Int = 6,
+        maxTurns: Int = 12,
+        context: Context? = null,
     ): List<Pair<String, String>> {
         val targetSender = senderTitle.lowercase().trim()
+        val key = contactKey(appKey, senderTitle)
+        val savedTurns = if (context != null) {
+            loadContactThreads(context)[key].orEmpty()
+        } else {
+            emptyList()
+        }
+        if (savedTurns.isNotEmpty()) {
+            return savedTurns.takeLast(maxTurns)
+        }
         val items = _notifications.value
             .filter {
                 it.id != excludeId &&
@@ -161,7 +225,45 @@ object DolphinNotificationStore {
                 turns.add("model" to n.lastReplyText)
             }
         }
-        return turns
+        return turns.takeLast(maxTurns)
+    }
+
+    private fun loadContactThreads(context: Context): Map<String, List<Pair<String, String>>> {
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_CONTACT_THREADS, null) ?: return emptyMap()
+        return runCatching {
+            val root = JSONObject(raw)
+            buildMap {
+                val keys = root.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val arr = root.optJSONArray(k) ?: continue
+                    val list = (0 until arr.length()).mapNotNull { idx ->
+                        val o = arr.optJSONObject(idx) ?: return@mapNotNull null
+                        val role = o.optString("r").ifBlank { "user" }
+                        val text = o.optString("t").trim()
+                        if (text.isBlank()) null else role to text
+                    }
+                    if (list.isNotEmpty()) put(k, list)
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun saveContactThreads(context: Context, map: Map<String, List<Pair<String, String>>>) {
+        val trimmed = map.entries.toList().takeLast(MAX_SAVED_CONTACTS)
+        val root = JSONObject()
+        trimmed.forEach { (k, turns) ->
+            val arr = JSONArray()
+            turns.takeLast(MAX_THREAD_TURNS_PER_CONTACT).forEach { (role, text) ->
+                arr.put(JSONObject().put("r", role).put("t", text))
+            }
+            root.put(k, arr)
+        }
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_CONTACT_THREADS, root.toString())
+            .apply()
     }
 
     /**
@@ -207,8 +309,10 @@ object DolphinNotificationStore {
         statusLabel: String = "Yasubijwe neza",
     ) {
         hydrate(context)
+        var matchedItem: CapturedNotification? = null
         val updated = _notifications.value.map {
             if (it.id == id) {
+                matchedItem = it
                 it.copy(
                     handled = true,
                     wasAutoReplied = autoReplied || it.wasAutoReplied,
@@ -216,6 +320,9 @@ object DolphinNotificationStore {
                     autoReplyStatus = statusLabel,
                 )
             } else it
+        }
+        matchedItem?.let { item ->
+            recordContactTurn(context, item.appKey, item.senderTitle, "model", replyText)
         }
         _notifications.value = updated
         persist(context, updated)

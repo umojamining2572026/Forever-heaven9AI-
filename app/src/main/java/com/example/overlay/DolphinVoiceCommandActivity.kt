@@ -116,10 +116,11 @@ class DolphinVoiceCommandActivity : Activity() {
         finishedSession = false
 
         isListeningNow = true
+        // Only pulse the floating Mic bubble; do NOT pop open text card or write spoken words.
         DolphinPermissionsHelper.updateVoiceStateInOverlay(
             applicationContext,
             listening = true,
-            transcript = "Vuga... Nca mbikora ubwonyene uhejeje!",
+            transcript = "",
         )
 
         handler.removeCallbacks(watchdogRunnable)
@@ -218,12 +219,7 @@ class DolphinVoiceCommandActivity : Activity() {
                     if (partial.isNotBlank()) {
                         lastPartial = partial
                         lastActivityMs = System.currentTimeMillis()
-                        val preview = buildFullTranscript()
-                        DolphinPermissionsHelper.updateVoiceStateInOverlay(
-                            applicationContext,
-                            listening = true,
-                            transcript = "Ndakwumviriza:\n\"$preview\"",
-                        )
+                        // Do NOT display or write partial spoken transcript on screen.
                     }
                 }
 

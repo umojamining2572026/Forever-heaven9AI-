@@ -1,6 +1,7 @@
 package com.example.overlay
 
 import android.Manifest
+import android.app.AlarmManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -83,6 +84,7 @@ class DolphinOverlayService : Service() {
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallbackRegistered = false
     private var wasOffline = false
+    private var wasOnWifi = false
     private var voiceEngine: DolphinVoiceEngine? = null
 
     // Two floating bubbles: Text ("AI") + Voice ("Mic")
@@ -99,19 +101,20 @@ class DolphinOverlayService : Service() {
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            mainHandler.post { handleNetworkTransition(isOnlineNow = true) }
+            mainHandler.post { handleNetworkTransition(isOnlineNow = true, isWifiNow = isOnWifi()) }
         }
 
         override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
             val validated = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            mainHandler.post { handleNetworkTransition(isOnlineNow = validated) }
+            val wifiNow = validated && capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+            mainHandler.post { handleNetworkTransition(isOnlineNow = validated, isWifiNow = wifiNow) }
         }
 
         override fun onLost(network: Network) {
             mainHandler.post {
-                if (!hasActiveInternet()) {
-                    wasOffline = true
-                }
+                val online = hasActiveInternet()
+                if (!online) wasOffline = true
+                if (!isOnWifi()) wasOnWifi = false
             }
         }
     }
@@ -128,16 +131,19 @@ class DolphinOverlayService : Service() {
         socialClient = SocialBackendClient(backendClient)
         connectivityManager = getSystemService(ConnectivityManager::class.java)
         wasOffline = !hasActiveInternet()
+        wasOnWifi = isOnWifi()
 
         ensureNotificationChannels()
         startForegroundSafe()
         registerNetworkMonitor()
         initTtsSafe()
         DolphinNotificationStore.setOverlayRunning(true)
-        DolphinNotificationStore.hydrate(this)
+        runCatching { DolphinNotificationStore.hydrate(this) }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Always ensure foreground state on every start/START_STICKY restart to prevent Android 8+ crashes
+        startForegroundSafe()
         when (intent?.action) {
             ACTION_STOP -> {
                 stopSelf()
@@ -149,7 +155,24 @@ class DolphinOverlayService : Service() {
                     ensureBubbles()
                 }
                 if (hasActiveInternet() && shouldSendOnlineGreeting()) {
-                    postOnlineGreeting(reason = "startup")
+                    postOnlineGreeting(reason = if (isOnWifi()) "wifi_startup" else "startup", includeWifiNews = isOnWifi())
+                }
+            }
+
+            ACTION_WIFI_NEWS_NOW -> {
+                if (Settings.canDrawOverlays(this)) {
+                    ensureBubbles()
+                }
+                if (hasActiveInternet()) {
+                    postOnlineGreeting(reason = "manual_test", includeWifiNews = true)
+                } else {
+                    val offlineMsg = "Nta Wi-Fi canke internet iriho ubu. Niwayifungura nzokwihutira kukubwira amakuru agezweho!"
+                    postGreetingNotification("Dolphin AI · Wi-Fi", offlineMsg, "")
+                    if (Settings.canDrawOverlays(this)) {
+                        lastMessageText = offlineMsg
+                        lastActionUrl = ""
+                        showPopupCard()
+                    }
                 }
             }
 
@@ -178,11 +201,10 @@ class DolphinOverlayService : Service() {
                 setVoiceBubbleListening(false)
                 if (Settings.canDrawOverlays(this)) {
                     ensureBubbles()
-                    if (cardView == null) showPopupCard()
                 }
                 if (spoken.isNotBlank()) {
-                    updateBubbleReply("Navuze: \"$spoken\"\nNdiriko ndabikora...")
-                    sendQuickReply(spoken, speakResult = settingsStore.current().speakCommandReplies)
+                    // Execute directly WITHOUT opening text card, writing spoken words, or repeating back.
+                    sendQuickReply(spoken, speakResult = false, silentVoice = true)
                 }
             }
 
@@ -190,16 +212,13 @@ class DolphinOverlayService : Service() {
                 val warnMsg = intent.getStringExtra(EXTRA_MESSAGE)
                     ?.takeIf { it.isNotBlank() }
                     ?: "Ndabivuga kwa boss wanje ko wakoze kuri phone! Uri nde? Kubera iki uri gukora kuri iyi telefone?"
-                val speakWarn = intent.getBooleanExtra(EXTRA_SPEAK_WARNING, true)
                 lastMessageText = warnMsg
                 lastActionUrl = ""
                 if (Settings.canDrawOverlays(this)) {
                     ensureBubbles()
                     showPopupCard()
                 }
-                if (speakWarn) {
-                    speakShort(warnMsg, forceSpeak = true)
-                }
+                // Silent text-only security warning (no speaking voice)
             }
 
             ACTION_SHOW_MESSAGE -> {
@@ -215,11 +234,46 @@ class DolphinOverlayService : Service() {
             else -> {
                 if (Settings.canDrawOverlays(this)) {
                     ensureBubbles()
-                    showPopupCard()
+                    if (intent != null) showPopupCard()
                 }
             }
         }
         return START_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        val settings = settingsStore.current()
+        if (IntruderGuardStore.isEmergencyStopActive(this)) return
+        if (!settings.proactiveOverlayEnabled && !settings.autoReplyWhileAwayEnabled) return
+
+        // Schedule a lightweight inexact restart so OEM task killers don't leave Dolphin stopped
+        runCatching {
+            val restartIntent = Intent(applicationContext, DolphinOverlayService::class.java).apply {
+                action = ACTION_KEEP_ALIVE
+            }
+            val pi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                PendingIntent.getForegroundService(
+                    applicationContext,
+                    8044,
+                    restartIntent,
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                )
+            } else {
+                PendingIntent.getService(
+                    applicationContext,
+                    8044,
+                    restartIntent,
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                )
+            }
+            val am = getSystemService(AlarmManager::class.java)
+            am?.setAndAllowWhileIdle(
+                AlarmManager.RTC_WAKEUP,
+                System.currentTimeMillis() + 3_000L,
+                pi,
+            )
+        }
     }
 
     override fun onDestroy() {
@@ -259,6 +313,14 @@ class DolphinOverlayService : Service() {
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 
+    private fun isOnWifi(): Boolean {
+        val cm = connectivityManager ?: return false
+        val active = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(active) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+    }
+
     private fun registerNetworkMonitor() {
         if (networkCallbackRegistered) return
         val cm = connectivityManager ?: return
@@ -279,15 +341,21 @@ class DolphinOverlayService : Service() {
         networkCallbackRegistered = false
     }
 
-    private fun handleNetworkTransition(isOnlineNow: Boolean) {
+    private fun handleNetworkTransition(isOnlineNow: Boolean, isWifiNow: Boolean) {
         if (!isOnlineNow) {
             wasOffline = true
+            wasOnWifi = false
             return
         }
         val cameOnline = wasOffline
+        val justConnectedWifi = !wasOnWifi && isWifiNow
         wasOffline = false
-        if (cameOnline && shouldSendOnlineGreeting()) {
-            postOnlineGreeting(reason = "reconnect")
+        wasOnWifi = isWifiNow
+
+        if (justConnectedWifi && settingsStore.current().autoWifiNewsBriefingEnabled && shouldSendOnlineGreeting()) {
+            postOnlineGreeting(reason = "wifi_connect", includeWifiNews = true)
+        } else if (cameOnline && shouldSendOnlineGreeting()) {
+            postOnlineGreeting(reason = "reconnect", includeWifiNews = isWifiNow)
         }
     }
 
@@ -301,8 +369,10 @@ class DolphinOverlayService : Service() {
         return true
     }
 
-    private fun postOnlineGreeting(reason: String) {
-        Log.i(TAG, "Internet connected ($reason) — greeting user & rebinding notification listener")
+    private fun postOnlineGreeting(reason: String, includeWifiNews: Boolean = false) {
+        Log.i(TAG, "Network connected ($reason, includeWifiNews=$includeWifiNews) — proactive greeting")
+        if (IntruderGuardStore.isEmergencyStopActive(this)) return
+
         if (DolphinPermissionsHelper.isNotificationListenerEnabled(this)) {
             runCatching {
                 NotificationListenerService.requestRebind(
@@ -310,33 +380,142 @@ class DolphinOverlayService : Service() {
                 )
             }
         }
-        DolphinNotificationStore.hydrate(this)
+        runCatching { DolphinNotificationStore.hydrate(this) }
+        val settings = settingsStore.current()
+        val lang = settings.appLanguage.lowercase(Locale.ROOT)
         val pendingCount = DolphinNotificationStore.notifications.value.count { it.needsReply && !it.handled }
-        val baseGreeting = when (settingsStore.current().appLanguage.lowercase(Locale.ROOT)) {
-            "en" -> if (pendingCount > 0) {
-                "Good to be back online! You have $pendingCount unreplied message(s). Tell me what you need."
-            } else {
-                "Hello! I'm back online and ready to help. Just tap text or mic anytime."
+        val baseGreeting = when (lang) {
+            "en" -> when {
+                includeWifiNews && pendingCount > 0 ->
+                    "Hi! You're on Wi-Fi — you have $pendingCount unreplied message(s). Here's the latest news:"
+                includeWifiNews ->
+                    "Hi! You're connected to Wi-Fi. Here are the latest headlines for you:"
+                pendingCount > 0 ->
+                    "Good to be back online! You have $pendingCount unreplied message(s). Tell me what you need."
+                else ->
+                    "Hello! I'm back online and ready to help. Just tap text or mic anytime."
             }
-            "sw" -> if (pendingCount > 0) {
-                "Habari! Nimerudi mtandaoni — una ujumbe $pendingCount ambao haujajibiwa. Niambie nikusaidie."
-            } else {
-                "Habari! Nimerudi mtandaoni na niko tayari kukusaidia."
+            "fr" -> when {
+                includeWifiNews && pendingCount > 0 ->
+                    "Bonjour ! Wi-Fi connecté — $pendingCount message(s) en attente. Voici les dernières nouvelles :"
+                includeWifiNews ->
+                    "Bonjour ! Wi-Fi connecté. Voici les dernières actualités du jour :"
+                pendingCount > 0 ->
+                    "De retour en ligne ! Vous avez $pendingCount message(s) sans réponse."
+                else ->
+                    "Bonjour ! Je suis de retour en ligne et prêt à vous aider."
             }
-            else -> if (pendingCount > 0) {
-                "Mwaramutse! Nageze kuri internet — ufise ubutumwa ($pendingCount) butarisurwa. Mbwira ico ushaka ko ngukorera!"
-            } else {
-                "Mwaramutse! Nageze kuri internet kandi niteguye kugufasha. Fyonda akadirisha k'ijwi canke k'ukwandika!"
+            "sw" -> when {
+                includeWifiNews && pendingCount > 0 ->
+                    "Habari! Umeunganishwa na Wi-Fi — una ujumbe $pendingCount ambao haujajibiwa. Hizi ni habari mpya:"
+                includeWifiNews ->
+                    "Habari! Umeunganishwa na Wi-Fi. Hizi ni habari mpya za sasa:"
+                pendingCount > 0 ->
+                    "Habari! Nimerudi mtandaoni — una ujumbe $pendingCount ambao haujajibiwa."
+                else ->
+                    "Habari! Nimerudi mtandaoni na niko tayari kukusaidia."
+            }
+            else -> when {
+                includeWifiNews && pendingCount > 0 ->
+                    "Mwaramutse! Wageze kuri Wi-Fi — ufise ubutumwa ($pendingCount) butarisurwa. Aya ni amakuru agezweho:"
+                includeWifiNews ->
+                    "Mwaramutse! Wageze kuri Wi-Fi. Dore amakuru agezweho ubu:"
+                pendingCount > 0 ->
+                    "Mwaramutse! Nageze kuri internet — ufise ubutumwa ($pendingCount) butarisurwa. Mbwira ico ushaka ko ngukorera!"
+                else ->
+                    "Mwaramutse! Nageze kuri internet kandi niteguye kugufasha. Fyonda akadirisha k'ijwi canke k'ukwandika!"
             }
         }
         val favReminder = PhoneFavoritesStore.buildReminderMessage(this)
-        val greeting = if (favReminder != null) "$baseGreeting\n\n$favReminder" else baseGreeting
+        val initialGreeting = if (favReminder != null) "$baseGreeting\n\n$favReminder" else baseGreeting
 
-        // 1. Show greeting notification (guarded on Android 13+)
+        if (!includeWifiNews || !settings.autoWifiNewsBriefingEnabled) {
+            postGreetingNotification("Dolphin AI · Mwaramutse!", initialGreeting, "")
+            if (Settings.canDrawOverlays(this) && settings.proactiveOverlayEnabled) {
+                ensureBubbles()
+                lastMessageText = initialGreeting
+                lastActionUrl = ""
+                showPopupCard()
+            }
+            return
+        }
+
+        // Fetch REAL latest news automatically in the background (Render backend or direct Google News RSS fallback)
+        serviceScope.launch {
+            val newsQuery = when (lang) {
+                "en" -> "Burundi Africa world news today"
+                "sw" -> "Burundi Africa habari leo"
+                else -> "Burundi Africa actualites aujourd'hui"
+            }
+            val newsRes = runCatching {
+                newsClient.fetchNewsWithMedia(query = newsQuery, preferredLanguage = lang)
+            }.getOrNull()
+
+            val topArticles = newsRes?.media?.articles.orEmpty().take(3)
+            val newsBlock = if (topArticles.isNotEmpty()) {
+                buildString {
+                    topArticles.forEachIndexed { idx, art ->
+                        val src = if (art.source.isNotBlank()) " (${art.source})" else ""
+                        appendLine("${idx + 1}. ${art.title}$src")
+                    }
+                }.trim()
+            } else {
+                newsRes?.summary?.take(360).orEmpty().trim()
+            }
+
+            val actionUrl = topArticles.firstOrNull()?.url?.takeIf { it.startsWith("http") }
+                ?: newsRes?.media?.videoSearchUrl.orEmpty()
+
+            val finalMessage = buildString {
+                append(baseGreeting)
+                if (newsBlock.isNotBlank()) {
+                    append("\n\n")
+                    append(newsBlock)
+                }
+                if (favReminder != null) {
+                    append("\n\n")
+                    append(favReminder)
+                }
+            }
+
+            val notifTitle = if (newsBlock.isNotBlank()) {
+                when (lang) {
+                    "en" -> "Dolphin AI · Wi-Fi News"
+                    "fr" -> "Dolphin AI · Actualités Wi-Fi"
+                    "sw" -> "Dolphin AI · Habari za Wi-Fi"
+                    else -> "Dolphin AI · Amakuru kuri Wi-Fi"
+                }
+            } else {
+                "Dolphin AI · Mwaramutse!"
+            }
+
+            postGreetingNotification(notifTitle, finalMessage, actionUrl)
+
+            if (Settings.canDrawOverlays(this@DolphinOverlayService) && settings.proactiveOverlayEnabled) {
+                ensureBubbles()
+                lastMessageText = finalMessage
+                lastActionUrl = actionUrl
+                showPopupCard()
+            }
+        }
+    }
+
+    private fun postGreetingNotification(title: String, message: String, actionUrl: String) {
         val canPostNotif = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-        if (canPostNotif) {
-            val openIntent = PendingIntent.getActivity(
+        if (!canPostNotif) return
+
+        val contentIntent = if (actionUrl.startsWith("https://") || actionUrl.startsWith("http://")) {
+            PendingIntent.getActivity(
+                this,
+                4,
+                Intent(Intent.ACTION_VIEW, android.net.Uri.parse(actionUrl)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                },
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+        } else {
+            PendingIntent.getActivity(
                 this,
                 2,
                 Intent(this, MainActivity::class.java).apply {
@@ -344,26 +523,19 @@ class DolphinOverlayService : Service() {
                 },
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
-            val greetingNotif = NotificationCompat.Builder(this, GREETING_CHANNEL_ID)
-                .setSmallIcon(R.drawable.ic_notification_fh)
-                .setContentTitle("Dolphin AI · Mwaramutse!")
-                .setContentText(greeting)
-                .setStyle(NotificationCompat.BigTextStyle().bigText(greeting))
-                .setAutoCancel(true)
-                .setPriority(NotificationCompat.PRIORITY_HIGH)
-                .setContentIntent(openIntent)
-                .build()
-            runCatching {
-                getSystemService(NotificationManager::class.java)?.notify(GREETING_NOTIF_ID, greetingNotif)
-            }
         }
 
-        // 2. Show both floating bubbles and greeting card when overlay permission is granted
-        if (Settings.canDrawOverlays(this) && settingsStore.current().proactiveOverlayEnabled) {
-            ensureBubbles()
-            lastMessageText = greeting
-            lastActionUrl = ""
-            showPopupCard()
+        val greetingNotif = NotificationCompat.Builder(this, GREETING_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification_fh)
+            .setContentTitle(title)
+            .setContentText(message)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setContentIntent(contentIntent)
+            .build()
+        runCatching {
+            getSystemService(NotificationManager::class.java)?.notify(GREETING_NOTIF_ID, greetingNotif)
         }
     }
 
@@ -864,24 +1036,28 @@ class DolphinOverlayService : Service() {
         view.clearFocus()
     }
 
-    private fun sendQuickReply(rawPrompt: String, speakResult: Boolean) {
+    private fun sendQuickReply(rawPrompt: String, speakResult: Boolean, silentVoice: Boolean = false) {
         val prompt = rawPrompt
             .trim()
             .replace(Regex("""^(?:hey|ok|hello|mwaramutse)\s+dolphin[,:\s]*""", RegexOption.IGNORE_CASE), "")
             .trim()
             .ifBlank { rawPrompt.trim() }
         if (IntruderGuardStore.isEmergencyStopActive(this)) {
-            updateBubbleReply(
-                "Emergency Stop iracanye — ibikorwa vyikora vyahagaritswe. Genda muri Owner Dashboard kugira usubize system gukora.",
-                speak = speakResult,
-            )
+            if (!silentVoice) {
+                updateBubbleReply(
+                    "Emergency Stop iracanye — ibikorwa vyikora vyahagaritswe. Genda muri Owner Dashboard kugira usubize system gukora.",
+                    speak = speakResult,
+                )
+            }
             return
         }
-        sendBtnView?.isEnabled = false
-        replyInputView?.setText("")
-        hideKeyboard(replyInputView)
+        if (!silentVoice) {
+            sendBtnView?.isEnabled = false
+            replyInputView?.setText("")
+            hideKeyboard(replyInputView)
+            if (!speakResult) updateBubbleReply("Ndiriko ndabikora...")
+        }
         val previousContext = lastMessageText
-        if (!speakResult) updateBubbleReply("Ndiriko ndabikora...")
 
         serviceScope.launch {
             try {
@@ -896,24 +1072,31 @@ class DolphinOverlayService : Service() {
                         val stepResult = runLocalPhoneAction(step)
                         if (stepResult != null) {
                             summaries.add(stepResult.first)
-                        } else {
+                        } else if (!silentVoice) {
                             summaries.add("Sinashoboye \"$step\" ubwonyene.")
                         }
                     }
-                    updateBubbleReply(summaries.joinToString("\n"), speak = speakResult)
+                    // When invoked by voice, execute silently without writing the spoken words on screen
+                    if (!silentVoice) {
+                        updateBubbleReply(summaries.joinToString("\n"), speak = speakResult)
+                    }
                     return@launch
                 }
 
                 // Single-step local phone action (WhatsApp, Facebook, Settings, Brightness, Troubleshooting, Apps, VidMate)
                 val localAction = runLocalPhoneAction(prompt)
                 if (localAction != null) {
-                    updateBubbleReply(localAction.first, localAction.second, speak = speakResult)
+                    if (!silentVoice) {
+                        updateBubbleReply(localAction.first, localAction.second, speak = speakResult)
+                    }
                     return@launch
                 }
                 // 5. Natural-language Image Generation right from the floating bubble (saved to Gallery!)
                 val imgPrompt = ChatIntentDetector.extractImageGenerationPrompt(prompt)
                 if (imgPrompt != null) {
-                    updateBubbleReply("Ndiriko ndagukorera ifoto \"$imgPrompt\"...")
+                    if (!silentVoice) {
+                        updateBubbleReply("Ndiriko ndagukorera ifoto...")
+                    }
                     val generated = imageGenerator.generateOrEditImage(
                         context = this@DolphinOverlayService,
                         prompt = imgPrompt,
@@ -922,10 +1105,12 @@ class DolphinOverlayService : Service() {
                         } ?: GeneratedImageAspect.SQUARE,
                     )
                     AiImageGenerator.saveToGallery(this@DolphinOverlayService, generated.filePath)
-                    updateBubbleReply(
-                        "Ifoto yakozwe kandi yabitswe muri Gallery (Pictures/DolphinAI)! Fyonda 'App' kugira uyirabe neza.",
-                        speak = speakResult,
-                    )
+                    if (!silentVoice) {
+                        updateBubbleReply(
+                            "Ifoto yakozwe kandi yabitswe muri Gallery (Pictures/DolphinAI)! Fyonda 'App' kugira uyirabe neza.",
+                            speak = speakResult,
+                        )
+                    }
                     return@launch
                 }
 
@@ -933,11 +1118,13 @@ class DolphinOverlayService : Service() {
                 val musicQuery = PhoneMusicRepository.extractMusicQuery(prompt)
                 if (musicQuery != null) {
                     val opened = PhoneMusicRepository.openOnYouTube(this@DolphinOverlayService, musicQuery)
-                    updateBubbleReply(
-                        if (opened) "Nafunguye indirimbo \"$musicQuery\" kuri YouTube."
-                        else "Sinashoboye gufungura YouTube kuri \"$musicQuery\".",
-                        speak = speakResult,
-                    )
+                    if (!silentVoice) {
+                        updateBubbleReply(
+                            if (opened) "Nafunguye indirimbo \"$musicQuery\" kuri YouTube."
+                            else "Sinashoboye gufungura YouTube kuri \"$musicQuery\".",
+                            speak = speakResult,
+                        )
+                    }
                     return@launch
                 }
 
@@ -950,15 +1137,18 @@ class DolphinOverlayService : Service() {
                     )
                     val firstUrl = newsRes.media.videoSearchUrl
                         .ifBlank { newsRes.media.articles.firstOrNull()?.url.orEmpty() }
-                    updateBubbleReply(
-                        ChatIntentDetector.sanitizeHumanReply(newsRes.summary).take(600),
-                        firstUrl,
-                        speak = speakResult,
-                    )
+                    if (!silentVoice) {
+                        updateBubbleReply(
+                            ChatIntentDetector.sanitizeHumanReply(newsRes.summary).take(600),
+                            firstUrl,
+                            speak = speakResult,
+                        )
+                    }
                     return@launch
                 }
 
                 // 8. Fast natural-language chat reply (never discloses being AI/bot)
+                // If spoken via silent voice and no phone action matched, answer without echoing spoken text.
                 val settings = settingsStore.current()
                 val langName = when (settings.appLanguage.lowercase(Locale.ROOT)) {
                     "fr" -> "French"
@@ -988,21 +1178,29 @@ class DolphinOverlayService : Service() {
                 val reply = ChatIntentDetector.sanitizeHumanReply(
                     RenderBackendClient.extractTextFromResponse(raw).ifBlank { "Vyakiriwe." }
                 )
-                DolphinMemoryStore.recordConversationMemory(
-                    context = this@DolphinOverlayService,
-                    userText = prompt,
-                    assistantText = reply,
-                )
-                updateBubbleReply(reply, speak = speakResult && settings.speakCommandReplies)
+                if (!silentVoice) {
+                    DolphinMemoryStore.recordConversationMemory(
+                        context = this@DolphinOverlayService,
+                        userText = prompt,
+                        assistantText = reply,
+                    )
+                    updateBubbleReply(reply, speak = speakResult && settings.speakCommandReplies)
+                }
             } catch (_: BackendNotConfiguredException) {
-                updateBubbleReply(
-                    "Andika link ya server muri Settings → Render Backend URL kugira ubaze ibibazo canke ukore amafoto. Ariko amategeko ya telefone (WhatsApp, Facebook, Settings, Apps, Itara, Volume) arakora ubu!",
-                    speak = false,
-                )
+                if (!silentVoice) {
+                    updateBubbleReply(
+                        "Andika link ya server muri Settings → Render Backend URL kugira ubaze ibibazo canke ukore amafoto. Ariko amategeko ya telefone (WhatsApp, Facebook, Settings, Apps, Itara, Volume) arakora ubu!",
+                        speak = false,
+                    )
+                }
             } catch (e: Exception) {
-                updateBubbleReply("Ikosa: ${e.localizedMessage ?: "Suzuma internet canke Settings."}", speak = false)
+                if (!silentVoice) {
+                    updateBubbleReply("Ikosa: ${e.localizedMessage ?: "Suzuma internet canke Settings."}", speak = false)
+                }
             } finally {
-                sendBtnView?.isEnabled = true
+                if (!silentVoice) {
+                    sendBtnView?.isEnabled = true
+                }
             }
         }
     }
@@ -1108,6 +1306,7 @@ class DolphinOverlayService : Service() {
 
         const val ACTION_SHOW_MESSAGE = "com.example.overlay.SHOW_MESSAGE"
         const val ACTION_KEEP_ALIVE = "com.example.overlay.KEEP_ALIVE"
+        const val ACTION_WIFI_NEWS_NOW = "com.example.overlay.WIFI_NEWS_NOW"
         const val ACTION_EXECUTE_VOICE_COMMAND = "com.example.overlay.EXECUTE_VOICE_COMMAND"
         const val ACTION_VOICE_STATE = "com.example.overlay.VOICE_STATE"
         const val ACTION_SECURITY_WARNING = "com.example.overlay.SECURITY_WARNING"

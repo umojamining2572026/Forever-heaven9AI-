@@ -242,6 +242,32 @@ fun SettingsScreen(
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text("Amakuru yikora kuri Wi-Fi", style = MaterialTheme.typography.labelLarge)
+                            Text(
+                                "Iyo ugeze kuri Wi-Fi, Dolphin irakwitanga ikakubwira amakuru agezweho utarayibaza.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = settings.autoWifiNewsBriefingEnabled,
+                            onCheckedChange = { enabled -> onUpdateSettings { it.copy(autoWifiNewsBriefingEnabled = enabled) } },
+                            modifier = Modifier.testTag("auto_wifi_news_switch"),
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { DolphinPermissionsHelper.triggerWifiNewsNow(context) },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("test_wifi_news_now_button"),
+                    ) {
+                        Text("Gerageza Amakuru ya Wi-Fi ubu")
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Button(

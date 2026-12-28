@@ -33,10 +33,12 @@ import android.view.KeyEvent
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.auth.IntruderGuardStore
 import com.example.data.AppSettingsStore
 import com.example.diagnostics.PerformanceMonitor
 import com.example.learn.LearningStore
 import com.example.overlay.DolphinAlwaysOnHelper
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
     private var openPlannerRequested by mutableStateOf(false)
@@ -114,6 +116,7 @@ private fun AppContent(
     onRecorderSideButtonActive: (Boolean) -> Unit,
 ) {
     var isUnlocked by rememberSaveable { mutableStateOf(false) }
+    var requireCheckInChallenge by rememberSaveable { mutableStateOf(false) }
     val appSettings by appSettingsStore.settings.collectAsStateWithLifecycle()
     val ctx = androidx.compose.ui.platform.LocalContext.current
 
@@ -124,6 +127,20 @@ private fun AppContent(
     LaunchedEffect(isUnlocked) {
         if (!isUnlocked) {
             onRecorderSideButtonActive(false)
+            return@LaunchedEffect
+        }
+        val unlockedAtMs = System.currentTimeMillis()
+        while (isUnlocked) {
+            delay(15_000L)
+            if (
+                IntruderGuardStore.isAutoLock5MinEnabled(ctx) &&
+                System.currentTimeMillis() - unlockedAtMs >= 5L * 60L * 1000L
+            ) {
+                onRecorderSideButtonActive(false)
+                requireCheckInChallenge = true
+                isUnlocked = false
+                break
+            }
         }
     }
 
@@ -131,7 +148,11 @@ private fun AppContent(
         DolphinLockTheme {
             AuthScreen(
                 customPhotoPath = appSettings.customPhotoPath,
-                onUnlocked = { isUnlocked = true },
+                startWithCheckInChallenge = requireCheckInChallenge,
+                onUnlocked = {
+                    requireCheckInChallenge = false
+                    isUnlocked = true
+                },
             )
         }
     } else {

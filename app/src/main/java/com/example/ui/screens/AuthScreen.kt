@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Backspace
+import androidx.compose.material.icons.rounded.Face
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Warning
@@ -64,6 +65,8 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.audio.DolphinVoiceEngine
+import com.example.auth.BiometricFaceLockHelper
+import com.example.auth.BiometricStatus
 import com.example.auth.IntruderGuardStore
 import com.example.auth.PinSecurityManager
 import com.example.data.AppSettingsStore
@@ -86,6 +89,7 @@ import java.io.File
 @Composable
 fun AuthScreen(
     customPhotoPath: String = "",
+    startWithCheckInChallenge: Boolean = false,
     onUnlocked: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -103,11 +107,50 @@ fun AuthScreen(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var successFlash by remember { mutableStateOf(false) }
     var failedAttempts by remember { mutableStateOf(IntruderGuardStore.getFailedCount(context)) }
-    var showChallenge by remember { mutableStateOf(false) }
+    var showChallenge by remember(startWithCheckInChallenge) { mutableStateOf(startWithCheckInChallenge) }
     var challengeReply by remember { mutableStateOf("") }
     var challengeSaved by remember { mutableStateOf(false) }
     var cooldownSeconds by remember { mutableStateOf(0) }
     val shakeOffset = remember { Animatable(0f) }
+
+    val faceLockAvailable = remember(context) {
+        IntruderGuardStore.isFaceLockEnabled(context) &&
+            BiometricFaceLockHelper.checkStatus(context) == BiometricStatus.READY
+    }
+
+    fun launchFaceUnlock() {
+        BiometricFaceLockHelper.promptFaceOrBiometric(
+            context = context,
+            title = "Dolphin AI · Face Lock",
+            subtitle = "Emeza mu maso (canke urutoke) ko ari wewe nyene telefone.",
+            negativeText = "Koresha PIN",
+            onSuccess = {
+                successFlash = true
+                errorMessage = null
+                showChallenge = false
+                challengeSaved = false
+                failedAttempts = 0
+                IntruderGuardStore.resetFailedCount(context)
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                scope.launch {
+                    delay(150)
+                    onUnlocked()
+                }
+            },
+            onError = { code, msg ->
+                if (code == 0) {
+                    errorMessage = msg.ifBlank { "Ntabwo yakumenye — koresha PIN." }
+                }
+            },
+        )
+    }
+
+    LaunchedEffect(faceLockAvailable, showChallenge) {
+        if (faceLockAvailable && !showChallenge && cooldownSeconds <= 0) {
+            delay(220L)
+            launchFaceUnlock()
+        }
+    }
 
     LaunchedEffect(cooldownSeconds) {
         if (cooldownSeconds > 0) {
@@ -139,14 +182,7 @@ fun AuthScreen(
             errorMessage = "Ndabivuga kwa boss wanje ko wakoze kuri phone! (Inshuro $count)"
             showChallenge = true
             challengeSaved = false
-            if (IntruderGuardStore.isSpeakWarningEnabled(context)) {
-                voiceEngine.speakWithSettings(
-                    rawText = IntruderGuardStore.BOSS_WARNING_SPEECH,
-                    utteranceId = "intruder_warn_${System.currentTimeMillis()}",
-                    settings = settingsStore.current(),
-                    fallbackLanguage = "rn",
-                )
-            }
+            // Silent text-only security challenge (no spoken warning voice)
             if (count >= 3) {
                 cooldownSeconds = 20
             }
@@ -219,14 +255,6 @@ fun AuthScreen(
                     IntruderGuardStore.attachPhotoToLatestEvent(context, photoPath)
                 }
                 challengeSaved = true
-                if (IntruderGuardStore.isSpeakWarningEnabled(context)) {
-                    voiceEngine.speakWithSettings(
-                        rawText = IntruderGuardStore.BOSS_WARNING_ACK_SPEECH,
-                        utteranceId = "intruder_ack_${System.currentTimeMillis()}",
-                        settings = settingsStore.current(),
-                        fallbackLanguage = "rn",
-                    )
-                }
             },
             onReturnToPin = {
                 showChallenge = false
@@ -440,14 +468,6 @@ fun AuthScreen(
                                     IntruderGuardStore.attachNoteToLatestEvent(context, challengeReply)
                                     challengeSaved = true
                                     challengeReply = ""
-                                    if (IntruderGuardStore.isSpeakWarningEnabled(context)) {
-                                        voiceEngine.speakWithSettings(
-                                            rawText = IntruderGuardStore.BOSS_WARNING_ACK_SPEECH,
-                                            utteranceId = "intruder_ack_${System.currentTimeMillis()}",
-                                            settings = settingsStore.current(),
-                                            fallbackLanguage = "rn",
-                                        )
-                                    }
                                 }
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = Sapphire900),
@@ -517,7 +537,25 @@ fun AuthScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(18.dp))
+            if (faceLockAvailable && cooldownSeconds <= 0) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Button(
+                    onClick = { launchFaceUnlock() },
+                    colors = ButtonDefaults.buttonColors(containerColor = Sapphire900),
+                    modifier = Modifier.testTag("face_lock_unlock_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Face,
+                        contentDescription = "Face Lock",
+                        tint = Cyan400,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(modifier = Modifier.size(8.dp))
+                    Text("Fungura na Face Lock", color = Cyan400)
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
 
             Text(
                 text = "Protected offline access · Zero Google login required",

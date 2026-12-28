@@ -1,20 +1,23 @@
 package com.example.auth
 
+import android.app.Activity
 import android.app.admin.DeviceAdminReceiver
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import android.os.UserHandle
 import android.provider.Settings
-import com.example.overlay.DolphinOverlayService
 
 /**
  * Official Android DeviceAdminReceiver using ONLY the minimal `<watch-login />` policy.
- * When explicitly enabled by the phone owner, alerts the owner with a high-priority notification
- * and optional spoken warning popup whenever someone enters a wrong phone lock-screen PIN.
- * Never performs covert/hidden camera capture.
+ * When explicitly enabled by the phone owner:
+ * - Works 100% offline with zero internet required.
+ * - Records the failed phone Lock Screen PIN attempt (AES-GCM encrypted).
+ * - Posts a high-priority full-screen notification opening [SecurityChallengeActivity]
+ *   with strictly WRITTEN questions (silent, no spoken warning) and the owner-authorized
+ *   visible front-camera proof capture.
+ * - Avoids calling startForegroundService from background (which crashes on Android 12+).
  */
 class DolphinDeviceAdminReceiver : DeviceAdminReceiver() {
 
@@ -35,29 +38,29 @@ class DolphinDeviceAdminReceiver : DeviceAdminReceiver() {
     }
 
     private fun handleFailedLockScreenAttempt(context: Context) {
-        if (!IntruderGuardStore.isEnabled(context)) return
+        val appCtx = context.applicationContext
+        if (!IntruderGuardStore.isEnabled(appCtx)) return
         val attempts = IntruderGuardStore.recordFailedAttempt(
-            context = context,
+            context = appCtx,
             note = "PIN ya telefone (Lock Screen)",
             source = "lock_screen",
         )
         if (attempts <= 0) return
 
-        val serviceIntent = Intent(context, DolphinOverlayService::class.java).apply {
-            action = DolphinOverlayService.ACTION_SECURITY_WARNING
-            putExtra(
-                DolphinOverlayService.EXTRA_MESSAGE,
-                "${IntruderGuardStore.BOSS_WARNING_SPEECH}\n(PIN ya telefone mbi · Inshuro $attempts)",
+        // Post high-priority full-screen notification that launches SecurityChallengeActivity
+        // (works 100% offline and avoids ForegroundServiceStartNotAllowedException crashes).
+        IntruderGuardStore.postFullScreenChallengeNotification(appCtx, attempts = attempts)
+
+        // Best-effort direct launch for devices permitting overlay/background launch from DeviceAdmin.
+        val challengeIntent = Intent(appCtx, SecurityChallengeActivity::class.java).apply {
+            putExtra(SecurityChallengeActivity.EXTRA_FAILED_ATTEMPTS, attempts)
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP
             )
-            putExtra(DolphinOverlayService.EXTRA_SPEAK_WARNING, IntruderGuardStore.isSpeakWarningEnabled(context))
         }
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(serviceIntent)
-            } else {
-                context.startService(serviceIntent)
-            }
-        }
+        runCatching { appCtx.startActivity(challengeIntent) }
     }
 
     companion object {
@@ -69,22 +72,51 @@ class DolphinDeviceAdminReceiver : DeviceAdminReceiver() {
             return runCatching { dpm.isAdminActive(componentName(context)) }.getOrDefault(false)
         }
 
-        fun openEnableAdminPrompt(context: Context): Boolean {
-            val addIntent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
+        fun createEnableAdminIntent(context: Context): Intent =
+            Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
                 putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, componentName(context))
                 putExtra(
                     DevicePolicyManager.EXTRA_ADD_EXPLANATION,
-                    "Emera Dolphin AI kugira ikumenyeshe mu buryo bwa Notification n'ijwi iyo umuntu ashyizemwo PIN mbi kuri telefone yawe.",
+                    "Emera Dolphin AI kugira ikore 100% offline kuri PIN ya telefone: ikamenyesha nyene telefone, ikafotora ifoto igaragara igihe wayemeye, ikanabaza ibibazo mu nyandiko gusa.",
                 )
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+
+        /**
+         * Opens the official Device Admin activation prompt cleanly (no NEW_TASK flag when called from Activity).
+         */
+        fun openEnableAdminPrompt(context: Context): Boolean {
+            val addIntent = createEnableAdminIntent(context).apply {
+                if (context !is Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
             }
             if (runCatching { context.startActivity(addIntent); true }.getOrDefault(false)) {
                 return true
             }
-            val fallback = Intent(Settings.ACTION_SECURITY_SETTINGS).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            return openDeviceAdminSettingsFallback(context)
+        }
+
+        /**
+         * Fallback straight to Android's Device Admin Apps list for OEM ROMs (Samsung, Tecno, Infinix, Xiaomi)
+         * that block direct ACTION_ADD_DEVICE_ADMIN popups.
+         */
+        fun openDeviceAdminSettingsFallback(context: Context): Boolean {
+            val candidates = listOf(
+                Intent().apply {
+                    component = ComponentName("com.android.settings", "com.android.settings.DeviceAdminSettings")
+                },
+                Intent(Settings.ACTION_SECURITY_SETTINGS),
+                Intent(Settings.ACTION_SETTINGS),
+            )
+            for (intent in candidates) {
+                if (context !is Activity) {
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (runCatching { context.startActivity(intent); true }.getOrDefault(false)) {
+                    return true
+                }
             }
-            return runCatching { context.startActivity(fallback); true }.getOrDefault(false)
+            return false
         }
     }
 }

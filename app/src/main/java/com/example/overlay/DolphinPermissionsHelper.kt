@@ -153,10 +153,14 @@ object DolphinPermissionsHelper {
             if (!initialMessage.isNullOrBlank()) putExtra(DolphinOverlayService.EXTRA_MESSAGE, initialMessage)
             putExtra(DolphinOverlayService.EXTRA_EXPAND, expand)
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            context.startForegroundService(intent)
-        } else {
-            context.startService(intent)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }.onFailure {
+            runCatching { context.startService(intent) }
         }
     }
 
@@ -186,16 +190,43 @@ object DolphinPermissionsHelper {
             } else {
                 context.startService(intent)
             }
+        }.onFailure {
+            runCatching { context.startService(intent) }
         }
     }
 
     fun updateVoiceStateInOverlay(context: Context, listening: Boolean, transcript: String = "") {
+        // Avoid crashing on Android 8+ by calling startService when overlay service is stopped
+        if (!DolphinNotificationStore.overlayRunning.value && !canDrawOverlays(context)) return
         val intent = Intent(context, DolphinOverlayService::class.java).apply {
             action = DolphinOverlayService.ACTION_VOICE_STATE
             putExtra(DolphinOverlayService.EXTRA_VOICE_LISTENING, listening)
             putExtra(DolphinOverlayService.EXTRA_VOICE_TEXT, transcript)
         }
-        runCatching { context.startService(intent) }
+        runCatching {
+            if (DolphinNotificationStore.overlayRunning.value) {
+                context.startService(intent)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
+    }
+
+    fun triggerWifiNewsNow(context: Context) {
+        val intent = Intent(context, DolphinOverlayService::class.java).apply {
+            action = DolphinOverlayService.ACTION_WIFI_NEWS_NOW
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }.onFailure {
+            runCatching { context.startService(intent) }
+        }
     }
 
     fun showProactivePopup(context: Context, message: String) {
