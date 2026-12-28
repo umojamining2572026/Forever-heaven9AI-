@@ -84,7 +84,8 @@ fun IntruderSecurityCard(
     var emergencyStop by remember { mutableStateOf(IntruderGuardStore.isEmergencyStopActive(context)) }
     var autoLock5Min by remember { mutableStateOf(IntruderGuardStore.isAutoLock5MinEnabled(context)) }
     var faceLockEnabled by remember { mutableStateOf(IntruderGuardStore.isFaceLockEnabled(context)) }
-    var biometricStatus by remember { mutableStateOf(BiometricFaceLockHelper.checkStatus(context)) }
+    var biometricCheck by remember { mutableStateOf(BiometricFaceLockHelper.inspect(context)) }
+    val biometricStatus = biometricCheck.status
     var hasCameraPerm by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
@@ -141,7 +142,7 @@ fun IntruderSecurityCard(
                 emergencyStop = IntruderGuardStore.isEmergencyStopActive(context)
                 autoLock5Min = IntruderGuardStore.isAutoLock5MinEnabled(context)
                 faceLockEnabled = IntruderGuardStore.isFaceLockEnabled(context)
-                biometricStatus = BiometricFaceLockHelper.checkStatus(context)
+                biometricCheck = BiometricFaceLockHelper.inspect(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -353,13 +354,13 @@ fun IntruderSecurityCard(
                             Text(
                                 text = when {
                                     biometricStatus == BiometricStatus.UNAVAILABLE ->
-                                        "Iyi telefone ntishigikiye Face Lock / Biometric — koresha PIN."
+                                        biometricCheck.detail.ifBlank { "Iyi telefone ntishigikiye Face Lock / Biometric — koresha PIN." }
                                     biometricStatus == BiometricStatus.NOT_ENROLLED ->
-                                        "Banza ubike Face Lock muri Android Settings, hama uyicane hano."
+                                        biometricCheck.detail.ifBlank { "Banza ubike Face Lock muri Android Settings, hama uyicane hano." }
                                     faceLockEnabled ->
-                                        "Yemewe — Dolphin AI izokwama isaba Face Lock (canke PIN) mu kwifungura na kuri Owner Check-In."
+                                        "Yemewe — ${biometricCheck.detail}"
                                     else ->
-                                        "Icane kugira ikoreshe Face Lock ya telefone (100% offline, nta foto ibikwa muri app)."
+                                        biometricCheck.detail.ifBlank { "Icane kugira ikoreshe Face Lock ya telefone (100% offline)." }
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = when {

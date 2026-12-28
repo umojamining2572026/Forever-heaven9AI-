@@ -113,13 +113,19 @@ fun AuthScreen(
     var cooldownSeconds by remember { mutableStateOf(0) }
     val shakeOffset = remember { Animatable(0f) }
 
+    var activeBioSignal by remember { mutableStateOf<android.os.CancellationSignal?>(null) }
+    DisposableEffect(Unit) {
+        onDispose { activeBioSignal?.cancel() }
+    }
+
     val faceLockAvailable = remember(context) {
         IntruderGuardStore.isFaceLockEnabled(context) &&
             BiometricFaceLockHelper.checkStatus(context) == BiometricStatus.READY
     }
 
     fun launchFaceUnlock() {
-        BiometricFaceLockHelper.promptFaceOrBiometric(
+        activeBioSignal?.cancel()
+        activeBioSignal = BiometricFaceLockHelper.promptFaceOrBiometric(
             context = context,
             title = "Dolphin AI · Face Lock",
             subtitle = "Emeza mu maso (canke urutoke) ko ari wewe nyene telefone.",
@@ -138,8 +144,9 @@ fun AuthScreen(
                 }
             },
             onError = { code, msg ->
-                if (code == 0) {
-                    errorMessage = msg.ifBlank { "Ntabwo yakumenye — koresha PIN." }
+                val isUserCancel = code == android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED
+                if (!isUserCancel && msg.isNotBlank()) {
+                    errorMessage = msg
                 }
             },
         )
@@ -147,7 +154,7 @@ fun AuthScreen(
 
     LaunchedEffect(faceLockAvailable, showChallenge) {
         if (faceLockAvailable && !showChallenge && cooldownSeconds <= 0) {
-            delay(220L)
+            delay(450L)
             launchFaceUnlock()
         }
     }
