@@ -26,6 +26,8 @@ object AiModelRouter {
         "hi", "hey", "hello", "mwaramutse", "mwiriwe", "amakuru", "bite",
         "bonjour", "salut", "habari", "jambo", "ok", "okay", "sawa", "yego", "oya",
         "thanks", "thank you", "murakoze", "merci", "asante", "bye",
+        "hola", "gracias", "olá", "obrigado", "hallo", "danke", "ciao", "grazie",
+        "مرحبا", "شكرا", "你好", "谢谢", "नमस्ते", "привет", "こんにちは", "안녕하세요",
     )
 
     private val DEEP_KEYWORDS = listOf(
@@ -36,6 +38,8 @@ object AiModelRouter {
         "error", "exception", "crash", "document", "summarize", "report",
         "sobanura", "koresha", "gereranya", "raporo", "umugambi", "ubucuruzi",
         "ikosa", "kosora", "tegura", "incamake", "comparer", "analyser", "rapport",
+        "chambua", "linganisha", "mpango", "eleza", "analizar", "comparar", "explicar",
+        "analysieren", "vergleichen", "erklären", "تحليل", "مقارنة", "خطة", "分析", "比较", "计划",
     )
 
     private val MATH_ONLY_REGEX = Regex("^[\\d\\s+\\-*/().,=]+$")
@@ -113,6 +117,9 @@ object AiModelRouter {
             fallbackChain = buildFallbackChain(target),
         )
     }
+
+    fun isSensitivePrompt(prompt: String): Boolean =
+        AgentTaskRunner.isSensitiveAction(prompt)
 
     private fun buildFallbackChain(primary: AgentModelOption): List<AgentModelOption> =
         listOf(primary, AgentModelOption.HYDROGEN, AgentModelOption.FLASH_LITE, AgentModelOption.FLASH)

@@ -4,9 +4,11 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,24 +23,32 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -65,10 +75,10 @@ import androidx.compose.ui.unit.dp
 import com.example.music.MusicPlayerState
 import com.example.music.PhoneMusicRepository
 import com.example.music.PhoneSong
+import com.example.music.RepeatMode
+import com.example.music.SongSortMode
 import com.example.ui.theme.Amber400
 import com.example.ui.theme.Cyan400
-import com.example.ui.theme.Emerald400
-import com.example.ui.theme.Emerald500
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.Obsidian800
 import com.example.ui.theme.Obsidian850
@@ -94,9 +104,17 @@ fun MusicPlayerTab(
     onToggleRepeatOne: () -> Unit,
     onStop: () -> Unit,
     onOpenYouTube: (String) -> Unit,
+    onSetSpeed: (Float) -> Unit = {},
+    onSetEqPreset: (String) -> Unit = {},
+    onSetBassBoost: (Int) -> Unit = {},
+    onSetSleepTimer: (Int) -> Unit = {},
+    onToggleFavorite: (Long) -> Unit = {},
+    onSetSortMode: (SongSortMode) -> Unit = {},
 ) {
     val context = LocalContext.current
     var query by remember { mutableStateOf("") }
+    var showVlcDeck by remember { mutableStateOf(false) }
+    var favoritesOnly by remember { mutableStateOf(false) }
     var hasPermission by remember { mutableStateOf(PhoneMusicRepository.hasAudioPermission(context)) }
 
     val audioPermissionLauncher = rememberLauncherForActivityResult(
@@ -123,8 +141,19 @@ fun MusicPlayerTab(
         if (hasPermission && songs.isEmpty()) onRefreshSongs()
     }
 
-    val filteredSongs = remember(songs, query) {
-        PhoneMusicRepository.filterSongs(songs, query)
+    val displaySongs = remember(songs, query, favoritesOnly, playerState.favoriteSongIds, playerState.sortMode) {
+        val base = PhoneMusicRepository.filterSongs(songs, query)
+        val favFiltered = if (favoritesOnly) {
+            base.filter { it.id in playerState.favoriteSongIds }
+        } else {
+            base
+        }
+        when (playerState.sortMode) {
+            SongSortMode.TITLE -> favFiltered.sortedBy { it.title.lowercase() }
+            SongSortMode.ARTIST -> favFiltered.sortedBy { it.artist.lowercase() }
+            SongSortMode.DURATION -> favFiltered.sortedByDescending { it.durationMs }
+            SongSortMode.RECENT -> favFiltered.sortedByDescending { it.dateAddedSec }
+        }
     }
 
     LazyColumn(
@@ -132,9 +161,9 @@ fun MusicPlayerTab(
             .fillMaxSize()
             .background(Obsidian950),
         contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // 1. Search & Play / YouTube Auto-Fallback Bar
+        // 1. Tech-Blue VLC Header & Search Bar
         item {
             Box(
                 modifier = Modifier
@@ -143,7 +172,7 @@ fun MusicPlayerTab(
                         brush = Brush.verticalGradient(listOf(Sapphire900, Obsidian850)),
                         shape = RoundedCornerShape(20.dp),
                     )
-                    .border(1.dp, Cyan400.copy(alpha = 0.4f), RoundedCornerShape(20.dp))
+                    .border(1.dp, Cyan400.copy(alpha = 0.5f), RoundedCornerShape(20.dp))
                     .padding(16.dp),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -151,17 +180,41 @@ fun MusicPlayerTab(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = Cyan400, modifier = Modifier.size(26.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(42.dp)
+                                .background(Obsidian800, CircleShape)
+                                .border(1.5.dp, Cyan400.copy(alpha = 0.7f), CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Rounded.GraphicEq,
+                                contentDescription = null,
+                                tint = Cyan400,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Indirimbo (Phone & YouTube)",
+                                text = "Dolphin Media Player",
                                 style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.Bold,
+                                color = Cyan400,
                             )
                             Text(
-                                text = "Andika izina ry'ururirimbo: iraruva muri phone, itarufise iraruhereza kuri YouTube.",
-                                style = MaterialTheme.typography.bodySmall,
+                                text = "VLC-style · EQ · Bass · Speed · Sleep Timer",
+                                style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        IconButton(
+                            onClick = { showVlcDeck = !showVlcDeck },
+                            modifier = Modifier.testTag("music_toggle_vlc_deck_button"),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Tune,
+                                contentDescription = "Equalizer na Settings",
+                                tint = if (showVlcDeck) Cyan400 else Sapphire400,
                             )
                         }
                     }
@@ -169,8 +222,8 @@ fun MusicPlayerTab(
                     OutlinedTextField(
                         value = query,
                         onValueChange = { query = it },
-                        label = { Text("Izina ry'ururirimbo canke umuhanzi") },
-                        placeholder = { Text("Andika ururirimbo...") },
+                        label = { Text("Rondera ururirimbo canke umuhanzi") },
+                        placeholder = { Text("Andika izina ry'ururirimbo...") },
                         singleLine = true,
                         leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = Cyan400) },
                         modifier = Modifier
@@ -189,7 +242,7 @@ fun MusicPlayerTab(
                             enabled = query.isNotBlank(),
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = Emerald500,
+                                containerColor = Sapphire400,
                                 contentColor = Obsidian950,
                             ),
                             modifier = Modifier
@@ -199,7 +252,7 @@ fun MusicPlayerTab(
                         ) {
                             Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Vuza")
+                            Text("Vuza", fontWeight = FontWeight.SemiBold)
                         }
                         OutlinedButton(
                             onClick = {
@@ -212,9 +265,9 @@ fun MusicPlayerTab(
                                 .height(48.dp)
                                 .testTag("music_youtube_button"),
                         ) {
-                            Icon(Icons.Rounded.VideoLibrary, contentDescription = null, tint = Rose400, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.VideoLibrary, contentDescription = null, tint = Cyan400, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("YouTube", color = Rose400)
+                            Text("YouTube", color = Cyan400)
                         }
                     }
 
@@ -251,36 +304,59 @@ fun MusicPlayerTab(
             }
         }
 
-        // 2. Now Playing Full Card
+        // 2. VLC-Style Now Playing Hero Card (Tech-Blue)
         playerState.currentSong?.let { song ->
+            val isFav = song.id in playerState.favoriteSongIds
             item {
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = Obsidian850,
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.5.dp, Emerald400.copy(alpha = 0.5f), RoundedCornerShape(20.dp))
+                        .background(
+                            brush = Brush.verticalGradient(listOf(Sapphire900, Obsidian850)),
+                            shape = RoundedCornerShape(22.dp),
+                        )
+                        .border(1.5.dp, Cyan400.copy(alpha = 0.65f), RoundedCornerShape(22.dp))
+                        .padding(16.dp)
                         .testTag("now_playing_card"),
                 ) {
                     Column(
-                        modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(62.dp)
-                                .background(Sapphire900, CircleShape)
-                                .border(2.dp, Cyan400.copy(alpha = 0.6f), CircleShape),
-                            contentAlignment = Alignment.Center,
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.MusicNote,
-                                contentDescription = null,
-                                tint = Cyan400,
-                                modifier = Modifier.size(30.dp),
-                            )
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = Obsidian800,
+                            ) {
+                                Text(
+                                    text = "${playerState.eqPreset} · ${playerState.playbackSpeed}x",
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Cyan400,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                )
+                            }
+                            IconButton(
+                                onClick = { onToggleFavorite(song.id) },
+                                modifier = Modifier.testTag("music_now_playing_favorite"),
+                            ) {
+                                Icon(
+                                    imageVector = if (isFav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                    contentDescription = if (isFav) "Kura muri favorites" else "Shira muri favorites",
+                                    tint = if (isFav) Cyan400 else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
+
+                        TechBlueVisualizerBars(
+                            isPlaying = playerState.isPlaying,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+
                         Text(
                             text = song.title,
                             style = MaterialTheme.typography.titleMedium,
@@ -290,10 +366,11 @@ fun MusicPlayerTab(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = song.artist,
+                            text = if (song.album.isNotBlank()) "${song.artist} · ${song.album}" else song.artist,
                             style = MaterialTheme.typography.bodySmall,
                             color = Cyan400,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
 
                         val maxDur = playerState.durationMs.coerceAtLeast(1L).toFloat()
@@ -302,11 +379,13 @@ fun MusicPlayerTab(
                             onValueChange = { onSeekTo(it.toLong()) },
                             valueRange = 0f..maxDur,
                             colors = SliderDefaults.colors(
-                                thumbColor = Emerald400,
-                                activeTrackColor = Emerald400,
+                                thumbColor = Cyan400,
+                                activeTrackColor = Cyan400,
                                 inactiveTrackColor = Obsidian800,
                             ),
-                            modifier = Modifier.fillMaxWidth().testTag("music_seek_slider"),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("music_seek_slider"),
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -316,8 +395,18 @@ fun MusicPlayerTab(
                                 text = PhoneMusicRepository.formatDuration(playerState.positionMs),
                                 fontFamily = JetBrainsMonoFontFamily,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = Cyan400,
                             )
+                            if (playerState.sleepTimerRemainingSec > 0) {
+                                val min = playerState.sleepTimerRemainingSec / 60
+                                val sec = playerState.sleepTimerRemainingSec % 60
+                                Text(
+                                    text = "Sleep ${String.format("%02d:%02d", min, sec)}",
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Sapphire400,
+                                )
+                            }
                             Text(
                                 text = PhoneMusicRepository.formatDuration(playerState.durationMs),
                                 fontFamily = JetBrainsMonoFontFamily,
@@ -331,45 +420,68 @@ fun MusicPlayerTab(
                             horizontalArrangement = Arrangement.SpaceEvenly,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            IconButton(onClick = onToggleShuffle, modifier = Modifier.testTag("music_shuffle_button")) {
+                            IconButton(
+                                onClick = onToggleShuffle,
+                                modifier = Modifier.testTag("music_shuffle_button"),
+                            ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Shuffle,
                                     contentDescription = "Shuffle",
-                                    tint = if (playerState.shuffle) Emerald400 else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    tint = if (playerState.shuffle) Cyan400 else MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            IconButton(onClick = onPrevious, modifier = Modifier.testTag("music_prev_button")) {
-                                Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous", tint = Cyan400)
+                            IconButton(
+                                onClick = onPrevious,
+                                modifier = Modifier.testTag("music_prev_button"),
+                            ) {
+                                Icon(Icons.Rounded.SkipPrevious, contentDescription = "Indirimbo ibanza", tint = Cyan400)
                             }
                             Surface(
                                 shape = CircleShape,
-                                color = Emerald500,
+                                color = Cyan400,
                                 modifier = Modifier
-                                    .size(56.dp)
+                                    .size(58.dp)
                                     .clickable { onTogglePlayPause() }
                                     .testTag("music_play_pause_button"),
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         imageVector = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                        contentDescription = if (playerState.isPlaying) "Pause" else "Play",
+                                        contentDescription = if (playerState.isPlaying) "Hagarika gato" else "Vuza",
                                         tint = Obsidian950,
-                                        modifier = Modifier.size(30.dp),
+                                        modifier = Modifier.size(32.dp),
                                     )
                                 }
                             }
-                            IconButton(onClick = onNext, modifier = Modifier.testTag("music_next_button")) {
-                                Icon(Icons.Rounded.SkipNext, contentDescription = "Next", tint = Cyan400)
+                            IconButton(
+                                onClick = onNext,
+                                modifier = Modifier.testTag("music_next_button"),
+                            ) {
+                                Icon(Icons.Rounded.SkipNext, contentDescription = "Indirimbo ikurikira", tint = Cyan400)
                             }
-                            IconButton(onClick = onToggleRepeatOne, modifier = Modifier.testTag("music_repeat_button")) {
+                            IconButton(
+                                onClick = onToggleRepeatOne,
+                                modifier = Modifier.testTag("music_repeat_button"),
+                            ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.RepeatOne,
-                                    contentDescription = "Repeat",
-                                    tint = if (playerState.repeatOne) Emerald400 else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    imageVector = if (playerState.repeatMode == RepeatMode.ONE) {
+                                        Icons.Rounded.RepeatOne
+                                    } else {
+                                        Icons.Rounded.Repeat
+                                    },
+                                    contentDescription = "Repeat: ${playerState.repeatMode.name}",
+                                    tint = if (playerState.repeatMode == RepeatMode.OFF) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    } else {
+                                        Cyan400
+                                    },
                                 )
                             }
-                            IconButton(onClick = onStop, modifier = Modifier.testTag("music_stop_button")) {
-                                Icon(Icons.Rounded.Stop, contentDescription = "Stop", tint = Rose400)
+                            IconButton(
+                                onClick = onStop,
+                                modifier = Modifier.testTag("music_stop_button"),
+                            ) {
+                                Icon(Icons.Rounded.Stop, contentDescription = "Hagarika", tint = Rose400)
                             }
                         }
                     }
@@ -377,14 +489,81 @@ fun MusicPlayerTab(
             }
         }
 
-        // 3. Permission / Manual Audio Picker Card
+        // 3. Quick Audio FX Toggle Strip + Expandable VLC Deck
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = showVlcDeck,
+                        onClick = { showVlcDeck = !showVlcDeck },
+                        leadingIcon = {
+                            Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                        },
+                        label = {
+                            Text("EQ: ${playerState.eqPreset} · ${playerState.playbackSpeed}x")
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = Sapphire900,
+                            selectedLabelColor = Cyan400,
+                        ),
+                        modifier = Modifier.testTag("music_fx_chip"),
+                    )
+                    FilterChip(
+                        selected = favoritesOnly,
+                        onClick = { favoritesOnly = !favoritesOnly },
+                        leadingIcon = {
+                            Icon(
+                                if (favoritesOnly) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                        label = { Text("Favorites (${playerState.favoriteSongIds.size})") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = Sapphire900,
+                            selectedLabelColor = Cyan400,
+                        ),
+                        modifier = Modifier.testTag("music_favorites_filter_chip"),
+                    )
+                    SongSortMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = playerState.sortMode == mode,
+                            onClick = { onSetSortMode(mode) },
+                            label = { Text(mode.label) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = Sapphire900,
+                                selectedLabelColor = Cyan400,
+                            ),
+                            modifier = Modifier.testTag("music_sort_${mode.name.lowercase()}"),
+                        )
+                    }
+                }
+
+                AnimatedVisibility(visible = showVlcDeck) {
+                    MusicPlayerVlcControlsDeck(
+                        playerState = playerState,
+                        onSelectSpeed = onSetSpeed,
+                        onSelectEqPreset = onSetEqPreset,
+                        onBassBoostChange = onSetBassBoost,
+                        onSelectSleepMinutes = onSetSleepTimer,
+                    )
+                }
+            }
+        }
+
+        // 4. Library Header & Permission / File Picker
         item {
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = Obsidian850,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp)),
+                    .border(1.dp, Sapphire400.copy(alpha = 0.28f), RoundedCornerShape(16.dp)),
             ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
@@ -396,12 +575,15 @@ fun MusicPlayerTab(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            text = if (hasPermission) "Indirimbo ziri muri Phone (${filteredSongs.size})" else "Uburenganzira bw'indirimbo",
+                            text = if (hasPermission) "Indirimbo za Phone (${displaySongs.size})" else "Uburenganzira bw'indirimbo",
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         if (hasPermission) {
-                            IconButton(onClick = onRefreshSongs, modifier = Modifier.testTag("refresh_songs_button")) {
+                            IconButton(
+                                onClick = onRefreshSongs,
+                                modifier = Modifier.testTag("refresh_songs_button"),
+                            ) {
                                 if (songsLoading) {
                                     CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Cyan400)
                                 } else {
@@ -441,17 +623,17 @@ fun MusicPlayerTab(
                                 .height(48.dp)
                                 .testTag("pick_audio_file_button"),
                         ) {
-                            Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = Cyan400, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Tora Indirimbo")
+                            Text("Tora Indirimbo", color = Cyan400)
                         }
                     }
                 }
             }
         }
 
-        // 4. Phone Song Library List
-        if (hasPermission && filteredSongs.isEmpty() && !songsLoading) {
+        // 5. Phone Song Library List (Tech-Blue)
+        if (hasPermission && displaySongs.isEmpty() && !songsLoading) {
             item {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
@@ -459,10 +641,10 @@ fun MusicPlayerTab(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        text = if (query.isNotBlank()) {
-                            "\"$query\" ntiyabonetse muri phone. Fyonda YouTube hejuru kugira uyironke."
-                        } else {
-                            "Nta ndirimbo zibonetse muri phone yawe."
+                        text = when {
+                            favoritesOnly -> "Nta ndirimbo ziri muri Favorites. Fyonda umutima ku ndirimbo ukunda."
+                            query.isNotBlank() -> "\"$query\" ntiyabonetse muri phone. Fyonda YouTube hejuru kugira uyironke."
+                            else -> "Nta ndirimbo zibonetse muri phone yawe."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -471,8 +653,9 @@ fun MusicPlayerTab(
                 }
             }
         } else {
-            items(filteredSongs.take(120), key = { it.id }) { song ->
+            items(displaySongs.take(150), key = { it.id }) { song ->
                 val isCurrent = playerState.currentSong?.id == song.id
+                val isFav = song.id in playerState.favoriteSongIds
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = if (isCurrent) Sapphire900 else Obsidian850,
@@ -480,27 +663,36 @@ fun MusicPlayerTab(
                         .fillMaxWidth()
                         .border(
                             1.dp,
-                            if (isCurrent) Emerald400 else MaterialTheme.colorScheme.outlineVariant,
+                            if (isCurrent) Cyan400 else MaterialTheme.colorScheme.outlineVariant,
                             RoundedCornerShape(12.dp),
                         )
-                        .clickable { onPlaySong(song, filteredSongs) }
+                        .clickable { onPlaySong(song, displaySongs) }
                         .testTag("song_row_${song.id}"),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier.padding(start = 12.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Box(
                             modifier = Modifier
                                 .size(38.dp)
-                                .background(Obsidian800, RoundedCornerShape(10.dp)),
+                                .background(Obsidian800, RoundedCornerShape(10.dp))
+                                .border(
+                                    1.dp,
+                                    if (isCurrent) Cyan400.copy(alpha = 0.7f) else Sapphire400.copy(alpha = 0.25f),
+                                    RoundedCornerShape(10.dp),
+                                ),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                imageVector = if (isCurrent && playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.MusicNote,
+                                imageVector = if (isCurrent && playerState.isPlaying) {
+                                    Icons.Rounded.GraphicEq
+                                } else {
+                                    Icons.Rounded.MusicNote
+                                },
                                 contentDescription = null,
-                                tint = if (isCurrent) Emerald400 else Cyan400,
+                                tint = if (isCurrent) Cyan400 else Sapphire400,
                                 modifier = Modifier.size(20.dp),
                             )
                         }
@@ -508,7 +700,7 @@ fun MusicPlayerTab(
                             Text(
                                 text = song.title,
                                 style = MaterialTheme.typography.labelLarge,
-                                color = if (isCurrent) Emerald400 else MaterialTheme.colorScheme.onSurface,
+                                color = if (isCurrent) Cyan400 else MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -524,8 +716,19 @@ fun MusicPlayerTab(
                             text = PhoneMusicRepository.formatDuration(song.durationMs),
                             fontFamily = JetBrainsMonoFontFamily,
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (isCurrent) Cyan400 else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        IconButton(
+                            onClick = { onToggleFavorite(song.id) },
+                            modifier = Modifier.testTag("song_fav_${song.id}"),
+                        ) {
+                            Icon(
+                                imageVector = if (isFav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                contentDescription = "Favorite",
+                                tint = if (isFav) Cyan400 else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
                 }
             }

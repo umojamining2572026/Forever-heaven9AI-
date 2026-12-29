@@ -56,6 +56,15 @@ object DolphinNotificationStore {
     private val _overlayRunning = MutableStateFlow(false)
     val overlayRunning: StateFlow<Boolean> = _overlayRunning.asStateFlow()
 
+    private val _lastAutoReplyDiagnostic = MutableStateFlow("Ntarakira ubutumwa bushasha kuva app ifunguwe.")
+    val lastAutoReplyDiagnostic: StateFlow<String> = _lastAutoReplyDiagnostic.asStateFlow()
+
+    private val _lastIncomingSummary = MutableStateFlow("")
+    val lastIncomingSummary: StateFlow<String> = _lastIncomingSummary.asStateFlow()
+
+    private val _activeReplyHandlesCount = MutableStateFlow(0)
+    val activeReplyHandlesCount: StateFlow<Int> = _activeReplyHandlesCount.asStateFlow()
+
     private const val TAG = "DolphinNotifStore"
     private val replyHandles = ConcurrentHashMap<String, ReplyActionHandle>()
     private val replyHandlesByContact = ConcurrentHashMap<String, ReplyActionHandle>()
@@ -67,10 +76,26 @@ object DolphinNotificationStore {
 
     fun setListenerConnected(connected: Boolean) {
         _listenerConnected.value = connected
+        setAutoReplyDiagnostic(
+            if (connected) "Notification Listener irahuza neza — irindiriye ubutumwa."
+            else "Notification Listener yavuyeko — fyonda Rebind canke Emera Notification Access."
+        )
     }
 
     fun setOverlayRunning(running: Boolean) {
         _overlayRunning.value = running
+    }
+
+    fun setAutoReplyDiagnostic(message: String) {
+        _lastAutoReplyDiagnostic.value = message.take(220)
+    }
+
+    fun setLastIncomingSummary(summary: String) {
+        _lastIncomingSummary.value = summary.take(180)
+    }
+
+    private fun refreshHandleCount() {
+        _activeReplyHandlesCount.value = replyHandlesByContact.size.coerceAtLeast(replyHandles.size)
     }
 
     fun hydrate(context: Context) {
@@ -115,6 +140,7 @@ object DolphinNotificationStore {
         if (replyHandle != null) {
             replyHandles[item.id] = replyHandle
             replyHandlesByContact[pKey] = replyHandle
+            refreshHandleCount()
         } else {
             replyHandlesByContact[pKey]?.let { cached ->
                 replyHandles[item.id] = cached
@@ -159,6 +185,10 @@ object DolphinNotificationStore {
         }
         lastIncomingByContact[key] = clean to now
         return false
+    }
+
+    fun clearDuplicateIncoming(appKey: String, senderTitle: String) {
+        lastIncomingByContact.remove(contactKey(appKey, senderTitle))
     }
 
     fun tryBeginAutoReply(appKey: String, senderTitle: String): Boolean {
@@ -394,12 +424,18 @@ object DolphinNotificationStore {
         autoReplied: Boolean = false,
     ): Boolean {
         val clean = replyText.trim()
-        if (clean.isEmpty()) return false
+        if (clean.isEmpty()) {
+            setAutoReplyDiagnostic("Igisubizo cari kigaragara — ntaco nohereje.")
+            return false
+        }
         val item = _notifications.value.firstOrNull { it.id == notificationId }
-        val handle = replyHandles[notificationId]
-            ?: item?.let { replyHandlesByContact[pkgContactKey(it.packageName, it.senderTitle)] }
+        // Always prefer the freshest contact handle so updated WhatsApp/Messenger notifications don't fail
+        val handle = item?.let { replyHandlesByContact[pkgContactKey(it.packageName, it.senderTitle)] }
+            ?: replyHandles[notificationId]
             ?: run {
-                Log.w(TAG, "sendDirectReply: no reply handle for $notificationId")
+                val msg = "Nta RemoteInput handle ibonetse kuri ${item?.senderTitle ?: notificationId}."
+                Log.w(TAG, "sendDirectReply: $msg")
+                setAutoReplyDiagnostic(msg)
                 return false
             }
 
@@ -416,15 +452,28 @@ object DolphinNotificationStore {
             if (item != null) {
                 lastSentReplyByContact[contactKey(item.appKey, item.senderTitle)] =
                     clean to System.currentTimeMillis()
+                setAutoReplyDiagnostic("Yasubije ${item.senderTitle} (${item.appLabel}): \"${clean.take(60)}\"")
+            } else {
+                setAutoReplyDiagnostic("Igisubizo carungitswe neza!")
             }
             recordReplySent(context, notificationId, clean, autoReplied)
             Log.i(TAG, "sendDirectReply succeeded for $notificationId (auto=$autoReplied)")
             true
         }.onFailure { err ->
-            Log.w(TAG, "sendDirectReply failed for $notificationId", err)
+            val reason = when (err) {
+                is PendingIntent.CanceledException -> "PendingIntent yararenze igihe kuri ${item?.appLabel ?: "app"} — rindira ubutumwa bushasha."
+                is SecurityException -> "SecurityException: ${item?.appLabel ?: "app"} yanze RemoteInput."
+                else -> "Ikosa ryo gusubiza (${err.javaClass.simpleName}): ${err.localizedMessage.orEmpty()}"
+            }
+            Log.w(TAG, "sendDirectReply failed for $notificationId: $reason", err)
+            setAutoReplyDiagnostic(reason)
+            if (item != null) {
+                clearDuplicateIncoming(item.appKey, item.senderTitle)
+            }
             if (err is PendingIntent.CanceledException && item != null) {
                 replyHandles.remove(notificationId)
                 replyHandlesByContact.remove(pkgContactKey(item.packageName, item.senderTitle))
+                refreshHandleCount()
             }
         }.getOrDefault(false)
     }
@@ -477,10 +526,13 @@ object DolphinNotificationStore {
     fun clearAll(context: Context) {
         replyHandles.clear()
         replyHandlesByContact.clear()
+        refreshHandleCount()
         lastSentReplyByContact.clear()
         lastIncomingByContact.clear()
         pendingFollowUpBySender.clear()
         _notifications.value = emptyList()
+        _lastIncomingSummary.value = ""
+        setAutoReplyDiagnostic("Amateka yasibwe — irindiriye ubutumwa bushasha.")
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().remove(KEY_ITEMS).apply()
     }
 

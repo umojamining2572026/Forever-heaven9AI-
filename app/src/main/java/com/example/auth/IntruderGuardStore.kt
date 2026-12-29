@@ -60,6 +60,10 @@ object IntruderGuardStore {
     private const val KEY_EMERGENCY_STOP = "emergency_stop_active"
     private const val KEY_AUTO_LOCK_5MIN = "auto_lock_5min_enabled"
     private const val KEY_FACE_LOCK_ENABLED = "face_lock_enabled"
+    private const val KEY_ANTI_THEFT_MODE = "anti_theft_mode_enabled"
+    private const val KEY_ANTI_THEFT_ALARM = "anti_theft_alarm_enabled"
+    private const val KEY_ANTI_THEFT_THRESHOLD = "anti_theft_threshold"
+    private const val KEY_EMERGENCY_CONTACT_PHONE = "emergency_contact_phone"
     private const val KEY_FAILED_COUNT = "failed_count"
     private const val KEY_EVENTS_JSON = "events_json"
     private const val KEY_TRUSTED_USERS_JSON = "trusted_users_json"
@@ -122,6 +126,52 @@ object IntruderGuardStore {
 
     fun setFaceLockEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_FACE_LOCK_ENABLED, enabled).apply()
+    }
+
+    fun isAntiTheftModeEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_ANTI_THEFT_MODE, false)
+
+    fun setAntiTheftModeEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_ANTI_THEFT_MODE, enabled).apply()
+    }
+
+    fun isAntiTheftAlarmEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_ANTI_THEFT_ALARM, true)
+
+    fun setAntiTheftAlarmEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_ANTI_THEFT_ALARM, enabled).apply()
+    }
+
+    fun getAntiTheftThreshold(context: Context): Int =
+        prefs(context).getInt(KEY_ANTI_THEFT_THRESHOLD, 2).coerceIn(1, 5)
+
+    fun setAntiTheftThreshold(context: Context, threshold: Int) {
+        prefs(context).edit().putInt(KEY_ANTI_THEFT_THRESHOLD, threshold.coerceIn(1, 5)).apply()
+    }
+
+    fun getEmergencyContactPhone(context: Context): String =
+        prefs(context).getString(KEY_EMERGENCY_CONTACT_PHONE, "").orEmpty().trim()
+
+    fun setEmergencyContactPhone(context: Context, phone: String) {
+        val clean = phone.trim().replace(Regex("[^+0-9]"), "").take(20)
+        prefs(context).edit().putString(KEY_EMERGENCY_CONTACT_PHONE, clean).apply()
+    }
+
+    /**
+     * Builds an authorized SMS composer intent so the owner explicitly confirms sending
+     * an emergency theft alert (never sends covert background SMS).
+     */
+    fun buildEmergencySmsIntent(context: Context, phone: String, attempts: Int): Intent? {
+        val cleanPhone = phone.trim().replace(Regex("[^+0-9]"), "")
+        if (cleanPhone.isBlank()) return null
+        val message = "ALERT · Dolphin AI Anti-Theft: Someone tried to unlock my phone ($attempts failed attempt(s)). Please contact me immediately."
+        return Intent(Intent.ACTION_SENDTO).apply {
+            data = android.net.Uri.parse("smsto:$cleanPhone")
+            putExtra("sms_body", message)
+            if (context !is android.app.Activity) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
     }
 
     fun getFailedCount(context: Context): Int =
@@ -461,6 +511,59 @@ object IntruderGuardStore {
 
         return runCatching {
             context.getSystemService(NotificationManager::class.java)?.notify(NOTIF_ID + 1, notif)
+            true
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Posts an urgent Anti-Theft alarm notification with a direct Stop Alarm action button.
+     */
+    fun postAlarmNotification(context: Context, attempts: Int): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = context.getSystemService(NotificationManager::class.java)
+            nm?.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_ID,
+                    "Umutekano wa Telefone (Alerts)",
+                    NotificationManager.IMPORTANCE_HIGH,
+                )
+            )
+        }
+        val canPost = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        if (!canPost) return false
+
+        val stopIntent = Intent(context, AntiTheftAlarmReceiver::class.java).apply {
+            action = AntiTheftAlarmManager.ACTION_STOP_ALARM
+        }
+        val stopPi = PendingIntent.getBroadcast(
+            context,
+            102,
+            stopIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val openPi = PendingIntent.getActivity(
+            context,
+            103,
+            Intent(context, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val notif = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification_fh)
+            .setContentTitle("ANTI-THEFT ALARM · Dolphin AI")
+            .setContentText("Suspicious unlock detected ($attempts failed attempt(s)). Tap Stop Alarm to silence.")
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(true)
+            .setContentIntent(openPi)
+            .addAction(R.drawable.ic_notification_fh, "Stop Alarm", stopPi)
+            .build()
+
+        return runCatching {
+            context.getSystemService(NotificationManager::class.java)?.notify(NOTIF_ID + 2, notif)
             true
         }.getOrDefault(false)
     }

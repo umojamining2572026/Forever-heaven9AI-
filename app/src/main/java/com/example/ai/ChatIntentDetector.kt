@@ -157,10 +157,10 @@ object ChatIntentDetector {
         if (skipHints.any { low.contains(it) }) return null
         if (Regex("""^[0-9+\-*/().\s=]+$""").matches(text)) return null
 
-        // Clean common question prefixes across Kirundi, English, French, Swahili
+        // Clean common question, history, and story prefixes across Kirundi, English, French, Swahili
         val cleaned = text
             .replace(
-                Regex("""(?i)\b(ni\s+iki|niki|mbwira|sobanura|nsobanurira|nyereka|ni\s+ande|ni\s+hehe|what\s+is|who\s+is|where\s+is|tell\s+me\s+about|explain|show\s+me|c'est\s+quoi|qui\s+est|parle[- ]moi\s+de|explique|ni\s+nini|nieleze|eleza|kuhusu|about|kuri|ibijyanye\s+na|iby'|ibya|vy'|vya|ya|y'|wa|w')\b"""),
+                Regex("""(?i)\b(ni\s+iki|niki|mbwira|sobanura|nsobanurira|nyereka|ni\s+ande|ni\s+hehe|amateka|inkuru|ubuzima|ibyerekeye|ijanye|ajanye|namafoto|n'?amafoto|amafoto|ifoto|ishiramo|ushiramwo|hamwe|arikumwe|what\s+is|who\s+is|where\s+is|tell\s+me\s+about|explain|show\s+me|history\s+of|story\s+of|biography\s+of|with\s+photos?|with\s+images?|c'est\s+quoi|qui\s+est|parle[- ]moi\s+de|explique|histoire\s+de|histoire\s+d'|vie\s+de|biographie\s+de|avec\s+photos?|ni\s+nini|nieleze|eleza|historia\s+ya|hadithi\s+ya|maisha\s+ya|kuhusu|about|kuri|ibijyanye\s+na|iby'|ibya|vy'|vya|y'|bwa|bya|wa|w'|ya|yo|la|le|les|de|du|des)\b"""),
                 " "
             )
             .replace(Regex("""[?!.,;:"'()]+"""), " ")

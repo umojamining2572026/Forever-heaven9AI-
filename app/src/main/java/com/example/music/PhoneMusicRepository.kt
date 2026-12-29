@@ -21,6 +21,7 @@ data class PhoneSong(
     val album: String,
     val durationMs: Long,
     val contentUri: Uri,
+    val dateAddedSec: Long = 0L,
 )
 
 object PhoneMusicRepository {
@@ -46,6 +47,7 @@ object PhoneMusicRepository {
             MediaStore.Audio.Media.ALBUM,
             MediaStore.Audio.Media.DURATION,
             MediaStore.Audio.Media.DISPLAY_NAME,
+            MediaStore.Audio.Media.DATE_ADDED,
         )
         val selection = "${MediaStore.Audio.Media.DURATION} >= ?"
         val selectionArgs = arrayOf("3000")
@@ -65,6 +67,7 @@ object PhoneMusicRepository {
                 val albumCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
                 val durCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
                 val displayCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
+                val dateCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
 
                 while (cursor.moveToNext()) {
                     val id = cursor.getLong(idCol)
@@ -77,6 +80,7 @@ object PhoneMusicRepository {
                     val artist = if (rawArtist.isBlank() || rawArtist == "<unknown>") "Umuhanzi atazwi" else rawArtist
                     val album = cursor.getString(albumCol).orEmpty().trim()
                     val durationMs = cursor.getLong(durCol).coerceAtLeast(0L)
+                    val dateAddedSec = if (dateCol >= 0) cursor.getLong(dateCol).coerceAtLeast(0L) else 0L
                     val uri = ContentUris.withAppendedId(
                         MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
                         id,
@@ -89,6 +93,7 @@ object PhoneMusicRepository {
                             album = album,
                             durationMs = durationMs,
                             contentUri = uri,
+                            dateAddedSec = dateAddedSec,
                         )
                     )
                 }

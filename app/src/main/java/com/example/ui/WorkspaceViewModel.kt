@@ -864,18 +864,19 @@ class WorkspaceViewModel(
                     autoModelRouting = settingsSnap.autoModelRouting,
                     streamingEnabled = settingsSnap.streamingEnabled,
                 )
-                val photos = if (result.webImages.isNotEmpty()) {
-                    result.webImages
+                val photos = if (result.webImages.size >= 3) {
+                    result.webImages.take(4)
                 } else if (visualQuery != null) {
-                    runCatching {
+                    val fetched = runCatching {
                         newsMediaClient.fetchRelatedPhotos(
                             query = visualQuery,
                             preferredLanguage = appSettings.value.appLanguage,
-                            limit = 3,
+                            limit = 4,
                         )
                     }.getOrDefault(emptyList())
+                    (result.webImages + fetched).distinctBy { it.imageUrl }.take(4)
                 } else {
-                    emptyList()
+                    result.webImages
                 }
                 val mergedBlocks = if (photos.isNotEmpty()) {
                     val mediaBlock = RichMediaPayload(images = photos).toCodeBlockMap()
@@ -2096,7 +2097,31 @@ class WorkspaceViewModel(
     }
 
     fun toggleMusicRepeatOne() {
-        musicPlayer.toggleRepeatOne()
+        musicPlayer.cycleRepeatMode()
+    }
+
+    fun setMusicPlaybackSpeed(speed: Float) {
+        musicPlayer.setPlaybackSpeed(speed)
+    }
+
+    fun setMusicEqPreset(preset: String) {
+        musicPlayer.setEqPreset(preset)
+    }
+
+    fun setMusicBassBoost(percent: Int) {
+        musicPlayer.setBassBoostPercent(percent)
+    }
+
+    fun setMusicSleepTimer(minutes: Int) {
+        musicPlayer.setSleepTimerMinutes(minutes)
+    }
+
+    fun toggleMusicFavorite(songId: Long) {
+        musicPlayer.toggleFavorite(songId)
+    }
+
+    fun setMusicSortMode(mode: com.example.music.SongSortMode) {
+        musicPlayer.setSortMode(mode)
     }
 
     fun stopMusic() {

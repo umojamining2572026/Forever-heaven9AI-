@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -53,6 +54,7 @@ import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Mic
@@ -104,6 +106,7 @@ import com.example.ai.AiImageGenerator
 import com.example.ai.GeneratedImageAspect
 import com.example.ai.RICH_MEDIA_BLOCK_LANGUAGE
 import com.example.ai.RichMediaPayload
+import com.example.ai.WebPhotoItem
 import java.io.File
 import java.util.Locale
 import com.example.data.AgentModelOption
@@ -160,7 +163,9 @@ fun ConsoleTab(
     var imageMode by remember { mutableStateOf(false) }
     var selectedAspect by remember { mutableStateOf(defaultImageAspect) }
     var previewImagePath by remember { mutableStateOf<String?>(null) }
+    var previewWebPhoto by remember { mutableStateOf<WebPhotoItem?>(null) }
     var modelMenuExpanded by remember { mutableStateOf(false) }
+    var historyMenuExpanded by remember { mutableStateOf(false) }
     var speakingMessageId by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
 
@@ -228,12 +233,12 @@ fun ConsoleTab(
             .fillMaxSize()
             .imePadding()
     ) {
-        // Session bar + model selector
+        // Compact single-row ChatGPT-style session header
         Surface(
             color = Obsidian900,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Column(modifier = Modifier.padding(top = 8.dp, bottom = 10.dp)) {
+            Column(modifier = Modifier.padding(vertical = 6.dp)) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -315,6 +320,45 @@ fun ConsoleTab(
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (conversations.isNotEmpty()) {
+                            Box {
+                                IconButton(
+                                    onClick = { historyMenuExpanded = true },
+                                    modifier = Modifier.testTag("chat_history_menu_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.History,
+                                        contentDescription = "Chat history",
+                                        tint = Cyan400,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = historyMenuExpanded,
+                                    onDismissRequest = { historyMenuExpanded = false },
+                                    modifier = Modifier.background(Obsidian850),
+                                ) {
+                                    conversations.take(15).forEach { conv ->
+                                        val selected = conv.id == activeConversationId
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = conv.title.ifBlank { "Session" },
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    color = if (selected) Cyan400 else MaterialTheme.colorScheme.onSurface,
+                                                    modifier = Modifier.widthIn(max = 220.dp),
+                                                )
+                                            },
+                                            onClick = {
+                                                onSelectConversation(conv.id)
+                                                historyMenuExpanded = false
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         if (activeConversationId != null) {
                             IconButton(
                                 onClick = { onDeleteConversation(activeConversationId) },
@@ -354,45 +398,6 @@ fun ConsoleTab(
                                     color = MaterialTheme.colorScheme.onPrimary,
                                 )
                             }
-                        }
-                    }
-                }
-
-                if (conversations.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        conversations.forEach { conv ->
-                            val selected = conv.id == activeConversationId
-                            FilterChip(
-                                selected = selected,
-                                onClick = { onSelectConversation(conv.id) },
-                                label = {
-                                    Text(
-                                        text = conv.title.ifBlank { "Session" },
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.widthIn(max = 160.dp),
-                                    )
-                                },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = Sapphire900,
-                                    selectedLabelColor = Sapphire400,
-                                    containerColor = Obsidian850,
-                                    labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                ),
-                                border = FilterChipDefaults.filterChipBorder(
-                                    enabled = true,
-                                    selected = selected,
-                                    borderColor = MaterialTheme.colorScheme.outlineVariant,
-                                    selectedBorderColor = Sapphire400.copy(alpha = 0.5f),
-                                ),
-                            )
                         }
                     }
                 }
@@ -471,6 +476,7 @@ fun ConsoleTab(
                                     }
                                 },
                                 onPreviewImage = { path -> previewImagePath = path },
+                                onPreviewWebPhoto = { photo -> previewWebPhoto = photo },
                                 onSaveImage = { path -> onSaveImageToGallery(path) },
                                 onShareImage = { path, caption ->
                                     AiImageGenerator.shareImage(context, path, caption)
@@ -499,18 +505,30 @@ fun ConsoleTab(
             }
         }
 
-        // Bottom composer with Photo Vision, Voice Input, Public Web Search & Send
+        // Full-screen ChatGPT-style bottom composer anchored flush to the bottom edge
         Surface(
-            color = Obsidian900,
-            tonalElevation = 2.dp,
+            color = Obsidian950,
             modifier = Modifier
                 .fillMaxWidth()
-                .border(
-                    width = 1.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                ),
+                .navigationBarsPadding(),
         ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(26.dp),
+                    color = Obsidian850,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(
+                            width = 1.dp,
+                            color = if (imageMode) Cyan400.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+                            shape = RoundedCornerShape(26.dp),
+                        ),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
                 val hasAttachment = attachedImageUri != null || !editSourceFilePath.isNullOrBlank()
                 if (hasAttachment) {
                     Row(
@@ -749,21 +767,21 @@ fun ConsoleTab(
                                     imageMode && hasAttachment -> "Vuga ico ushaka guhindura kuri iyi foto..."
                                     imageMode -> "Sobanura ifoto ushaka ko AI igukorera..."
                                     hasAttachment -> "Baza AI ibijanye n'iyi foto..."
-                                    isOnline -> "Baza AI canke uvuge..."
+                                    isOnline -> "Baza Dolphin AI..."
                                     else -> "Offline: ubutumwa burabikwa..."
                                 },
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = MaterialTheme.typography.bodyLarge,
                             )
                         },
-                        maxLines = 4,
+                        maxLines = 5,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                         keyboardActions = KeyboardActions(onSend = { submitPrompt() }),
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(20.dp),
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = if (imageMode) Cyan400 else Sapphire400,
-                            unfocusedBorderColor = if (imageMode) Cyan400.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outlineVariant,
-                            focusedContainerColor = Obsidian950,
-                            unfocusedContainerColor = Obsidian950,
+                            focusedBorderColor = if (imageMode) Cyan400 else androidx.compose.ui.graphics.Color.Transparent,
+                            unfocusedBorderColor = androidx.compose.ui.graphics.Color.Transparent,
+                            focusedContainerColor = Obsidian850,
+                            unfocusedContainerColor = Obsidian850,
                         ),
                         modifier = Modifier
                             .weight(1f)
@@ -771,14 +789,14 @@ fun ConsoleTab(
                     )
 
                     Surface(
-                        shape = RoundedCornerShape(16.dp),
+                        shape = CircleShape,
                         color = when {
                             !canSend -> Obsidian800
                             imageMode -> Cyan400
                             else -> Sapphire500
                         },
                         modifier = Modifier
-                            .size(52.dp)
+                            .size(48.dp)
                             .clickable(enabled = canSend) { submitPrompt() }
                             .testTag("console_send_button"),
                     ) {
@@ -791,9 +809,11 @@ fun ConsoleTab(
                                     imageMode -> Obsidian950
                                     else -> MaterialTheme.colorScheme.onPrimary
                                 },
-                                modifier = Modifier.size(22.dp),
+                                modifier = Modifier.size(20.dp),
                             )
                         }
+                    }
+                }
                     }
                 }
             }
@@ -812,6 +832,13 @@ fun ConsoleTab(
                 attachedImageUri = null
                 editSourceFilePath = path
             },
+        )
+    }
+
+    previewWebPhoto?.let { photo ->
+        FullScreenWebPhotoDialog(
+            photo = photo,
+            onDismiss = { previewWebPhoto = null },
         )
     }
 }
@@ -917,6 +944,7 @@ private fun AiMessageBubble(
     isSpeaking: Boolean = false,
     onToggleSpeak: () -> Unit = {},
     onPreviewImage: (String) -> Unit = {},
+    onPreviewWebPhoto: (WebPhotoItem) -> Unit = {},
     onSaveImage: (String) -> Unit = {},
     onShareImage: (String, String) -> Unit = { _, _ -> },
     onEditImage: (String) -> Unit = {},
@@ -924,6 +952,9 @@ private fun AiMessageBubble(
     val isUser = message.role == "user"
     val isError = message.status == "error"
     val context = LocalContext.current
+    val richMedia = remember(message.codeBlocks) {
+        RichMediaPayload.fromCodeBlocks(message.codeBlocks)
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -931,41 +962,56 @@ private fun AiMessageBubble(
     ) {
         Surface(
             shape = RoundedCornerShape(
-                topStart = 18.dp,
-                topEnd = 18.dp,
-                bottomStart = if (isUser) 18.dp else 4.dp,
-                bottomEnd = if (isUser) 4.dp else 18.dp,
+                topStart = if (isUser) 20.dp else 4.dp,
+                topEnd = if (isUser) 20.dp else 4.dp,
+                bottomStart = if (isUser) 20.dp else 4.dp,
+                bottomEnd = if (isUser) 6.dp else 4.dp,
             ),
             color = when {
                 isError -> Rose900
                 isUser -> Sapphire900
-                else -> Obsidian850
+                else -> Obsidian950
             },
             modifier = Modifier
-                .widthIn(max = 560.dp)
+                .then(
+                    if (isUser) Modifier.widthIn(max = 320.dp)
+                    else Modifier.fillMaxWidth()
+                )
                 .border(
-                    width = 1.dp,
+                    width = if (isUser || isError) 1.dp else 0.dp,
                     color = when {
                         isError -> Rose400.copy(alpha = 0.45f)
                         isUser -> Sapphire500.copy(alpha = 0.45f)
-                        else -> MaterialTheme.colorScheme.outlineVariant
+                        else -> androidx.compose.ui.graphics.Color.Transparent
                     },
                     shape = RoundedCornerShape(
-                        topStart = 18.dp,
-                        topEnd = 18.dp,
-                        bottomStart = if (isUser) 18.dp else 4.dp,
-                        bottomEnd = if (isUser) 4.dp else 18.dp,
+                        topStart = if (isUser) 20.dp else 4.dp,
+                        topEnd = if (isUser) 20.dp else 4.dp,
+                        bottomStart = if (isUser) 20.dp else 4.dp,
+                        bottomEnd = if (isUser) 6.dp else 4.dp,
                     ),
                 ),
         ) {
-            Column(modifier = Modifier.padding(14.dp)) {
+            Column(modifier = Modifier.padding(horizontal = if (isUser) 14.dp else 2.dp, vertical = if (isUser) 10.dp else 6.dp)) {
                 if (!isUser && message.model.isNotBlank()) {
-                    Text(
-                        text = AgentModelOption.fromId(message.model).label,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Cyan400,
-                        modifier = Modifier.padding(bottom = 6.dp),
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = Cyan400,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Text(
+                            text = AgentModelOption.fromId(message.model).label,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Cyan400,
+                        )
+                    }
                 }
 
                 val generatedImageFile = remember(message.mediaPath) {
@@ -1015,11 +1061,21 @@ private fun AiMessageBubble(
                     Spacer(modifier = Modifier.height(8.dp))
                 }
 
-                Text(
-                    text = message.text,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = if (isError) Rose400 else MaterialTheme.colorScheme.onSurface,
-                )
+                if (!isUser && richMedia != null && richMedia.images.isNotEmpty()) {
+                    InlineStoryWithPhotos(
+                        text = message.text,
+                        photos = richMedia.images,
+                        textColor = if (isError) Rose400 else MaterialTheme.colorScheme.onSurface,
+                        messageId = message.id,
+                        onOpenPhoto = onPreviewWebPhoto,
+                    )
+                } else {
+                    Text(
+                        text = message.text,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = if (isError) Rose400 else MaterialTheme.colorScheme.onSurface,
+                    )
+                }
 
                 // Tool call trace badges
                 if (message.toolCalls.isNotEmpty()) {
@@ -1062,14 +1118,13 @@ private fun AiMessageBubble(
                     }
                 }
 
-                val richMedia = remember(message.codeBlocks) {
-                    RichMediaPayload.fromCodeBlocks(message.codeBlocks)
-                }
-                if (richMedia != null) {
+                if (richMedia != null && (richMedia.articles.isNotEmpty() || richMedia.videoSearchUrl.isNotBlank() || (isUser && richMedia.images.isNotEmpty()))) {
                     Spacer(modifier = Modifier.height(10.dp))
                     RichMediaBubbleSection(
                         media = richMedia,
                         messageId = message.id,
+                        includePhotos = isUser,
+                        onOpenPhoto = onPreviewWebPhoto,
                     )
                 }
 

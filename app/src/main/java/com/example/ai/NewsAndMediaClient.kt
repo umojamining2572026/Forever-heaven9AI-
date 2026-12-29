@@ -390,10 +390,16 @@ class NewsAndMediaClient(
     }
 
     private fun fetchDirectPhotos(query: String, preferredLanguage: String, limit: Int): List<WebPhotoItem> {
-        val langHost = if (preferredLanguage.lowercase() == "fr") "fr.wikipedia.org" else "en.wikipedia.org"
-        val results = queryWikipediaPhotos(langHost, query, limit)
-        if (results.isNotEmpty() || langHost == "en.wikipedia.org") return results
-        return queryWikipediaPhotos("en.wikipedia.org", query, limit)
+        val primaryHost = if (preferredLanguage.lowercase(Locale.ROOT) == "fr") "fr.wikipedia.org" else "en.wikipedia.org"
+        val primary = queryWikipediaPhotos(primaryHost, query, limit)
+        val merged = primary.toMutableList()
+        if (merged.size < limit && primaryHost != "en.wikipedia.org") {
+            merged.addAll(queryWikipediaPhotos("en.wikipedia.org", query, limit))
+        }
+        if (merged.size < limit) {
+            merged.addAll(queryWikimediaCommonsPhotos(query, limit))
+        }
+        return merged.distinctBy { it.imageUrl }.take(limit)
     }
 
     private fun fetchWikipediaThumbnailForQuery(query: String, preferredLanguage: String): String? {
@@ -402,7 +408,7 @@ class NewsAndMediaClient(
 
     private fun queryWikipediaPhotos(host: String, query: String, limit: Int): List<WebPhotoItem> {
         val encoded = URLEncoder.encode(query.trim(), "UTF-8")
-        val url = "https://$host/w/api.php?action=query&generator=search&gsrsearch=$encoded&gsrlimit=$limit&prop=pageimages|info&inprop=url&piprop=thumbnail&pithumbsize=720&format=json&origin=*"
+        val url = "https://$host/w/api.php?action=query&generator=search&gsrsearch=$encoded&gsrlimit=${limit.coerceAtLeast(4)}&prop=pageimages|info&inprop=url&piprop=thumbnail&pithumbsize=1024&format=json&origin=*"
         val body = httpGetText(url) ?: return emptyList()
         return runCatching {
             val pagesObj = JSONObject(body).optJSONObject("query")?.optJSONObject("pages") ?: return emptyList()
@@ -420,6 +426,38 @@ class NewsAndMediaClient(
                         imageUrl = thumb,
                         pageUrl = fullUrl,
                         source = "Wikipedia",
+                    )
+                )
+            }
+            list.take(limit)
+        }.getOrDefault(emptyList())
+    }
+
+    private fun queryWikimediaCommonsPhotos(query: String, limit: Int): List<WebPhotoItem> {
+        val encoded = URLEncoder.encode(query.trim(), "UTF-8")
+        val url = "https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrsearch=$encoded&gsrlimit=${limit.coerceAtLeast(4)}&prop=imageinfo&iiprop=url|mime&iiurlwidth=1024&format=json&origin=*"
+        val body = httpGetText(url) ?: return emptyList()
+        return runCatching {
+            val pagesObj = JSONObject(body).optJSONObject("query")?.optJSONObject("pages") ?: return emptyList()
+            val list = mutableListOf<WebPhotoItem>()
+            val keys = pagesObj.keys()
+            while (keys.hasNext()) {
+                val page = pagesObj.optJSONObject(keys.next()) ?: continue
+                val info = page.optJSONArray("imageinfo")?.optJSONObject(0) ?: continue
+                val mime = info.optString("mime").lowercase(Locale.ROOT)
+                if (!mime.startsWith("image/jpeg") && !mime.startsWith("image/png") && !mime.startsWith("image/webp")) {
+                    continue
+                }
+                val thumb = info.optString("thumburl").ifBlank { info.optString("url") }.trim()
+                if (!thumb.startsWith("https://")) continue
+                val rawTitle = page.optString("title").removePrefix("File:").substringBeforeLast('.').replace('_', ' ').trim()
+                val pageUrl = info.optString("descriptionurl").trim()
+                list.add(
+                    WebPhotoItem(
+                        title = rawTitle.take(80),
+                        imageUrl = thumb,
+                        pageUrl = pageUrl,
+                        source = "Wikimedia Commons",
                     )
                 )
             }

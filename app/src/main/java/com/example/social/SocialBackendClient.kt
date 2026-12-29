@@ -135,4 +135,90 @@ class SocialBackendClient(
         )
         JSONObject(raw).optBoolean("autonomousMode", enabled)
     }
+
+    /**
+     * Multi-platform social publisher that requires explicit owner approval and reports
+     * the exact truthful status per platform without fabricating confirmations.
+     */
+    suspend fun publishToAllPlatforms(
+        message: String,
+        imageUrl: String = "",
+        videoUrl: String = "",
+        link: String = "",
+        platforms: List<String> = listOf("facebook", "instagram", "x", "youtube", "linkedin"),
+        ownerApproved: Boolean = false,
+    ): MultiPublishReport {
+        val cleanPlatforms = platforms.map { it.trim().lowercase() }.filter { it.isNotBlank() }.distinct()
+        if (!ownerApproved) {
+            return MultiPublishReport(
+                overallStatus = "requires_authorization",
+                message = "Owner approval is required before publishing to external platforms.",
+                results = cleanPlatforms.map { platform ->
+                    PlatformPublishResult(
+                        platform = platform,
+                        status = "requires_authorization",
+                        reason = "Awaiting explicit owner approval before publishing.",
+                    )
+                },
+            )
+        }
+        val payload = JSONObject().apply {
+            put("message", message.trim())
+            put("ownerApproved", true)
+            if (imageUrl.isNotBlank()) put("imageUrl", imageUrl.trim())
+            if (videoUrl.isNotBlank()) put("videoUrl", videoUrl.trim())
+            if (link.isNotBlank()) put("link", link.trim())
+            put("platforms", org.json.JSONArray(cleanPlatforms))
+        }
+        return runCatching {
+            val raw = backendClient.postJson("/api/social/publish", payload, readTimeoutMs = 40_000)
+            val obj = JSONObject(raw)
+            val arr = obj.optJSONArray("results")
+            val parsedResults = if (arr != null) {
+                (0 until arr.length()).mapNotNull { i ->
+                    val item = arr.optJSONObject(i) ?: return@mapNotNull null
+                    PlatformPublishResult(
+                        platform = item.optString("platform"),
+                        status = item.optString("status", "failed"),
+                        postId = item.optString("postId"),
+                        reason = item.optString("reason").ifBlank { item.optString("error") },
+                    )
+                }
+            } else {
+                emptyList()
+            }
+            MultiPublishReport(
+                overallStatus = obj.optString("overallStatus", "failed"),
+                message = obj.optString("message"),
+                results = parsedResults,
+            )
+        }.getOrElse { err ->
+            val errMsg = err.localizedMessage ?: "Backend unreachable"
+            MultiPublishReport(
+                overallStatus = "failed",
+                message = "Could not verify publication because the server request failed: $errMsg",
+                results = cleanPlatforms.map { platform ->
+                    PlatformPublishResult(
+                        platform = platform,
+                        status = "failed",
+                        reason = errMsg,
+                    )
+                },
+            )
+        }
+    }
 }
+
+data class PlatformPublishResult(
+    val platform: String,
+    val status: String,
+    val postId: String = "",
+    val reason: String = "",
+)
+
+data class MultiPublishReport(
+    val overallStatus: String,
+    val message: String,
+    val results: List<PlatformPublishResult>,
+)
+

@@ -51,6 +51,15 @@ class DolphinDeviceAdminReceiver : DeviceAdminReceiver() {
         // (works 100% offline and avoids ForegroundServiceStartNotAllowedException crashes).
         IntruderGuardStore.postFullScreenChallengeNotification(appCtx, attempts = attempts)
 
+        // Trigger owner-authorized loud Anti-Theft alarm siren when theft threshold is reached.
+        if (IntruderGuardStore.isAntiTheftModeEnabled(appCtx) &&
+            IntruderGuardStore.isAntiTheftAlarmEnabled(appCtx) &&
+            attempts >= IntruderGuardStore.getAntiTheftThreshold(appCtx)
+        ) {
+            AntiTheftAlarmManager.startAlarm(appCtx)
+            IntruderGuardStore.postAlarmNotification(appCtx, attempts = attempts)
+        }
+
         // Best-effort direct launch for devices permitting overlay/background launch from DeviceAdmin.
         val challengeIntent = Intent(appCtx, SecurityChallengeActivity::class.java).apply {
             putExtra(SecurityChallengeActivity.EXTRA_FAILED_ATTEMPTS, attempts)

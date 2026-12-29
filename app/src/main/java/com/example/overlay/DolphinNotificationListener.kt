@@ -101,12 +101,15 @@ class DolphinNotificationListener : NotificationListenerService() {
 
         val extras = notification.extras ?: return false
         val extracted = extractLatestMessage(extras)
+        val selfDisplayName = extras.getCharSequence(Notification.EXTRA_SELF_DISPLAY_NAME)?.toString()?.trim().orEmpty()
         val title = extracted.title.ifBlank {
             extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
         }
         val text = extracted.text.ifBlank {
             extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim()
                 ?.takeIf { it.isNotBlank() }
+                ?: extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+                    ?.lastOrNull { !it.isNullOrBlank() }?.toString()?.trim()
                 ?: extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
         }
         if (title.isBlank() && text.isBlank()) return false
@@ -117,7 +120,7 @@ class DolphinNotificationListener : NotificationListenerService() {
         if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0 && directHandle == null) return false
 
         if (isNoisySystemMessage(text)) return false
-        if (extracted.isOwnerSent || isSelfSentEcho(title, text, extracted.msgSender)) return false
+        if (extracted.isOwnerSent || isSelfSentEcho(title, text, extracted.msgSender, selfDisplayName)) return false
 
         val appKey = classifySocialAppKey(pkg)
         val senderName = title.ifBlank { pkg.substringAfterLast('.').replaceFirstChar { it.uppercase() } }
@@ -130,9 +133,10 @@ class DolphinNotificationListener : NotificationListenerService() {
             ?: findSiblingReplyAction(sbn, senderName)
             ?: DolphinNotificationStore.getCachedReplyHandle(pkg, senderName)
 
-        // When scanning existing active notifications, avoid re-answering already-replied or non-replyable items
+        // When scanning existing active notifications, avoid re-answering non-replyable items
         if (fromActiveScan && replyHandle == null) return false
-        if (!fromActiveScan && DolphinNotificationStore.isDuplicateIncoming(appKey, senderName, text)) {
+        // Only suppress duplicates when we actually have a reply handle so failed/partial notifications can retry
+        if (!fromActiveScan && replyHandle != null && DolphinNotificationStore.isDuplicateIncoming(appKey, senderName, text)) {
             return false
         }
 
@@ -194,9 +198,16 @@ class DolphinNotificationListener : NotificationListenerService() {
 
         val settingsStore = AppSettingsStore(this)
         val settings = settingsStore.current()
-        // Allow all configured social apps plus any other messaging app that provides a real reply button
+        // Allow all configured social apps plus any other messaging app that provides a real reply button.
+        // If user accidentally cleared allowedSocialApps completely, treat core apps as disabled and warn clearly.
         val appAllowed = appKey !in CORE_SOCIAL_APPS || settings.allowedSocialApps.contains(appKey)
         val emergencyStopped = IntruderGuardStore.isEmergencyStopActive(this)
+
+        if (isMessagingApp || replyHandle != null) {
+            DolphinNotificationStore.setLastIncomingSummary(
+                "$appLabel · ${captured.senderTitle}: \"${captured.messageText.take(60)}\" (${if (replyHandle != null) "RemoteInput OK" else "Nta RemoteInput"})"
+            )
+        }
 
         Log.i(
             TAG,
@@ -205,20 +216,24 @@ class DolphinNotificationListener : NotificationListenerService() {
 
         when {
             emergencyStopped -> {
-                DolphinNotificationStore.updateAutoReplyStatus(this, captured.id, "Yahagaze: Emergency Stop iracanye")
+                val msg = "Yahagaze: Emergency Stop iracanye"
+                DolphinNotificationStore.updateAutoReplyStatus(this, captured.id, msg)
+                DolphinNotificationStore.setAutoReplyDiagnostic(msg)
             }
             !settings.autoReplyWhileAwayEnabled -> {
-                DolphinNotificationStore.updateAutoReplyStatus(this, captured.id, "Auto-reply irazimijwe muri Social")
+                val msg = "Auto-reply irazimijwe muri Social"
+                DolphinNotificationStore.updateAutoReplyStatus(this, captured.id, msg)
+                DolphinNotificationStore.setAutoReplyDiagnostic(msg)
             }
             !appAllowed -> {
-                DolphinNotificationStore.updateAutoReplyStatus(this, captured.id, "Iyi app ntiremerewe muri Social")
+                val msg = "$appLabel ntiremerewe muri Social (fyonda chip ya $appKey)"
+                DolphinNotificationStore.updateAutoReplyStatus(this, captured.id, msg)
+                DolphinNotificationStore.setAutoReplyDiagnostic(msg)
             }
             replyHandle == null && isMessagingApp -> {
-                DolphinNotificationStore.updateAutoReplyStatus(
-                    this,
-                    captured.id,
-                    "Notification nta buto yo gusubiza ifise (reba Settings ya Notifications ya $appLabel)",
-                )
+                val msg = "Notification ya $appLabel nta buto yo gusubiza ifise (reba Settings → Notifications → Preview/Reply)"
+                DolphinNotificationStore.updateAutoReplyStatus(this, captured.id, msg)
+                DolphinNotificationStore.setAutoReplyDiagnostic(msg)
             }
         }
 
@@ -230,19 +245,22 @@ class DolphinNotificationListener : NotificationListenerService() {
             text.isNotBlank()
         ) {
             if (DolphinNotificationStore.tryBeginAutoReply(appKey, captured.senderTitle)) {
-                launchAutoReplyJob(
-                    captured = captured,
-                    appLabel = appLabel,
-                    appKey = appKey,
-                    settingsStore = settingsStore,
-                )
+                try {
+                    launchAutoReplyJob(
+                        captured = captured,
+                        appLabel = appLabel,
+                        appKey = appKey,
+                        settingsStore = settingsStore,
+                    )
+                } catch (err: Throwable) {
+                    DolphinNotificationStore.finishAutoReply(appKey, captured.senderTitle, succeeded = false)
+                    DolphinNotificationStore.setAutoReplyDiagnostic("Auto-reply launch error: ${err.javaClass.simpleName}")
+                }
                 return true
             } else {
-                DolphinNotificationStore.updateAutoReplyStatus(
-                    this,
-                    captured.id,
-                    "Iri ku murongo wo gusubiza ${captured.senderTitle}...",
-                )
+                val msg = "Iri ku murongo wo gusubiza ${captured.senderTitle}..."
+                DolphinNotificationStore.updateAutoReplyStatus(this, captured.id, msg)
+                DolphinNotificationStore.setAutoReplyDiagnostic(msg)
                 return true
             }
         }
@@ -404,6 +422,7 @@ class DolphinNotificationListener : NotificationListenerService() {
      */
     private fun extractLatestMessage(extras: Bundle): ExtractedMessage {
         val convTitle = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.trim().orEmpty()
+        val selfDisplay = extras.getCharSequence(Notification.EXTRA_SELF_DISPLAY_NAME)?.toString()?.trim().orEmpty()
         @Suppress("DEPRECATION")
         val messagesParcel = extras.getParcelableArray(Notification.EXTRA_MESSAGES)
         if (!messagesParcel.isNullOrEmpty()) {
@@ -414,13 +433,13 @@ class DolphinNotificationListener : NotificationListenerService() {
                 val msgSender = msg.getCharSequence("sender")?.toString()?.trim().orEmpty()
                     .ifBlank {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            @Suppress("DEPRECATION")
                             (msg.getParcelable<android.app.Person>("sender_person"))?.name?.toString()?.trim().orEmpty()
                         } else ""
                     }
                 val lowSender = msgSender.lowercase(Locale.ROOT)
-                val hasPerson = msg.containsKey("sender_person")
-                val isOwner = lowSender in OWNER_LABELS ||
-                    (lowSender.isBlank() && convTitle.isNotBlank() && !hasPerson)
+                val matchesSelf = selfDisplay.isNotBlank() && msgSender.equals(selfDisplay, ignoreCase = true)
+                val isOwner = lowSender in OWNER_LABELS || matchesSelf
                 val finalTitle = convTitle.ifBlank { msgSender }
                 return ExtractedMessage(
                     title = finalTitle,
@@ -442,6 +461,7 @@ class DolphinNotificationListener : NotificationListenerService() {
     private fun extractConversationHistoryFromExtras(extras: Bundle, senderTitle: String): List<Pair<String, String>> {
         @Suppress("DEPRECATION")
         val messagesParcel = extras.getParcelableArray(Notification.EXTRA_MESSAGES) ?: return emptyList()
+        val selfDisplay = extras.getCharSequence(Notification.EXTRA_SELF_DISPLAY_NAME)?.toString()?.trim().orEmpty()
         val turns = mutableListOf<Pair<String, String>>()
         for (raw in messagesParcel.takeLast(14)) {
             val msg = raw as? Bundle ?: continue
@@ -450,23 +470,31 @@ class DolphinNotificationListener : NotificationListenerService() {
             val msgSender = msg.getCharSequence("sender")?.toString()?.trim().orEmpty()
                 .ifBlank {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        @Suppress("DEPRECATION")
                         msg.getParcelable<android.app.Person>("sender_person")?.name?.toString()?.trim().orEmpty()
                     } else ""
                 }
             val lowSender = msgSender.lowercase(Locale.ROOT)
             val isOwner = lowSender in OWNER_LABELS ||
-                (lowSender.isBlank() && senderTitle.isNotBlank() && !msg.containsKey("sender_person"))
+                (selfDisplay.isNotBlank() && msgSender.equals(selfDisplay, ignoreCase = true))
             turns.add((if (isOwner) "model" else "user") to text.take(260))
         }
         return turns
     }
 
-    private fun isSelfSentEcho(title: String, text: String, msgSender: String = ""): Boolean {
+    private fun isSelfSentEcho(
+        title: String,
+        text: String,
+        msgSender: String = "",
+        selfDisplayName: String = "",
+    ): Boolean {
         val lowTitle = title.lowercase(Locale.ROOT).trim()
         val lowText = text.lowercase(Locale.ROOT).trim()
         val lowSender = msgSender.lowercase(Locale.ROOT).trim()
-        return lowTitle in OWNER_LABELS ||
-            lowSender in OWNER_LABELS ||
+        val lowSelf = selfDisplayName.lowercase(Locale.ROOT).trim()
+        return lowSender in OWNER_LABELS ||
+            (lowSelf.isNotBlank() && lowSender == lowSelf) ||
+            (lowSender.isBlank() && lowTitle in OWNER_LABELS) ||
             lowText.startsWith("you:") ||
             lowText.startsWith("me:") ||
             lowText.startsWith("jewe:") ||
@@ -633,7 +661,8 @@ class DolphinNotificationListener : NotificationListenerService() {
         private var activeInstanceRef: WeakReference<DolphinNotificationListener>? = null
 
         private val CORE_SOCIAL_APPS = setOf("whatsapp", "messenger", "facebook", "instagram", "sms", "telegram")
-        private val OWNER_LABELS = setOf("you", "me", "wewe", "jewe", "moi", "delphine")
+        // Do NOT include owner's personal name here — contacts named Delphine must still receive replies!
+        private val OWNER_LABELS = setOf("you", "me", "wewe", "jewe", "moi")
 
         private val MESSAGING_PACKAGES = listOf(
             "whatsapp",
@@ -679,6 +708,15 @@ class DolphinNotificationListener : NotificationListenerService() {
         fun triggerActiveInboxScan(): Int {
             val instance = activeInstanceRef?.get() ?: return -1
             return instance.scanActiveNotificationsInternal()
+        }
+
+        fun requestListenerRebind(context: android.content.Context): Boolean {
+            val appContext = context.applicationContext
+            if (!DolphinPermissionsHelper.isNotificationListenerEnabled(appContext)) return false
+            return runCatching {
+                requestRebind(ComponentName(appContext, DolphinNotificationListener::class.java))
+                true
+            }.getOrDefault(false)
         }
     }
 }

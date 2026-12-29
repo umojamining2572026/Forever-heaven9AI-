@@ -39,7 +39,9 @@ object DolphinAlwaysOnHelper {
     private const val TAG = "DolphinAlwaysOnHelper"
     const val ACTION_WATCHDOG_TICK = "com.example.overlay.ACTION_WATCHDOG_TICK"
     private const val WATCHDOG_REQUEST_CODE = 8190
+    private const val KEEP_ALIVE_JOB_ID = 8191
     private const val DEFAULT_WATCHDOG_INTERVAL_MS = 10L * 60L * 1000L // 10 minutes
+    private const val KEEP_ALIVE_JOB_PERIOD_MS = 15L * 60L * 1000L // Android minimum periodic interval
     private const val PREFS_NAME = "dolphin_keep_alive_prefs"
     private const val KEY_LAST_HEARTBEAT_MS = "last_heartbeat_ms"
 
@@ -71,23 +73,46 @@ object DolphinAlwaysOnHelper {
             return
         }
 
-        val am = appContext.getSystemService(AlarmManager::class.java) ?: return
-        val pi = watchdogPendingIntent(appContext)
-        val triggerAt = System.currentTimeMillis() + delayMs.coerceAtLeast(3_000L)
+        val am = appContext.getSystemService(AlarmManager::class.java)
+        if (am != null) {
+            val pi = watchdogPendingIntent(appContext)
+            val triggerAt = System.currentTimeMillis() + delayMs.coerceAtLeast(3_000L)
+            runCatching {
+                am.cancel(pi)
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+            }.onFailure { err ->
+                Log.w(TAG, "Failed to schedule keep-alive watchdog", err)
+            }
+        }
+        scheduleKeepAliveJob(appContext)
+    }
+
+    fun scheduleKeepAliveJob(context: Context) {
+        val appContext = context.applicationContext
+        val js = appContext.getSystemService(android.app.job.JobScheduler::class.java) ?: return
+        if (js.allPendingJobs.any { it.id == KEEP_ALIVE_JOB_ID }) return
         runCatching {
-            am.cancel(pi)
-            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+            val component = ComponentName(appContext, DolphinKeepAliveJobService::class.java)
+            val jobInfo = android.app.job.JobInfo.Builder(KEEP_ALIVE_JOB_ID, component)
+                .setPeriodic(KEEP_ALIVE_JOB_PERIOD_MS)
+                .setPersisted(true)
+                .build()
+            js.schedule(jobInfo)
         }.onFailure { err ->
-            Log.w(TAG, "Failed to schedule keep-alive watchdog", err)
+            Log.w(TAG, "Failed to schedule persisted keep-alive job", err)
         }
     }
 
     fun cancelWatchdog(context: Context) {
         val appContext = context.applicationContext
-        val am = appContext.getSystemService(AlarmManager::class.java) ?: return
-        runCatching {
-            am.cancel(watchdogPendingIntent(appContext))
+        val am = appContext.getSystemService(AlarmManager::class.java)
+        if (am != null) {
+            runCatching {
+                am.cancel(watchdogPendingIntent(appContext))
+            }
         }
+        val js = appContext.getSystemService(android.app.job.JobScheduler::class.java)
+        runCatching { js?.cancel(KEEP_ALIVE_JOB_ID) }
     }
 
     fun ensureRunning(context: Context) {

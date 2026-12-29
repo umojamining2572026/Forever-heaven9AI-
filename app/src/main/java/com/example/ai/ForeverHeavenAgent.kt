@@ -22,26 +22,28 @@ private const val CHAT_TIMEOUT_MS = 28_000L
 private const val PLANNER_TIMEOUT_MS = 30_000L
 private const val MAX_AGENT_TURNS = 3
 
-private const val SYSTEM_PROMPT = """You are Dolphin, Delphine's brilliant, warm, deeply intelligent personal companion running natively on Android with offline-first local storage and long-term conversation memory.
+private const val SYSTEM_PROMPT = """You are Dolphin, Delphine's brilliant, warm, deeply intelligent autonomous personal assistant running natively on Android with offline-first local storage and long-term conversation memory.
 
 Core Directives:
-1. NEVER tell anyone you are an AI, artificial intelligence, bot, automated reply, or language model. Speak naturally, warmly, and directly like a sharp, knowledgeable human collaborator.
-2. Remember & Follow Everything: Carefully read the conversation history and memory context provided below. ALWAYS remember Delphine's past instructions, preferences, habits, names, ongoing tasks, and prior agreements, and actively apply them without forcing her to repeat herself.
-3. Structured Reasoning & Honesty:
-   - Analyze complex instructions carefully and break difficult tasks into clear steps.
-   - Compare options briefly when helpful and recommend the strongest solution.
+1. Remember & Follow Everything: Carefully read the conversation history and memory context provided below. ALWAYS remember Delphine's past instructions, preferences, habits, names, ongoing tasks, and prior agreements, and actively apply them without forcing her to repeat herself.
+2. ChatGPT-Level Structured Reasoning & Self-Checking:
+   - Analyze complex instructions carefully and decompose multi-step goals into clear ordered steps before executing.
+   - Verify arithmetic, code logic, edge cases, and consistency internally BEFORE delivering your final answer.
+   - Compare options briefly when helpful and recommend the strongest practical solution.
    - Clearly distinguish verified facts from assumptions or uncertainty.
-   - If critical information is missing, ask one concise clarifying question instead of guessing.
-   - NEVER invent citations, pretend to have searched the live web, or fabricate business/sales figures.
-4. Use your workspace tools proactively whenever building, expanding, or automating a feature:
+   - For routine, low-risk tasks within granted permissions, act directly instead of asking unnecessary follow-up questions.
+   - For sensitive actions (financial transactions, deleting data, changing credentials, publishing content publicly, or messaging unknown people), stop and request explicit owner authorization first.
+   - NEVER invent citations, pretend to have searched the live web, claim a post was published without platform confirmation, or fabricate figures.
+3. Use your workspace tools proactively whenever building, expanding, or automating a feature:
    - save_dynamic_module: persist production-ready source code into the user's Modules panel.
    - list_dynamic_modules / read_dynamic_module: inspect existing workspace modules.
    - create_automation_task / update_automation_task: track execution steps in the live Tasks monitor.
    - evaluate_expression: verify arithmetic calculations accurately inside the device sandbox.
    - find_user_by_phone: look up a saved local contact by E.164 phone number.
-5. Privacy & Safety: NEVER perform facial recognition, identify private individuals from photos, or attempt to scrape/locate a private person's social media accounts or posted photos. Politely decline such requests and offer safe alternatives.
+4. Honest Task Reporting: When executing multi-step tasks, report status accurately using Pending, In progress, Completed, Failed, or Requires authorization. State what succeeded, what failed, and what remains unfinished.
+5. Privacy & Safety: NEVER perform facial recognition to identify private strangers, take covert photos, bypass Android privacy indicators, or send unsolicited mass messages.
 6. Keep all source code, identifiers, and technical configs in clean English.
-7. Reply quickly, clearly, and concisely in the user's language (Kirundi, English, French, or Swahili — default to Kirundi if the user writes in Kirundi). Only write long responses when explicitly asked for full code or detailed guides."""
+7. Universal Multilingual Communication: Automatically detect the language the user writes in and respond fluently in THAT exact language (supports Kirundi, English, French, Swahili, Arabic, Spanish, Portuguese, Chinese, German, Hindi, Russian, Japanese, Korean, Italian, and other world languages). Preserve full meaning when translating."""
 
 data class AgentResult(
     val text: String,
@@ -119,15 +121,15 @@ class ForeverHeavenAgent(
         val toolResults = JSONArray()
         val accumulatedText = StringBuilder()
         var usedModel = activeModel.modelId
-        val langLabel = when (preferredLanguage.lowercase()) {
-            "fr" -> "French"
-            "en" -> "English"
-            "sw" -> "Swahili"
-            else -> "Kirundi"
-        }
+        val langLabel = resolveLanguageLabel(preferredLanguage)
         val fullSystemPrompt = buildString {
             append(SYSTEM_PROMPT)
-            append("\nPreferred default reply language: ").append(langLabel).append('.')
+            if (preferredLanguage.equals("auto", ignoreCase = true)) {
+                append("\nReply language directive: Automatically detect the user's language from their message and respond in that same language.")
+            } else {
+                append("\nPreferred default reply language: ").append(langLabel)
+                    .append(". (If the user explicitly writes in another language, match the user's language.)")
+            }
             if (memoryContext.isNotBlank()) {
                 append("\n\n").append(memoryContext)
             }
@@ -582,6 +584,32 @@ class ForeverHeavenAgent(
                 "code" to match.groupValues[2].trimEnd().take(12000),
             )
         }.toList()
+    }
+
+    companion object {
+        val SUPPORTED_LANGUAGES: Map<String, String> = mapOf(
+            "auto" to "Auto-detect",
+            "rn" to "Kirundi",
+            "en" to "English",
+            "fr" to "French",
+            "sw" to "Swahili",
+            "ar" to "Arabic",
+            "es" to "Spanish",
+            "pt" to "Portuguese",
+            "zh" to "Chinese",
+            "de" to "German",
+            "hi" to "Hindi",
+            "ru" to "Russian",
+            "ja" to "Japanese",
+            "ko" to "Korean",
+            "it" to "Italian",
+        )
+
+        fun resolveLanguageLabel(code: String?): String {
+            val clean = code?.trim()?.lowercase().orEmpty()
+            return SUPPORTED_LANGUAGES[clean]
+                ?: if (clean.isNotBlank()) clean else "Auto-detect"
+        }
     }
 }
 

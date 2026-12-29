@@ -260,6 +260,17 @@ fun OwnerDashboardScreen(
                             }
                         }
 
+                        // Real Scan & Oza (Cache & RAM Cleaner) + 24/7 Health
+                        item {
+                            PhoneCleanerCard(
+                                onHealthUpdated = {
+                                    deviceHealth = OwnerDiagnosticsHelper.readDeviceHealth(context)
+                                    permissions = OwnerDiagnosticsHelper.auditPermissions(context)
+                                },
+                                onShowMessage = ::showMsg,
+                            )
+                        }
+
                         // Self-Diagnostics Engine
                         item {
                             Surface(

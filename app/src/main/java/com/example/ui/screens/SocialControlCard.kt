@@ -42,6 +42,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,6 +57,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.auth.IntruderGuardStore
 import com.example.data.AppSettings
 import com.example.overlay.CapturedNotification
 import com.example.overlay.DolphinNotificationListener
@@ -97,6 +99,14 @@ fun SocialControlCard(
     onShowMessage: (String) -> Unit,
 ) {
     val context = LocalContext.current
+    val listenerConnected by DolphinNotificationStore.listenerConnected.collectAsState()
+    val overlayRunning by DolphinNotificationStore.overlayRunning.collectAsState()
+    val activeHandles by DolphinNotificationStore.activeReplyHandlesCount.collectAsState()
+    val lastDiagnostic by DolphinNotificationStore.lastAutoReplyDiagnostic.collectAsState()
+    val lastIncoming by DolphinNotificationStore.lastIncomingSummary.collectAsState()
+    val emergencyStopped = remember(notificationAccessGranted, listenerConnected) {
+        IntruderGuardStore.isEmergencyStopActive(context)
+    }
     var awayNoteDraft by remember(appSettings.awayReplyNote) {
         mutableStateOf(appSettings.awayReplyNote)
     }
@@ -283,56 +293,128 @@ fun SocialControlCard(
                 }
             }
 
-            if (appSettings.autoReplyWhileAwayEnabled && !notificationAccessGranted) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+            // Live Auto-Reply Diagnostics Panel (shows exact reason if replies aren't sending)
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = Obsidian800,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(
+                        1.dp,
+                        if (notificationAccessGranted && listenerConnected && !emergencyStopped && appSettings.autoReplyWhileAwayEnabled) {
+                            Cyan400.copy(alpha = 0.45f)
+                        } else {
+                            Amber400.copy(alpha = 0.6f)
+                        },
+                        RoundedCornerShape(14.dp),
+                    )
+                    .testTag("auto_reply_diagnostics_panel"),
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.WarningAmber,
-                        contentDescription = null,
-                        tint = Amber400,
-                        modifier = Modifier.size(16.dp),
+                    Text(
+                        text = "Isuzuma rya Auto-Reply (Live Status)",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Cyan400,
                     )
                     Text(
-                        text = "Banza wemere Uburenganzira bw'Ubutumwa hejuru kugira Auto-Reply itangure gukora.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Amber400,
+                        text = buildString {
+                            append("Listener: ${if (listenerConnected) "IHUZA ✓" else "YAVUYEKO ✕"}")
+                            append(" · 24/7 Service: ${if (overlayRunning) "IRAKORA ✓" else "IRAHAGAZE"}")
+                            append(" · Handles: $activeHandles")
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (listenerConnected && overlayRunning) Emerald400 else Amber400,
                     )
-                }
-            } else if (appSettings.autoReplyWhileAwayEnabled && notificationAccessGranted) {
-                val scanScope = rememberCoroutineScope()
-                Button(
-                    onClick = {
-                        scanScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                            val count = DolphinNotificationListener.triggerActiveInboxScan()
-                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                                val msg = when {
-                                    count < 0 -> "Notification Listener iriko irahuza — rindira amasegonda make wongere ugerageze."
-                                    count == 0 -> "Nta butumwa bushasha butarisurwa buboneka kuri notifications ubu."
-                                    else -> "Nsuzumye notifications: abanywanyi $count batangiye gusubizwa!"
+                    if (emergencyStopped) {
+                        Text(
+                            text = "Emergency Stop IRACANYE — Auto-reply ntishobora gukora! Zimya Emergency Stop muri Owner Dashboard.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Rose400,
+                        )
+                    }
+                    if (appSettings.allowedSocialApps.isEmpty()) {
+                        Text(
+                            text = "Nta mbuga zemerewe! Fyonda chips za WhatsApp, Messenger, Facebook canke SMS hasi.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Amber400,
+                        )
+                    }
+                    if (lastIncoming.isNotBlank()) {
+                        Text(
+                            text = "Ubuheruka: $lastIncoming",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                    Text(
+                        text = "Impamvu / Status: $lastDiagnostic",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Cyan400,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                if (!notificationAccessGranted) {
+                                    DolphinPermissionsHelper.openNotificationListenerSettings(context)
+                                } else {
+                                    val ok = DolphinNotificationListener.requestListenerRebind(context)
+                                    onShowMessage(
+                                        if (ok) "Nasabye Listener kongera guhuza — rindira amasegonda 3."
+                                        else "Fungura Notification Access uyizimye wongere uyicane."
+                                    )
                                 }
-                                onShowMessage(msg)
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("rebind_listener_button"),
+                        ) {
+                            Text(if (notificationAccessGranted) "Huza Listener" else "Emera Access")
+                        }
+                        if (appSettings.autoReplyWhileAwayEnabled && notificationAccessGranted) {
+                            val scanScope = rememberCoroutineScope()
+                            Button(
+                                onClick = {
+                                    scanScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                        val count = DolphinNotificationListener.triggerActiveInboxScan()
+                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                            val msg = when {
+                                                count < 0 -> "Listener ntirahuza — fyonda Huza Listener canke uyizimye wongere uyicane muri Settings."
+                                                count == 0 -> "Nta butumwa bushasha bufise buto yo gusubiza bubonetse ubu."
+                                                else -> "Nsuzumye notifications: abanywanyi $count batangiye gusubizwa!"
+                                            }
+                                            onShowMessage(msg)
+                                        }
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Sapphire900,
+                                    contentColor = Cyan400,
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("scan_auto_reply_inbox_button"),
+                            ) {
+                                Text("Subiza Bose")
                             }
                         }
-                    },
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Sapphire900,
-                        contentColor = Cyan400,
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("scan_auto_reply_inbox_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.Reply,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Suzuma & Subiza abanywanyi bose ubu")
+                    }
+                    if (!notificationAccessGranted) {
+                        Text(
+                            text = "Inama (Android 13–15): Niba toggle ya Dolphin AI ifunze, genda Settings → Apps → Dolphin AI → (⋮) → Allow restricted settings.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Amber400,
+                        )
+                    }
                 }
             }
 

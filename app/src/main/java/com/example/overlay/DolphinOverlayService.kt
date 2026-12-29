@@ -263,6 +263,14 @@ class DolphinOverlayService : Service() {
         DolphinAlwaysOnHelper.scheduleWatchdog(applicationContext, 4_000L)
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Log.w(TAG, "Foreground service timeout reached (type=$fgsType) — rescheduling keep-alive watchdog")
+        if (!stoppedByUser && !IntruderGuardStore.isEmergencyStopActive(applicationContext)) {
+            DolphinAlwaysOnHelper.scheduleWatchdog(applicationContext, 5_000L)
+        }
+        stopSelf(startId)
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         unregisterNetworkMonitor()

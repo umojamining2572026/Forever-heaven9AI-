@@ -237,6 +237,8 @@ fun IntruderSecurityCard(
                 }
             }
 
+            AntiTheftSection(onStatusMessage = { msg -> testStatus = msg })
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,

@@ -630,7 +630,7 @@ fun MainWorkspaceScreen(
                 )
             },
             bottomBar = {
-                if (!useRail) {
+                if (!useRail && activeTab != WorkspaceTab.CONSOLE) {
                     Column(modifier = Modifier.fillMaxWidth().background(Obsidian950)) {
                         if (musicPlayerState.currentSong != null) {
                             MiniMusicPlayerBar(
@@ -874,6 +874,12 @@ fun MainWorkspaceScreen(
                                     onToggleRepeatOne = viewModel::toggleMusicRepeatOne,
                                     onStop = viewModel::stopMusic,
                                     onOpenYouTube = viewModel::openSongOnYouTube,
+                                    onSetSpeed = viewModel::setMusicPlaybackSpeed,
+                                    onSetEqPreset = viewModel::setMusicEqPreset,
+                                    onSetBassBoost = viewModel::setMusicBassBoost,
+                                    onSetSleepTimer = viewModel::setMusicSleepTimer,
+                                    onToggleFavorite = viewModel::toggleMusicFavorite,
+                                    onSetSortMode = viewModel::setMusicSortMode,
                                 )
                                 else -> RecorderTab(
                                     audioBitrateKbps = appSettings.audioBitrateKbps,

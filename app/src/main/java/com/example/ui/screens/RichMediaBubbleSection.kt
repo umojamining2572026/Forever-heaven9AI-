@@ -1,39 +1,57 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.example.ai.NewsAndMediaClient
 import com.example.ai.NewsArticleItem
@@ -41,14 +59,194 @@ import com.example.ai.RichMediaPayload
 import com.example.ai.WebPhotoItem
 import com.example.ui.theme.Cyan400
 import com.example.ui.theme.Obsidian800
+import com.example.ui.theme.Obsidian850
+import com.example.ui.theme.Obsidian950
 import com.example.ui.theme.Sapphire400
 import com.example.ui.theme.Sapphire500
 import com.example.ui.theme.Slate50
+
+/**
+ * Renders assistant text in an editorial ChatGPT-like flow, weaving large rounded
+ * story photos directly between paragraphs when photos are available.
+ */
+@Composable
+fun InlineStoryWithPhotos(
+    text: String,
+    photos: List<WebPhotoItem>,
+    textColor: Color,
+    messageId: String,
+    onOpenPhoto: (WebPhotoItem) -> Unit,
+) {
+    val paragraphs = remember(text) {
+        text.split(Regex("""\n\s*\n"""))
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+    }
+
+    if (photos.isEmpty()) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp),
+            color = textColor,
+        )
+        return
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (paragraphs.size >= 2) {
+            var photoIdx = 0
+            // Place a crisp hero photo right after paragraph 1, then weave the rest naturally
+            val interval = if (photos.size >= paragraphs.size) 1 else maxOf(1, paragraphs.size / photos.size)
+            paragraphs.forEachIndexed { pIdx, paragraph ->
+                Text(
+                    text = paragraph,
+                    style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp),
+                    color = textColor,
+                )
+                val shouldInsertPhoto = photoIdx < photos.size && (
+                    pIdx == 0 || ((pIdx + 1) % interval == 0 && pIdx < paragraphs.lastIndex)
+                )
+                if (shouldInsertPhoto) {
+                    EditorialStoryPhotoCard(
+                        photo = photos[photoIdx],
+                        testTag = "story_inline_photo_${messageId}_$photoIdx",
+                        onClick = { onOpenPhoto(photos[photoIdx]) },
+                    )
+                    photoIdx++
+                }
+            }
+            if (photoIdx < photos.size) {
+                val remaining = photos.subList(photoIdx, photos.size)
+                if (remaining.size == 1) {
+                    EditorialStoryPhotoCard(
+                        photo = remaining.first(),
+                        testTag = "story_inline_photo_${messageId}_$photoIdx",
+                        onClick = { onOpenPhoto(remaining.first()) },
+                    )
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        remaining.forEachIndexed { rIdx, photo ->
+                            WebPhotoCard(
+                                photo = photo,
+                                testTag = "web_photo_${messageId}_${photoIdx + rIdx}",
+                                onClick = { onOpenPhoto(photo) },
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            // Short response: large hero photo on top (or below text), plus swipeable extras
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp),
+                color = textColor,
+            )
+            EditorialStoryPhotoCard(
+                photo = photos.first(),
+                testTag = "story_inline_photo_${messageId}_0",
+                onClick = { onOpenPhoto(photos.first()) },
+            )
+            if (photos.size > 1) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    photos.drop(1).forEachIndexed { idx, photo ->
+                        WebPhotoCard(
+                            photo = photo,
+                            testTag = "web_photo_${messageId}_${idx + 1}",
+                            onClick = { onOpenPhoto(photo) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EditorialStoryPhotoCard(
+    photo: WebPhotoItem,
+    testTag: String,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = Obsidian850,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, Sapphire400.copy(alpha = 0.28f), RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .testTag(testTag),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 10f)
+                .clip(RoundedCornerShape(16.dp)),
+        ) {
+            AsyncImage(
+                model = photo.imageUrl,
+                contentDescription = photo.title.ifBlank { "Story photo" },
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+            if (photo.title.isNotBlank() || photo.source.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.BottomCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, Obsidian950.copy(alpha = 0.88f))
+                            )
+                        )
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        if (photo.title.isNotBlank()) {
+                            Text(
+                                text = photo.title,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Medium,
+                                color = Slate50,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (photo.source.isNotBlank()) {
+                            Text(
+                                text = photo.source,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Cyan400,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 @Composable
 fun RichMediaBubbleSection(
     media: RichMediaPayload,
     messageId: String,
+    includePhotos: Boolean = true,
+    onOpenPhoto: ((WebPhotoItem) -> Unit)? = null,
 ) {
     val context = LocalContext.current
 
@@ -56,8 +254,8 @@ fun RichMediaBubbleSection(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // Horizontal scrollable photo strip
-        if (media.images.isNotEmpty()) {
+        // Horizontal scrollable photo strip (only when photos were not already woven inline)
+        if (includePhotos && media.images.isNotEmpty()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -69,8 +267,12 @@ fun RichMediaBubbleSection(
                         photo = photo,
                         testTag = "web_photo_${messageId}_$idx",
                         onClick = {
-                            val target = photo.pageUrl.ifBlank { photo.imageUrl }
-                            NewsAndMediaClient.openExternalUrl(context, target)
+                            if (onOpenPhoto != null) {
+                                onOpenPhoto(photo)
+                            } else {
+                                val target = photo.pageUrl.ifBlank { photo.imageUrl }
+                                NewsAndMediaClient.openExternalUrl(context, target)
+                            }
                         },
                     )
                 }
@@ -127,6 +329,88 @@ fun RichMediaBubbleSection(
 }
 
 @Composable
+fun FullScreenWebPhotoDialog(
+    photo: WebPhotoItem,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Obsidian950.copy(alpha = 0.97f))
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(16.dp),
+        ) {
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .testTag("close_web_photo_preview_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Close photo",
+                    tint = Slate50,
+                )
+            }
+
+            AsyncImage(
+                model = photo.imageUrl,
+                contentDescription = photo.title.ifBlank { "Photo" },
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.Center)
+                    .clip(RoundedCornerShape(16.dp)),
+            )
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                if (photo.title.isNotBlank()) {
+                    Text(
+                        text = photo.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = Slate50,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                val openUrl = photo.pageUrl.ifBlank { photo.imageUrl }
+                OutlinedButton(
+                    onClick = { NewsAndMediaClient.openExternalUrl(context, openUrl) },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("open_web_photo_source_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                        contentDescription = null,
+                        tint = Cyan400,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = photo.source.ifBlank { "Fungura aho ivuye" },
+                        color = Cyan400,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun WebPhotoCard(
     photo: WebPhotoItem,
     testTag: String,
@@ -136,7 +420,7 @@ private fun WebPhotoCard(
         shape = RoundedCornerShape(12.dp),
         color = Obsidian800,
         modifier = Modifier
-            .width(156.dp)
+            .width(196.dp)
             .border(1.dp, Sapphire400.copy(alpha = 0.3f), RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .testTag(testTag),
@@ -148,7 +432,7 @@ private fun WebPhotoCard(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(104.dp)
+                    .height(124.dp)
                     .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)),
             )
             if (photo.title.isNotBlank()) {

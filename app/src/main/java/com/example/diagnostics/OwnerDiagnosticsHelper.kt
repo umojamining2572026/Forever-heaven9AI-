@@ -278,4 +278,127 @@ object OwnerDiagnosticsHelper {
 
         results
     }
+
+    data class CacheScanReport(
+        val cacheBytes: Long,
+        val cacheFileCount: Int,
+        val ramFreeMb: Long,
+        val ramTotalMb: Long,
+        val storageFreeGb: Double,
+        val storageTotalGb: Double,
+    )
+
+    data class CacheCleanResult(
+        val freedBytes: Long,
+        val deletedFiles: Int,
+        val ramBeforeFreeMb: Long,
+        val ramAfterFreeMb: Long,
+        val ramTotalMb: Long,
+        val remainingCacheBytes: Long,
+    )
+
+    suspend fun scanAppCacheAndRam(context: Context): CacheScanReport = withContext(Dispatchers.IO) {
+        val health = readDeviceHealth(context)
+        val targets = cleanableDirectories(context)
+        var bytes = 0L
+        var files = 0
+        targets.forEach { dir ->
+            val (b, c) = measureDir(dir)
+            bytes += b
+            files += c
+        }
+        CacheScanReport(
+            cacheBytes = bytes,
+            cacheFileCount = files,
+            ramFreeMb = health.ramFreeMb,
+            ramTotalMb = health.ramTotalMb,
+            storageFreeGb = health.storageFreeGb,
+            storageTotalGb = health.storageTotalGb,
+        )
+    }
+
+    suspend fun cleanAppCacheAndFreeRam(context: Context): CacheCleanResult = withContext(Dispatchers.IO) {
+        val beforeHealth = readDeviceHealth(context)
+        val targets = cleanableDirectories(context)
+        var freedBytes = 0L
+        var deletedFiles = 0
+
+        targets.forEach { dir ->
+            val (b, c) = deleteDirContents(dir)
+            freedBytes += b
+            deletedFiles += c
+        }
+
+        // Politely ask ART to collect unreferenced objects inside Dolphin's own heap
+        runCatching { Runtime.getRuntime().gc() }
+        val afterHealth = readDeviceHealth(context)
+        var remaining = 0L
+        targets.forEach { remaining += measureDir(it).first }
+
+        CacheCleanResult(
+            freedBytes = freedBytes,
+            deletedFiles = deletedFiles,
+            ramBeforeFreeMb = beforeHealth.ramFreeMb,
+            ramAfterFreeMb = afterHealth.ramFreeMb,
+            ramTotalMb = afterHealth.ramTotalMb,
+            remainingCacheBytes = remaining,
+        )
+    }
+
+    fun formatBytes(bytes: Long): String {
+        val safe = bytes.coerceAtLeast(0L)
+        return when {
+            safe >= 1024L * 1024L -> String.format(Locale.US, "%.2f MB", safe / (1024.0 * 1024.0))
+            safe >= 1024L -> String.format(Locale.US, "%.1f KB", safe / 1024.0)
+            else -> "$safe B"
+        }
+    }
+
+    private fun cleanableDirectories(context: Context): List<java.io.File> {
+        val appContext = context.applicationContext
+        val list = mutableListOf<java.io.File>()
+        list.add(appContext.cacheDir)
+        appContext.externalCacheDir?.let { list.add(it) }
+        val tempDir = java.io.File(appContext.filesDir, "temp")
+        if (tempDir.exists()) list.add(tempDir)
+        return list.filter { it.exists() }
+    }
+
+    private fun measureDir(dir: java.io.File): Pair<Long, Int> {
+        var total = 0L
+        var count = 0
+        dir.listFiles()?.forEach { child ->
+            if (child.isDirectory) {
+                val (b, c) = measureDir(child)
+                total += b
+                count += c
+            } else {
+                total += child.length()
+                count += 1
+            }
+        }
+        return total to count
+    }
+
+    private fun deleteDirContents(dir: java.io.File): Pair<Long, Int> {
+        var freed = 0L
+        var count = 0
+        dir.listFiles()?.forEach { child ->
+            if (child.isDirectory) {
+                val (b, c) = deleteDirContents(child)
+                freed += b
+                count += c
+                if (child.listFiles().isNullOrEmpty()) {
+                    runCatching { child.delete() }
+                }
+            } else {
+                val size = child.length()
+                if (runCatching { child.delete() }.getOrDefault(false)) {
+                    freed += size
+                    count += 1
+                }
+            }
+        }
+        return freed to count
+    }
 }

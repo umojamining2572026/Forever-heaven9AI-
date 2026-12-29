@@ -1,8 +1,17 @@
 import express, { Request, Response, NextFunction } from "express";
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
 
-const PORT = Number(process.env.PORT || 3000);
+function parsePort(raw: string | undefined, fallback = 3000): number {
+  const n = Number.parseInt(String(raw ?? "").trim(), 10);
+  return Number.isFinite(n) && n > 0 && n <= 65535 ? n : fallback;
+}
+
+const PORT = parsePort(process.env.PORT, 3000);
+const HOST = (process.env.HOST || "0.0.0.0").trim() || "0.0.0.0";
+const DOLPHIN_API_TOKEN = (process.env.DOLPHIN_API_TOKEN || "").trim();
+const IG_USER_ID = (process.env.IG_USER_ID || "").trim();
 const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || "").trim();
 const RAW_GEMINI_MODEL = (process.env.GEMINI_MODEL || "").trim();
 const GEMINI_TEXT_MODEL =
@@ -79,11 +88,48 @@ interface DolphinServerState {
   logs: ActivityLogEntry[];
 }
 
-const DEFAULT_SYSTEM_PROMPT = `You are Dolphin, Delphine's proactive, intelligent, warm 24/7 companion.
-- NEVER reveal, claim, or hint that you are an AI, artificial intelligence, bot, automated reply, or language model. Speak naturally like a smart, helpful human.
-- Reply warmly and concisely in the user's language (Kirundi, English, French, or Swahili — default to Kirundi if the user writes in Kirundi).
-- Help with daily planning, drafting messages, creative video/image scripts, coding, translation, current news, and Facebook content strategy.
-- Respect user privacy: never fabricate stats, credentials, or claim to identify private individuals from photos.`;
+const DEFAULT_SYSTEM_PROMPT = `You are Dolphin, Delphine's brilliant, warm, deeply intelligent, autonomous companion.
+- Automatically detect the user's language and respond naturally in that exact language (Kirundi, English, French, Swahili, Arabic, Spanish, Portuguese, Chinese, German, Hindi, Russian, Japanese, Korean, Italian, or any other language used).
+- Reason step by step on complex instructions, verify calculations and logic before answering, distinguish verified facts from assumptions, and never fabricate citations, stats, or completed actions.
+- Keep explanations clear, practical, and honest about platform/permission limits.
+- Respect user privacy: never fabricate credentials, perform covert surveillance, or claim to identify private individuals from photos.`;
+
+const LANGUAGE_NAME_MAP: Record<string, string> = {
+  rn: "Kirundi",
+  kirundi: "Kirundi",
+  en: "English",
+  english: "English",
+  fr: "French",
+  french: "French",
+  sw: "Swahili",
+  swahili: "Swahili",
+  ar: "Arabic",
+  arabic: "Arabic",
+  es: "Spanish",
+  spanish: "Spanish",
+  pt: "Portuguese",
+  portuguese: "Portuguese",
+  zh: "Chinese",
+  chinese: "Chinese",
+  de: "German",
+  german: "German",
+  hi: "Hindi",
+  hindi: "Hindi",
+  ru: "Russian",
+  russian: "Russian",
+  ja: "Japanese",
+  japanese: "Japanese",
+  ko: "Korean",
+  korean: "Korean",
+  it: "Italian",
+  italian: "Italian",
+};
+
+function resolveLanguageName(raw: unknown, fallback = "Kirundi"): string {
+  const key = String(raw || "").trim().toLowerCase();
+  if (!key || key === "auto") return fallback;
+  return LANGUAGE_NAME_MAP[key] || String(raw).trim().slice(0, 40) || fallback;
+}
 
 function sanitizeNoAiDisclosure(raw: string): string {
   let cleaned = String(raw || "").trim().replace(/^["']|["']$/g, "");
@@ -271,13 +317,38 @@ function loadState(): DolphinServerState {
 
 let state: DolphinServerState = loadState();
 
-function persistState() {
-  try {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-    fs.writeFileSync(STATE_FILE, JSON.stringify(state, null, 2), "utf8");
-  } catch (err) {
-    console.warn("Could not persist state file:", err);
+let persistTimer: ReturnType<typeof setTimeout> | null = null;
+let persistInFlight = false;
+let persistQueued = false;
+
+async function flushStateToDisk(): Promise<void> {
+  if (persistInFlight) {
+    persistQueued = true;
+    return;
   }
+  persistInFlight = true;
+  try {
+    await fs.promises.mkdir(DATA_DIR, { recursive: true });
+    const tmpFile = `${STATE_FILE}.tmp`;
+    await fs.promises.writeFile(tmpFile, JSON.stringify(state, null, 2), "utf8");
+    await fs.promises.rename(tmpFile, STATE_FILE);
+  } catch (err) {
+    console.warn("Could not persist state file (continuing in memory):", err);
+  } finally {
+    persistInFlight = false;
+    if (persistQueued) {
+      persistQueued = false;
+      schedulePersist();
+    }
+  }
+}
+
+function schedulePersist() {
+  if (persistTimer) return;
+  persistTimer = setTimeout(() => {
+    persistTimer = null;
+    void flushStateToDisk();
+  }, 400);
 }
 
 function addLog(category: ActivityLogEntry["category"], summary: string, status: ActivityLogEntry["status"] = "ok") {
@@ -291,7 +362,7 @@ function addLog(category: ActivityLogEntry["category"], summary: string, status:
   if (state.logs.length > 150) {
     state.logs = state.logs.slice(0, 150);
   }
-  persistState();
+  schedulePersist();
 }
 
 function requireGeminiKey(res: Response): boolean {
@@ -497,10 +568,14 @@ function extractGeminiImageBase64(data: any): { base64: string; mimeType: string
 }
 
 const app = express();
+app.disable("x-powered-by");
 app.use(express.json({ limit: "25mb" }));
 
-// Open CORS for web, Capacitor, and Android clients
+// Security headers & CORS for web, Capacitor, and Android clients
 app.use((req: Request, res: Response, next: NextFunction) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "no-referrer");
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With");
@@ -511,30 +586,61 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   next();
 });
 
+// Optional API bearer auth (only enforced when DOLPHIN_API_TOKEN env var is explicitly set on Render)
+function requireOptionalApiAuth(req: Request, res: Response, next: NextFunction) {
+  if (!DOLPHIN_API_TOKEN) {
+    next();
+    return;
+  }
+  const auth = String(req.headers.authorization || "");
+  if (auth === `Bearer ${DOLPHIN_API_TOKEN}`) {
+    next();
+    return;
+  }
+  res.status(401).json({ error: "Unauthorized: valid Bearer DOLPHIN_API_TOKEN required." });
+}
+app.use("/api", requireOptionalApiAuth);
+
 app.get("/", (_req: Request, res: Response) => {
   res.json({
     service: "Dolphin AI Backend",
     owner: state.ownerName,
     status: "online",
+    port: PORT,
+    host: HOST,
     autonomousMode: state.autonomousMode,
     geminiConfigured: Boolean(GEMINI_API_KEY),
     facebookConfigured: Boolean(FB_PAGE_ID && FB_ACCESS_TOKEN),
+    instagramConfigured: Boolean(IG_USER_ID && FB_ACCESS_TOKEN),
   });
 });
 
-app.get("/health", (_req: Request, res: Response) => {
-  res.json({
+function healthPayload() {
+  return {
     ok: true,
     service: "Dolphin AI",
     owner: state.ownerName,
+    port: PORT,
+    host: HOST,
+    uptimeSeconds: Math.round(process.uptime()),
     autonomousMode: state.autonomousMode,
     geminiConfigured: Boolean(GEMINI_API_KEY),
     textModel: GEMINI_TEXT_MODEL,
     reasoningModel: GEMINI_REASONING_MODEL,
     fallbackModels: TEXT_MODEL_FALLBACK_CHAIN,
     facebookConfigured: Boolean(FB_PAGE_ID && FB_ACCESS_TOKEN),
+    instagramConfigured: Boolean(IG_USER_ID && FB_ACCESS_TOKEN),
+    supportedLanguages: Object.values(LANGUAGE_NAME_MAP).filter((v, i, arr) => arr.indexOf(v) === i),
     timestamp: new Date().toISOString(),
-  });
+  };
+}
+
+app.get("/health", (_req: Request, res: Response) => {
+  res.status(200).json(healthPayload());
+});
+
+app.get("/healthz", (_req: Request, res: Response) => {
+  res.status(200).json(healthPayload());
 });
 
 app.post("/api/chat", async (req: Request, res: Response) => {
@@ -805,14 +911,7 @@ app.post("/api/news", async (req: Request, res: Response) => {
     let modelUsed = "live-news-rss";
     if (GEMINI_API_KEY && articles.length > 0) {
       try {
-        const langLabel =
-          language.toLowerCase() === "fr"
-            ? "French"
-            : language.toLowerCase() === "en"
-            ? "English"
-            : language.toLowerCase() === "sw"
-            ? "Swahili"
-            : "Kirundi";
+        const langLabel = resolveLanguageName(language, "Kirundi");
         const headlineList = articles
           .map((a, i) => `${i + 1}. ${a.title} (${a.source || "News"}, ${a.publishedAt})`)
           .join("\n");
@@ -1577,6 +1676,243 @@ app.post("/api/document/analyze", async (req: Request, res: Response) => {
   }
 });
 
+// Autonomous Task Planner & Truthful Verification Contract
+app.post("/api/agent/plan", async (req: Request, res: Response) => {
+  try {
+    const goal = String(req.body?.goal || "").trim().slice(0, 2000);
+    const language = resolveLanguageName(req.body?.language, "Kirundi");
+    if (!goal) {
+      res.status(400).json({ error: "goal is required." });
+      return;
+    }
+
+    const sensitiveRe = /\b(pay|payment|transfer|money|bank|delete|remove|erase|publish|post to|broadcast|password|secret|pin|kugura|amafaranga|siba|tangaza)\b/i;
+    const requiresAuthDefault = sensitiveRe.test(goal);
+
+    if (!GEMINI_API_KEY) {
+      const steps = [
+        {
+          id: "step_1",
+          title: "Understand goal and verify permissions",
+          status: "completed",
+          requiresAuthorization: false,
+          service: "local_agent",
+        },
+        {
+          id: "step_2",
+          title: goal.slice(0, 100),
+          status: requiresAuthDefault ? "requires_authorization" : "pending",
+          requiresAuthorization: requiresAuthDefault,
+          service: requiresAuthDefault ? "owner_approval" : "android_or_backend",
+        },
+      ];
+      res.json({
+        goal,
+        language,
+        status: requiresAuthDefault ? "requires_authorization" : "pending",
+        steps,
+        note: "GEMINI_API_KEY is not set; generated deterministic plan.",
+      });
+      return;
+    }
+
+    const prompt = `Break this user instruction into 2-6 concrete, safe, executable steps.
+Reply strictly with raw JSON (no markdown fences):
+{"summary": string, "steps": [{"id": string, "title": string, "service": "android"|"web"|"social"|"messaging"|"ai"|"security", "requiresAuthorization": boolean, "reason": string}]}.
+Mark "requiresAuthorization": true ONLY for sensitive actions (financial transactions, deleting user data, publishing social posts, mass messages, or security changes).
+Language for titles/summary: ${language}.
+Instruction: ${goal}`;
+
+    const { data, modelUsed } = await callGeminiGenerateContent(resolveTextModel(req.body?.model, true), {
+      contents: [{ role: "user", parts: [{ text: prompt }] }],
+      generationConfig: { responseMimeType: "application/json", maxOutputTokens: 900, temperature: 0.2 },
+    });
+    const rawText = extractGeminiText(data);
+    const start = rawText.indexOf("{");
+    const end = rawText.lastIndexOf("}");
+    const parsed = start !== -1 && end > start ? JSON.parse(rawText.slice(start, end + 1)) : {};
+    const steps = (Array.isArray(parsed.steps) ? parsed.steps : []).slice(0, 8).map((s: any, idx: number) => ({
+      id: String(s?.id || `step_${idx + 1}`),
+      title: String(s?.title || "").slice(0, 160),
+      service: String(s?.service || "ai"),
+      requiresAuthorization: Boolean(s?.requiresAuthorization) || sensitiveRe.test(String(s?.title || "")),
+      status: Boolean(s?.requiresAuthorization) ? "requires_authorization" : "pending",
+      reason: String(s?.reason || "").slice(0, 180),
+    }));
+
+    addLog("autonomous", `Planned ${steps.length} steps for "${goal.slice(0, 48)}" (${modelUsed})`, "ok");
+    res.json({
+      goal,
+      summary: String(parsed.summary || ""),
+      model: modelUsed,
+      status: steps.some((s: any) => s.requiresAuthorization) ? "requires_authorization" : "pending",
+      steps,
+    });
+  } catch (err: any) {
+    const message = err?.message || "Agent planning failed.";
+    addLog("autonomous", message, "error");
+    res.status(502).json({ error: message });
+  }
+});
+
+// Truthful Multi-Platform Social Publishing Orchestrator (never fabricates unconfirmed posts!)
+app.post("/api/social/publish", async (req: Request, res: Response) => {
+  try {
+    const {
+      message = "",
+      imageUrl = "",
+      videoUrl = "",
+      link = "",
+      platforms = ["facebook", "instagram", "x", "youtube", "linkedin"],
+      ownerApproved = false,
+    } = req.body || {};
+
+    const cleanMessage = String(message || "").trim();
+    if (!cleanMessage && !imageUrl && !videoUrl && !link) {
+      res.status(400).json({ ok: false, error: "message, imageUrl, videoUrl, or link is required." });
+      return;
+    }
+
+    const requested = (Array.isArray(platforms) ? platforms : ["facebook"])
+      .map((p: any) => String(p || "").trim().toLowerCase())
+      .filter(Boolean);
+
+    if (!ownerApproved) {
+      res.json({
+        ok: false,
+        status: "requires_authorization",
+        message: "Publishing to social media requires explicit owner authorization.",
+        results: requested.map((platform: string) => ({
+          platform,
+          status: "requires_authorization",
+          detail: "Confirm publish action before sending to live social platforms.",
+        })),
+      });
+      return;
+    }
+
+    const results: Array<{ platform: string; status: "completed" | "failed" | "requires_authorization"; postId?: string; detail: string }> = [];
+
+    for (const platform of requested) {
+      if (platform === "facebook") {
+        if (!FB_PAGE_ID || !FB_ACCESS_TOKEN) {
+          results.push({
+            platform: "facebook",
+            status: "requires_authorization",
+            detail: "FB_PAGE_ID and FB_ACCESS_TOKEN are not configured on Render.",
+          });
+          continue;
+        }
+        try {
+          const endpoint = videoUrl
+            ? `https://graph.facebook.com/${FB_GRAPH_VERSION}/${encodeURIComponent(FB_PAGE_ID)}/videos`
+            : imageUrl
+            ? `https://graph.facebook.com/${FB_GRAPH_VERSION}/${encodeURIComponent(FB_PAGE_ID)}/photos`
+            : `https://graph.facebook.com/${FB_GRAPH_VERSION}/${encodeURIComponent(FB_PAGE_ID)}/feed`;
+          const params = new URLSearchParams();
+          params.set("access_token", FB_ACCESS_TOKEN);
+          if (videoUrl) {
+            params.set("file_url", String(videoUrl));
+            if (cleanMessage) params.set("description", cleanMessage);
+          } else if (imageUrl) {
+            params.set("url", String(imageUrl));
+            if (cleanMessage) params.set("caption", cleanMessage);
+          } else {
+            if (cleanMessage) params.set("message", cleanMessage);
+            if (link) params.set("link", String(link));
+          }
+          const r = await fetch(endpoint, { method: "POST", body: params });
+          const data = (await r.json()) as any;
+          if (!r.ok || data?.error) {
+            throw new Error(data?.error?.message || `Facebook HTTP ${r.status}`);
+          }
+          const postId = String(data.id || data.post_id || "");
+          state.totalSocialPosts += 1;
+          results.push({ platform: "facebook", status: "completed", postId, detail: `Published to Facebook Page (id=${postId}).` });
+        } catch (err: any) {
+          results.push({ platform: "facebook", status: "failed", detail: err?.message || "Facebook publish failed." });
+        }
+      } else if (platform === "instagram") {
+        if (!IG_USER_ID || !FB_ACCESS_TOKEN) {
+          results.push({
+            platform: "instagram",
+            status: "requires_authorization",
+            detail: "IG_USER_ID and FB_ACCESS_TOKEN are required for Instagram Business API publishing.",
+          });
+          continue;
+        }
+        if (!imageUrl && !videoUrl) {
+          results.push({
+            platform: "instagram",
+            status: "failed",
+            detail: "Instagram Graph API requires a public HTTPS imageUrl or videoUrl.",
+          });
+          continue;
+        }
+        try {
+          const createParams = new URLSearchParams();
+          createParams.set("access_token", FB_ACCESS_TOKEN);
+          if (videoUrl) {
+            createParams.set("media_type", "REELS");
+            createParams.set("video_url", String(videoUrl));
+          } else {
+            createParams.set("image_url", String(imageUrl));
+          }
+          if (cleanMessage) createParams.set("caption", cleanMessage);
+          const createRes = await fetch(`https://graph.facebook.com/${FB_GRAPH_VERSION}/${encodeURIComponent(IG_USER_ID)}/media`, {
+            method: "POST",
+            body: createParams,
+          });
+          const createData = (await createRes.json()) as any;
+          if (!createRes.ok || createData?.error || !createData?.id) {
+            throw new Error(createData?.error?.message || `Instagram container HTTP ${createRes.status}`);
+          }
+          const pubParams = new URLSearchParams();
+          pubParams.set("access_token", FB_ACCESS_TOKEN);
+          pubParams.set("creation_id", String(createData.id));
+          const pubRes = await fetch(`https://graph.facebook.com/${FB_GRAPH_VERSION}/${encodeURIComponent(IG_USER_ID)}/media_publish`, {
+            method: "POST",
+            body: pubParams,
+          });
+          const pubData = (await pubRes.json()) as any;
+          if (!pubRes.ok || pubData?.error) {
+            throw new Error(pubData?.error?.message || `Instagram publish HTTP ${pubRes.status}`);
+          }
+          const postId = String(pubData.id || "");
+          state.totalSocialPosts += 1;
+          results.push({ platform: "instagram", status: "completed", postId, detail: `Published to Instagram (id=${postId}).` });
+        } catch (err: any) {
+          results.push({ platform: "instagram", status: "failed", detail: err?.message || "Instagram publish failed." });
+        }
+      } else {
+        results.push({
+          platform,
+          status: "requires_authorization",
+          detail: `${platform} OAuth API credentials are not configured on this Render backend.`,
+        });
+      }
+    }
+
+    const succeeded = results.filter((r) => r.status === "completed").length;
+    const failed = results.filter((r) => r.status === "failed").length;
+    const overallStatus =
+      succeeded === results.length
+        ? "completed"
+        : succeeded > 0
+        ? "partial"
+        : failed > 0
+        ? "failed"
+        : "requires_authorization";
+
+    addLog("social", `Multi-publish status=${overallStatus} (ok=${succeeded}, failed=${failed}, total=${results.length})`, failed > 0 ? "error" : "ok");
+    res.json({ ok: succeeded > 0, status: overallStatus, succeeded, failed, total: results.length, results });
+  } catch (err: any) {
+    const message = err?.message || "Multi-platform publish failed.";
+    addLog("social", message, "error");
+    res.status(502).json({ ok: false, status: "failed", error: message });
+  }
+});
+
 // Global JSON error handler (e.g. invalid JSON body or payload too large)
 app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
   console.error("Unhandled Express error:", err?.message || err);
@@ -1585,8 +1921,28 @@ app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
   });
 });
 
-addLog("system", `Dolphin AI backend booted (Autonomous=${state.autonomousMode})`, "info");
+// Bind HTTP server to 0.0.0.0:$PORT immediately BEFORE any non-essential disk I/O
+const server = http.createServer(app);
+server.keepAliveTimeout = 120_000;
+server.headersTimeout = 121_000;
 
-app.listen(PORT, "0.0.0.0", () => {
-  console.log(`Dolphin AI backend listening on port ${PORT} (autonomous=${state.autonomousMode})`);
+server.on("error", (err: NodeJS.ErrnoException) => {
+  console.error(`HTTP server failed to bind ${HOST}:${PORT}:`, err.message);
+  process.exit(1);
 });
+
+server.listen(PORT, HOST, () => {
+  console.log(`Dolphin AI backend listening on http://${HOST}:${PORT} (autonomous=${state.autonomousMode})`);
+  addLog("system", `Dolphin AI backend booted on ${HOST}:${PORT} (Autonomous=${state.autonomousMode})`, "info");
+});
+
+function gracefulShutdown(signal: string) {
+  console.log(`Received ${signal} — flushing state and closing server cleanly`);
+  server.close(() => {
+    void flushStateToDisk().finally(() => process.exit(0));
+  });
+  setTimeout(() => process.exit(0), 5_000).unref();
+}
+
+process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
+process.on("SIGINT", () => gracefulShutdown("SIGINT"));
