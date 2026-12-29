@@ -124,6 +124,7 @@ class DolphinMusicPlayer(private val appContext: Context) {
                     errorMessage = null,
                 )
                 startProgressTicker()
+                DolphinMusicService.sync(appContext, isPlayingOrActive = true)
             }
             player.setOnCompletionListener {
                 when (_state.value.repeatMode) {
@@ -187,6 +188,7 @@ class DolphinMusicPlayer(private val appContext: Context) {
                 mp.start()
                 _state.value = _state.value.copy(isPlaying = true)
                 startProgressTicker()
+                DolphinMusicService.sync(appContext, isPlayingOrActive = true)
             }
         }
     }
@@ -199,6 +201,9 @@ class DolphinMusicPlayer(private val appContext: Context) {
         }
         tickerJob?.cancel()
         _state.value = _state.value.copy(isPlaying = false)
+        if (_state.value.currentSong != null) {
+            DolphinMusicService.sync(appContext, isPlayingOrActive = true)
+        }
     }
 
     fun playNext() {
@@ -345,6 +350,7 @@ class DolphinMusicPlayer(private val appContext: Context) {
             sleepTimerRemainingSec = 0,
             errorMessage = null,
         )
+        DolphinMusicService.sync(appContext, isPlayingOrActive = false)
     }
 
     fun release() {

@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -44,6 +45,14 @@ import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.ui.res.painterResource
+import com.example.R
+import com.example.music.DolphinSongIdentifier
+import com.example.music.SongIdentifyResult
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -112,10 +121,51 @@ fun MusicPlayerTab(
     onSetSortMode: (SongSortMode) -> Unit = {},
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
     var showVlcDeck by remember { mutableStateOf(false) }
     var favoritesOnly by remember { mutableStateOf(false) }
     var hasPermission by remember { mutableStateOf(PhoneMusicRepository.hasAudioPermission(context)) }
+    var isRecordingSong by remember { mutableStateOf(false) }
+    var isIdentifyingSong by remember { mutableStateOf(false) }
+    var songCountdownSec by remember { mutableIntStateOf(0) }
+    var identifyResult by remember { mutableStateOf<SongIdentifyResult?>(DolphinSongIdentifier.getLastResult(context)) }
+    var hasPendingOfflineClip by remember { mutableStateOf(DolphinSongIdentifier.hasPendingOfflineClip(context)) }
+
+    fun startFiveSecondSongIdentify() {
+        if (isRecordingSong || isIdentifyingSong) return
+        scope.launch {
+            isRecordingSong = true
+            isIdentifyingSong = false
+            songCountdownSec = 5
+            val res = DolphinSongIdentifier.recordFiveSecondsAndIdentify(
+                context = context,
+                onCountdownTick = { sec -> songCountdownSec = sec },
+                onIdentifying = {
+                    isRecordingSong = false
+                    isIdentifyingSong = true
+                },
+            )
+            isRecordingSong = false
+            isIdentifyingSong = false
+            songCountdownSec = 0
+            identifyResult = res
+            hasPendingOfflineClip = DolphinSongIdentifier.hasPendingOfflineClip(context)
+        }
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            startFiveSecondSongIdentify()
+        } else {
+            identifyResult = SongIdentifyResult(
+                found = false,
+                errorMessage = "Uburenganzira bwa Microphone burakenewe kugira mfate amasegonda 5 y'ururirimbo.",
+            )
+        }
+    }
 
     val audioPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -139,6 +189,15 @@ fun MusicPlayerTab(
     LaunchedEffect(Unit) {
         hasPermission = PhoneMusicRepository.hasAudioPermission(context)
         if (hasPermission && songs.isEmpty()) onRefreshSongs()
+        if (DolphinSongIdentifier.hasPendingOfflineClip(context) && DolphinSongIdentifier.isOnline(context)) {
+            isIdentifyingSong = true
+            val pendingRes = DolphinSongIdentifier.tryIdentifyPendingIfOnline(context, postNotification = false)
+            isIdentifyingSong = false
+            if (pendingRes != null) {
+                identifyResult = pendingRes
+            }
+            hasPendingOfflineClip = DolphinSongIdentifier.hasPendingOfflineClip(context)
+        }
     }
 
     val displaySongs = remember(songs, query, favoritesOnly, playerState.favoriteSongIds, playerState.sortMode) {
@@ -182,27 +241,27 @@ fun MusicPlayerTab(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(42.dp)
+                                .size(44.dp)
                                 .background(Obsidian800, CircleShape)
-                                .border(1.5.dp, Cyan400.copy(alpha = 0.7f), CircleShape),
+                                .border(1.5.dp, Cyan400.copy(alpha = 0.85f), CircleShape),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                Icons.Rounded.GraphicEq,
-                                contentDescription = null,
+                                painter = painterResource(R.drawable.ic_dolphin_fish),
+                                contentDescription = "Dolphin Music",
                                 tint = Cyan400,
-                                modifier = Modifier.size(24.dp),
+                                modifier = Modifier.size(26.dp),
                             )
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Dolphin Media Player",
+                                text = "Dolphin Music",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = Cyan400,
                             )
                             Text(
-                                text = "VLC-style · EQ · Bass · Speed · Sleep Timer",
+                                text = "VLC-style · Lock Screen · EQ · Bass · Speed",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -268,6 +327,140 @@ fun MusicPlayerTab(
                             Icon(Icons.Rounded.VideoLibrary, contentDescription = null, tint = Cyan400, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("YouTube", color = Cyan400)
+                        }
+                    }
+
+                    // 5-Second Song Recognition Button (Shazam-style, works offline -> auto-lookup on reconnect)
+                    Button(
+                        onClick = {
+                            if (DolphinSongIdentifier.hasRecordPermission(context)) {
+                                startFiveSecondSongIdentify()
+                            } else {
+                                micPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
+                            }
+                        },
+                        enabled = !isRecordingSong && !isIdentifyingSong,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isRecordingSong) Rose400 else Cyan400,
+                            contentColor = Obsidian950,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("music_identify_5s_button"),
+                    ) {
+                        when {
+                            isRecordingSong -> {
+                                Icon(Icons.Rounded.Mic, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Ndi gufata amajwi... ${songCountdownSec}s", fontWeight = FontWeight.Bold)
+                            }
+                            isIdentifyingSong -> {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = Obsidian950,
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Ndiko ndarondera kuri internet...", fontWeight = FontWeight.Bold)
+                            }
+                            else -> {
+                                Icon(Icons.Rounded.Mic, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Menya ururirimbo (5s)", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+
+                    if (hasPendingOfflineClip && !isIdentifyingSong) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Obsidian800,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "Amasegonda 5 yabitswe! Dolphin izorondera urwo ruririmbo yonyene niwahura na internet.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Amber400,
+                                modifier = Modifier.padding(10.dp),
+                            )
+                        }
+                    }
+
+                    identifyResult?.let { res ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Obsidian800,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(
+                                    width = 1.dp,
+                                    color = if (res.found) Cyan400.copy(alpha = 0.7f) else Amber400.copy(alpha = 0.5f),
+                                    shape = RoundedCornerShape(12.dp),
+                                ),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = when {
+                                            res.found -> "🎵 ${res.title}${if (res.artist.isNotBlank()) " — ${res.artist}" else ""}"
+                                            res.savedOffline -> "Yabitswe kugira ironderwe online"
+                                            else -> "Ntirwamenyekanye"
+                                        },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (res.found) Cyan400 else Amber400,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    IconButton(
+                                        onClick = { identifyResult = null },
+                                    ) {
+                                        Icon(Icons.Rounded.Close, contentDescription = "Funga", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                                val detail = res.summary.ifBlank { res.errorMessage.orEmpty() }
+                                if (detail.isNotBlank()) {
+                                    Text(
+                                        text = detail,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                                if (res.found && res.lyricsHint.isNotBlank()) {
+                                    Text(
+                                        text = "Amajambo: \"${res.lyricsHint}\"",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                if (res.found) {
+                                    val searchTarget = res.youtubeQuery.ifBlank {
+                                        listOf(res.title, res.artist).filter { it.isNotBlank() }.joinToString(" ")
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                query = res.title
+                                                onSearchAndPlay(res.title)
+                                            },
+                                            modifier = Modifier.weight(1f).height(48.dp),
+                                        ) {
+                                            Text("Vuza kuri Phone", maxLines = 1)
+                                        }
+                                        Button(
+                                            onClick = { onOpenYouTube(searchTarget) },
+                                            colors = ButtonDefaults.buttonColors(containerColor = Sapphire400, contentColor = Obsidian950),
+                                            modifier = Modifier.weight(1f).height(48.dp),
+                                        ) {
+                                            Text("YouTube", maxLines = 1)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 

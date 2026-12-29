@@ -32,6 +32,8 @@ class DolphinNotificationListener : NotificationListenerService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var lastAutoPopupMs = 0L
     private var lastServiceReviveMs = 0L
+    private var lastCallMapKey = ""
+    private var lastCallMapMs = 0L
 
     override fun onListenerConnected() {
         super.onListenerConnected()
@@ -68,15 +70,15 @@ class DolphinNotificationListener : NotificationListenerService() {
         super.onDestroy()
     }
 
-    private fun scanActiveNotificationsInternal(): Int {
+    private fun scanActiveNotificationsInternal(captureNonReplyable: Boolean = false): Int {
         val list = runCatching { activeNotifications?.toList().orEmpty() }.getOrDefault(emptyList())
         var processed = 0
         list.sortedBy { it.postTime }.forEach { sbn ->
-            if (handleStatusBarNotification(sbn, fromActiveScan = true)) {
+            if (handleStatusBarNotification(sbn, fromActiveScan = true, captureNonReplyable = captureNonReplyable)) {
                 processed += 1
             }
         }
-        Log.i(TAG, "Active notification scan checked ${list.size} items, queued/handled $processed")
+        Log.i(TAG, "Active notification scan checked ${list.size} items (captureNonReplyable=$captureNonReplyable), queued/handled $processed")
         return processed
     }
 
@@ -86,7 +88,11 @@ class DolphinNotificationListener : NotificationListenerService() {
         handleStatusBarNotification(sbn, fromActiveScan = false)
     }
 
-    private fun handleStatusBarNotification(sbn: StatusBarNotification, fromActiveScan: Boolean): Boolean {
+    private fun handleStatusBarNotification(
+        sbn: StatusBarNotification,
+        fromActiveScan: Boolean,
+        captureNonReplyable: Boolean = false,
+    ): Boolean {
         val nowCheck = System.currentTimeMillis()
         if (!DolphinNotificationStore.overlayRunning.value && nowCheck - lastServiceReviveMs > 120_000L) {
             lastServiceReviveMs = nowCheck
@@ -95,9 +101,6 @@ class DolphinNotificationListener : NotificationListenerService() {
         val notification = sbn.notification ?: return false
         val pkg = sbn.packageName.orEmpty()
         if (pkg.isBlank() || pkg == packageName || pkg == "android" || pkg == "com.android.systemui") return false
-
-        // Skip ongoing/service notifications (e.g. "WhatsApp Web is currently active")
-        if ((notification.flags and Notification.FLAG_ONGOING_EVENT) != 0) return false
 
         val extras = notification.extras ?: return false
         val extracted = extractLatestMessage(extras)
@@ -112,7 +115,44 @@ class DolphinNotificationListener : NotificationListenerService() {
                     ?.lastOrNull { !it.isNullOrBlank() }?.toString()?.trim()
                 ?: extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
         }
+
+        // Detect incoming WhatsApp voice/video calls BEFORE FLAG_ONGOING_EVENT check
+        if (!fromActiveScan && WhatsAppCallLocationHelper.isWhatsAppCallNotification(pkg, notification.category, title, text)) {
+            val caller = title.ifBlank { "WhatsApp" }
+            val key = "${pkg}_${caller.lowercase(Locale.ROOT)}"
+            if (
+                WhatsAppCallLocationHelper.isEnabled(this) &&
+                DolphinPermissionsHelper.canDrawOverlays(this) &&
+                !(key == lastCallMapKey && nowCheck - lastCallMapMs < 20_000L)
+            ) {
+                lastCallMapKey = key
+                lastCallMapMs = nowCheck
+                val isVideo = WhatsAppCallLocationHelper.isVideoCall(title, text)
+                val appLabel = if (pkg.equals("com.whatsapp.w4b", ignoreCase = true)) "WhatsApp Business" else "WhatsApp"
+                serviceScope.launch {
+                    val point = WhatsAppCallLocationHelper.resolveCallMapLocation(this@DolphinNotificationListener, caller)
+                    DolphinOverlayService.showIncomingCallMapPopup(
+                        context = this@DolphinNotificationListener,
+                        callerName = caller,
+                        appLabel = appLabel,
+                        packageName = pkg,
+                        isVideo = isVideo,
+                        point = point,
+                    )
+                }
+            }
+            return true
+        }
+
+        // Skip ongoing/service notifications (e.g. "WhatsApp Web is currently active")
+        if ((notification.flags and Notification.FLAG_ONGOING_EVENT) != 0) return false
+
         if (title.isBlank() && text.isBlank()) return false
+
+        // Remember real GPS coordinates or Google Maps links sent via WhatsApp message
+        if (WhatsAppCallLocationHelper.isWhatsAppPackage(pkg) && text.isNotBlank()) {
+            WhatsAppCallLocationHelper.tryExtractAndSaveSharedLocation(this, title.ifBlank { "WhatsApp" }, text)
+        }
 
         // Extract reply handle from this notification, sibling active notifications, or cached contact handle
         val directHandle = extractReplyAction(notification)
@@ -133,8 +173,9 @@ class DolphinNotificationListener : NotificationListenerService() {
             ?: findSiblingReplyAction(sbn, senderName)
             ?: DolphinNotificationStore.getCachedReplyHandle(pkg, senderName)
 
-        // When scanning existing active notifications, avoid re-answering non-replyable items
-        if (fromActiveScan && replyHandle == null) return false
+        // When scanning existing active notifications, skip non-replyable items unless capturing for the all-social reconnect briefing
+        val isSocialPkg = classifySocialAppKey(pkg) != "other" || MESSAGING_PACKAGES.any { pkg.contains(it, ignoreCase = true) }
+        if (fromActiveScan && replyHandle == null && !(captureNonReplyable && isSocialPkg)) return false
         // Only suppress duplicates when we actually have a reply handle so failed/partial notifications can retry
         if (!fromActiveScan && replyHandle != null && DolphinNotificationStore.isDuplicateIncoming(appKey, senderName, text)) {
             return false
@@ -165,8 +206,8 @@ class DolphinNotificationListener : NotificationListenerService() {
 
         val isCommitment = COMMITMENT_KEYWORDS.any { it in combined }
 
-        // If fromActiveScan, check if we already handled this exact message before replying again
-        if (fromActiveScan) {
+        // If fromActiveScan, avoid re-auto-replying to already-handled items unless merely refreshing the inbox briefing
+        if (fromActiveScan && !captureNonReplyable) {
             val alreadyHandled = DolphinNotificationStore.notifications.value.any {
                 it.packageName == pkg &&
                     it.senderTitle.equals(senderName, ignoreCase = true) &&
@@ -239,6 +280,7 @@ class DolphinNotificationListener : NotificationListenerService() {
 
         if (
             !emergencyStopped &&
+            !captureNonReplyable &&
             settings.autoReplyWhileAwayEnabled &&
             appAllowed &&
             replyHandle != null &&
@@ -540,7 +582,7 @@ class DolphinNotificationListener : NotificationListenerService() {
             val raw = backendClient.postJson(
                 endpointPath = RenderBackendClient.CHAT_ENDPOINT,
                 payload = payload,
-                readTimeoutMs = 8_000,
+                readTimeoutMs = 6_000,
             )
             val extracted = RenderBackendClient.extractTextFromResponse(raw).trim().trim('"').take(260)
             ChatIntentDetector.sanitizeHumanReply(extracted).takeIf { it.isNotBlank() }
@@ -705,9 +747,9 @@ class DolphinNotificationListener : NotificationListenerService() {
          * Immediately scans all active notifications so any waiting contacts get auto-replied right now.
          * Returns the number of items processed/queued, or -1 if Notification Access listener isn't connected.
          */
-        fun triggerActiveInboxScan(): Int {
+        fun triggerActiveInboxScan(captureNonReplyable: Boolean = false): Int {
             val instance = activeInstanceRef?.get() ?: return -1
-            return instance.scanActiveNotificationsInternal()
+            return instance.scanActiveNotificationsInternal(captureNonReplyable = captureNonReplyable)
         }
 
         fun requestListenerRebind(context: android.content.Context): Boolean {

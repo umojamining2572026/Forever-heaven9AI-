@@ -242,12 +242,12 @@ fun ConsoleTab(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
+                        .padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    // Model selector dropdown
-                    Box {
+                    // Model selector dropdown (flexes cleanly so right actions never wrap)
+                    Box(modifier = Modifier.weight(1f, fill = false)) {
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = Obsidian850,
@@ -263,9 +263,9 @@ fun ConsoleTab(
                         ) {
                             Row(
                                 modifier = Modifier
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.AutoAwesome,
@@ -278,7 +278,9 @@ fun ConsoleTab(
                                     style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
+                                    softWrap = false,
                                     overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
                                 )
                                 Icon(
                                     imageVector = Icons.Rounded.KeyboardArrowDown,
@@ -372,6 +374,7 @@ fun ConsoleTab(
                                 )
                             }
                         }
+                        Spacer(modifier = Modifier.width(2.dp))
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = Sapphire500,
@@ -382,20 +385,22 @@ fun ConsoleTab(
                         ) {
                             Row(
                                 modifier = Modifier
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Add,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.onPrimary,
-                                    modifier = Modifier.size(18.dp),
+                                    modifier = Modifier.size(16.dp),
                                 )
                                 Text(
                                     text = "New",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.onPrimary,
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
                         }

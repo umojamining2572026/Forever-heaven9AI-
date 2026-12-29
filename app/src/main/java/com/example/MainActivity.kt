@@ -1,10 +1,12 @@
 package com.example
 
+import android.Manifest
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -46,6 +48,10 @@ class MainActivity : ComponentActivity() {
     private var sideButtonPressCount by mutableIntStateOf(0)
     private var recorderSideButtonActive = false
 
+    private val locationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { /* Permissions state is automatically checked when the map overlay or Settings screen refreshes */ }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         PerformanceMonitor.markAppCreateStart()
         super.onCreate(savedInstanceState)
@@ -60,6 +66,7 @@ class MainActivity : ComponentActivity() {
         DolphinAlwaysOnHelper.ensureRunning(this)
         openPlannerRequested = intent?.getBooleanExtra(DailyPlannerNotifications.EXTRA_OPEN_PLANNER, false) == true
         openLearnRequested = intent?.getBooleanExtra(DailyPlannerNotifications.EXTRA_OPEN_LEARN, false) == true
+        handleLocationPermissionIntent(intent)
 
         // STEP 3: Enable edge-to-edge rendering.
         enableEdgeToEdge()
@@ -94,6 +101,18 @@ class MainActivity : ComponentActivity() {
         }
         if (intent.getBooleanExtra(DailyPlannerNotifications.EXTRA_OPEN_LEARN, false)) {
             openLearnRequested = true
+        }
+        handleLocationPermissionIntent(intent)
+    }
+
+    private fun handleLocationPermissionIntent(intent: Intent?) {
+        if (intent?.action == com.example.overlay.WhatsAppCallLocationHelper.ACTION_REQUEST_LOCATION_PERMISSION) {
+            locationPermissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                ),
+            )
         }
     }
 

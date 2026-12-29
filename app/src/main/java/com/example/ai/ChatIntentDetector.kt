@@ -11,17 +11,17 @@ object ChatIntentDetector {
 
     private val IMAGE_TRIGGER_PREFIXES = listOf(
         // Kirundi
-        Regex("""(?i)^\s*(ndagusaba\s+)?(nkorera|nkora|kora|ndakore|ntunganyiriza|mpingurira|shushanya|nshushanyiriza|nyereka\s+ifoto\s+ya|nshaka\s+ifoto\s+ya|tengeneza)\s+(ifoto|ishusho|amafoto|picha|foto)\s+(ya|y'|yo|yerekana|irimo|n'|a\s+photo\s+of)?\s*"""),
-        Regex("""(?i)^\s*(nkorera|kora|ndakore|ntunganyiriza|mpingurira)\s+(ifoto|ishusho|foto)\s+"""),
+        Regex("""(?i)^\s*(ndagusaba\s+)?(nkorera|nkora|kora|ndakore|ntunganyiriza|mpingurira|shushanya|nshushanyiriza|impa|mpa|umpa|nzana|zanira|duhe|nyereka|nshaka|tengeneza)\s+(ifoto|ishusho|amafoto|picha|foto)\s+(?:(?:ya|y'|yo|yu|yerekana|irimo|n'|a\s+photo\s+of)\s+|y(?=[aeiou]))?"""),
+        Regex("""(?i)^\s*(nkorera|kora|ndakore|ntunganyiriza|mpingurira|impa|mpa|umpa|nzana|zanira|duhe)\s+(ifoto|ishusho|foto)\s+"""),
         Regex("""(?i)^\s*(nshushanyiriza|shushanya|hindura\s+iyi\s+foto|mpindurira\s+iyi\s+foto|hindura\s+ifoto|mpindurira\s+ifoto)\s+"""),
         // English
-        Regex("""(?i)^\s*(please\s+)?(generate|create|make|draw|paint|design|render|imagine)\s+(me\s+)?(an?\s+)?(image|photo|picture|illustration|artwork|logo|wallpaper|portrait|pic)(\s+of|\s+showing|\s+with)?\s+"""),
+        Regex("""(?i)^\s*(please\s+)?(generate|create|make|draw|paint|design|render|imagine|give\s+me|show\s+me)\s+(me\s+)?(an?\s+)?(image|photo|picture|illustration|artwork|logo|wallpaper|portrait|pic)(\s+of|\s+showing|\s+with)?\s+"""),
         Regex("""(?i)^\s*(draw|paint|imagine)\s+(me\s+)?"""),
         // French
-        Regex("""(?i)^\s*(s'il\s+te\s+plait\s+|stp\s+)?(g[eé]n[eè]re|cr[eé]e|fais|fabrique|dessine|imagine)\s+(moi\s+)?(une?\s+)?(image|photo|illustration|dessin|portrait)(\s+de|\s+d'|\s+montrant|\s+avec)?\s+"""),
+        Regex("""(?i)^\s*(s'il\s+te\s+plait\s+|stp\s+)?(g[eé]n[eè]re|cr[eé]e|fais|fabrique|dessine|imagine|donne|montre)(-moi|\s+moi)?\s+(une?\s+)?(image|photo|illustration|dessin|portrait)(\s+de|\s+d'|\s+montrant|\s+avec)?\s+"""),
         Regex("""(?i)^\s*(dessine|peins)(-moi|\s+moi)?\s+"""),
         // Swahili
-        Regex("""(?i)^\s*(tafadhali\s+)?(tengeneza|nitengenezee|nifanyie|chora|unda)\s+(picha|mchoro)(\s+ya|\s+yangu)?\s+"""),
+        Regex("""(?i)^\s*(tafadhali\s+)?(tengeneza|nitengenezee|nifanyie|chora|unda|nipe|nionyeshe)\s+(picha|mchoro)(\s+ya|\s+yangu)?\s+"""),
     )
 
     private val NEWS_TRIGGER_REGEX = Regex(
@@ -71,7 +71,7 @@ object ChatIntentDetector {
                     .removeSuffix("!")
                     .trim()
                 if (cleaned.length >= 2) {
-                    return cleaned
+                    return normalizeVisualTopic(cleaned)
                 }
             }
         }
@@ -81,21 +81,29 @@ object ChatIntentDetector {
         val embeddedMarkers = listOf(
             "nkorera ifoto ",
             "kora ifoto ",
+            "impa ifoto ",
+            "mpa ifoto ",
+            "nzana ifoto ",
             "nkorera ishusho ",
             "kora ishusho ",
             "unkorera ifoto ",
             "tengeneza picha ",
+            "nipe picha ",
             "generate an image of ",
             "create an image of ",
             "make a photo of ",
+            "give me a photo of ",
             "crée une image de ",
             "cree une image de ",
         )
         for (marker in embeddedMarkers) {
             val idx = low.indexOf(marker)
             if (idx >= 0) {
-                val subject = text.substring(idx + marker.length).trim().trimEnd('.', '!')
-                if (subject.length >= 2) return subject
+                val subject = text.substring(idx + marker.length)
+                    .replace(Regex("""(?i)^(?:(?:ya|y'|yo|yu)\s+|y(?=[aeiou]))"""), "")
+                    .trim()
+                    .trimEnd('.', '!')
+                if (subject.length >= 2) return normalizeVisualTopic(subject)
             }
         }
 
@@ -160,15 +168,36 @@ object ChatIntentDetector {
         // Clean common question, history, and story prefixes across Kirundi, English, French, Swahili
         val cleaned = text
             .replace(
-                Regex("""(?i)\b(ni\s+iki|niki|mbwira|sobanura|nsobanurira|nyereka|ni\s+ande|ni\s+hehe|amateka|inkuru|ubuzima|ibyerekeye|ijanye|ajanye|namafoto|n'?amafoto|amafoto|ifoto|ishiramo|ushiramwo|hamwe|arikumwe|what\s+is|who\s+is|where\s+is|tell\s+me\s+about|explain|show\s+me|history\s+of|story\s+of|biography\s+of|with\s+photos?|with\s+images?|c'est\s+quoi|qui\s+est|parle[- ]moi\s+de|explique|histoire\s+de|histoire\s+d'|vie\s+de|biographie\s+de|avec\s+photos?|ni\s+nini|nieleze|eleza|historia\s+ya|hadithi\s+ya|maisha\s+ya|kuhusu|about|kuri|ibijyanye\s+na|iby'|ibya|vy'|vya|y'|bwa|bya|wa|w'|ya|yo|la|le|les|de|du|des)\b"""),
+                Regex("""(?i)\b(ni\s+iki|niki|mbwira|sobanura|nsobanurira|nyereka|impa|mpa|umpa|nzana|zanira|duhe|nshaka|ni\s+ande|ni\s+hehe|amateka|inkuru|ubuzima|ibyerekeye|ijanye|ajanye|namafoto|n'?amafoto|amafoto|ifoto|ishiramo|ushiramwo|hamwe|arikumwe|what\s+is|who\s+is|where\s+is|tell\s+me\s+about|explain|show\s+me|give\s+me|history\s+of|story\s+of|biography\s+of|with\s+photos?|with\s+images?|c'est\s+quoi|qui\s+est|parle[- ]moi\s+de|explique|histoire\s+de|histoire\s+d'|vie\s+de|biographie\s+de|avec\s+photos?|ni\s+nini|nieleze|eleza|historia\s+ya|hadithi\s+ya|maisha\s+ya|kuhusu|about|kuri|ibijyanye\s+na|iby'|ibya|vy'|vya|y'|bwa|bya|wa|w'|ya|yo|yu|la|le|les|de|du|des)\b"""),
                 " "
             )
+            .replace(Regex("""(?i)\by(?=[aeiou][a-z]{3,})"""), "")
             .replace(Regex("""[?!.,;:"'()]+"""), " ")
             .replace(Regex("""\s+"""), " ")
             .trim()
 
         val words = cleaned.split(" ").filter { it.length >= 3 }
         if (words.isEmpty()) return null
-        return words.take(5).joinToString(" ")
+        return normalizeVisualTopic(words.take(5).joinToString(" "))
+    }
+
+    /**
+     * Maps common Kirundi celestial/nature nouns so Wikipedia/Wikimedia & image generators
+     * return crisp, accurate imagery instead of literal unknown tokens.
+     */
+    fun normalizeVisualTopic(raw: String): String {
+        val trimmed = raw.trim()
+        val low = trimmed.lowercase(Locale.ROOT)
+            .replace("'", " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        return when (low) {
+            "umubumbe wisi", "umubumbe w isi", "yumubumbe wisi", "umubumbe isi", "isi", "wisi", "w isi" -> "Planet Earth"
+            "ukwezi" -> "Moon"
+            "izuba" -> "Sun"
+            "inyenyeri" -> "Stars galaxy"
+            "ikiyaga tanganyika", "tanganyika" -> "Lake Tanganyika"
+            else -> trimmed
+        }
     }
 }

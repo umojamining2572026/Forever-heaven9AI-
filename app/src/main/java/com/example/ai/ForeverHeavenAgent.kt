@@ -11,15 +11,19 @@ import com.example.data.DailyActionType
 import com.example.data.WorkspaceRepository
 import com.example.diagnostics.PerformanceMonitor
 import com.example.planner.DailyPlannerScheduler
+import java.net.SocketTimeoutException
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 
 private const val TAG = "ForeverHeavenAgent"
-private const val CHAT_TIMEOUT_MS = 28_000L
-private const val PLANNER_TIMEOUT_MS = 30_000L
+private const val CHAT_TIMEOUT_MS = 45_000L
+private const val STREAM_TIMEOUT_MS = 28_000L
+private const val FAST_RETRY_TIMEOUT_MS = 25_000L
+private const val PLANNER_TIMEOUT_MS = 45_000L
 private const val MAX_AGENT_TURNS = 3
 
 private const val SYSTEM_PROMPT = """You are Dolphin, Delphine's brilliant, warm, deeply intelligent autonomous personal assistant running natively on Android with offline-first local storage and long-term conversation memory.
@@ -154,10 +158,10 @@ class ForeverHeavenAgent(
                 }
             }
             val streamAttempt = runCatching {
-                withTimeout(CHAT_TIMEOUT_MS) {
+                withTimeout(STREAM_TIMEOUT_MS) {
                     backendClient.postChatStream(
                         payload = streamPayload,
-                        readTimeoutMs = 28_000,
+                        readTimeoutMs = STREAM_TIMEOUT_MS.toInt(),
                         onDelta = onStreamDelta,
                     )
                 }
@@ -172,8 +176,8 @@ class ForeverHeavenAgent(
                 }
             } else {
                 val err = streamAttempt.exceptionOrNull()
-                if (err is CancellationException) throw err
-                Log.w(TAG, "Stream endpoint unavailable; falling back to /api/chat", err)
+                if (err is CancellationException && err !is TimeoutCancellationException) throw err
+                Log.w(TAG, "Stream endpoint unavailable or timed out; falling back to /api/chat", err)
                 PerformanceMonitor.recordRetry()
             }
         }
@@ -200,12 +204,30 @@ class ForeverHeavenAgent(
                     }
                 }
 
-                val rawResponse = withTimeout(CHAT_TIMEOUT_MS) {
-                    backendClient.postJson(
-                        endpointPath = RenderBackendClient.CHAT_ENDPOINT,
-                        payload = payload,
-                        readTimeoutMs = 28_000,
-                    )
+                val rawResponse = try {
+                    withTimeout(CHAT_TIMEOUT_MS) {
+                        backendClient.postJson(
+                            endpointPath = RenderBackendClient.CHAT_ENDPOINT,
+                            payload = payload,
+                            readTimeoutMs = CHAT_TIMEOUT_MS.toInt(),
+                        )
+                    }
+                } catch (timeoutErr: Exception) {
+                    val isTimeout = timeoutErr is TimeoutCancellationException || timeoutErr is SocketTimeoutException
+                    if (!isTimeout || activeModel == AgentModelOption.FLASH_LITE) throw timeoutErr
+                    Log.w(TAG, "Primary model ${activeModel.modelId} timed out; retrying once with Flash-Lite", timeoutErr)
+                    PerformanceMonitor.recordRetry()
+                    val fastPayload = JSONObject(payload.toString()).apply {
+                        put("model", AgentModelOption.FLASH_LITE.modelId)
+                        put("reasoningMode", false)
+                    }
+                    withTimeout(FAST_RETRY_TIMEOUT_MS) {
+                        backendClient.postJson(
+                            endpointPath = RenderBackendClient.CHAT_ENDPOINT,
+                            payload = fastPayload,
+                            readTimeoutMs = FAST_RETRY_TIMEOUT_MS.toInt(),
+                        )
+                    }
                 }
 
                 val obj = runCatching { JSONObject(rawResponse.trim()) }.getOrNull()

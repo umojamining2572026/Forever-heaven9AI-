@@ -170,4 +170,234 @@ class DolphinCoreUpgradeTest {
         val q3 = com.example.ai.ChatIntentDetector.extractVisualSearchQuery("Histoire de l'Empire Romain avec photos")
         assertTrue(q3?.contains("Empire Romain", ignoreCase = true) == true)
     }
+
+    @Test
+    fun `social reply verbs parse kirundi french swahili and english commands`() {
+        val waReply = com.example.planner.SocialAppActionHelper.parseContactAction(
+            "Subiza Zerubaber kuri WhatsApp ngo amakuru"
+        )
+        assertNotNull(waReply)
+        assertEquals(com.example.planner.ContactActionKind.WHATSAPP_MESSAGE, waReply?.kind)
+        assertEquals("Zerubaber", waReply?.targetQuery)
+        assertEquals("amakuru", waReply?.messageBody)
+
+        val fbReply = com.example.planner.SocialAppActionHelper.parseContactAction(
+            "Ishura Jean kuri Facebook ngo sawa"
+        )
+        assertNotNull(fbReply)
+        assertEquals(com.example.planner.ContactActionKind.FACEBOOK_MESSAGE, fbReply?.kind)
+        assertEquals("Jean", fbReply?.targetQuery)
+        assertEquals("sawa", fbReply?.messageBody)
+
+        val bareReply = com.example.planner.SocialAppActionHelper.parseContactAction(
+            "Andikira Zerubaber ngo bite"
+        )
+        assertNotNull(bareReply)
+        assertEquals(com.example.planner.ContactActionKind.WHATSAPP_MESSAGE, bareReply?.kind)
+        assertEquals("Zerubaber", bareReply?.targetQuery)
+        assertEquals("bite", bareReply?.messageBody)
+    }
+
+    @Test
+    fun `all social briefing includes already visited and auto replied items across platforms`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        com.example.overlay.DolphinNotificationStore.clearAll(context)
+        val now = System.currentTimeMillis()
+
+        com.example.overlay.DolphinNotificationStore.record(
+            context = context,
+            item = com.example.overlay.CapturedNotification(
+                id = "wa_biz_1",
+                packageName = "com.whatsapp.w4b",
+                appLabel = "WhatsApp Business",
+                appKey = "whatsapp",
+                senderTitle = "Zerubaber 2",
+                messageText = "Muraho, komande irakora?",
+                timestampMs = now,
+                needsReply = true,
+                isCommitmentOrReminder = false,
+                handled = true,
+                wasAutoReplied = true,
+                lastReplyText = "Ego, ndiko ndayikurikirana.",
+            ),
+        )
+        com.example.overlay.DolphinNotificationStore.record(
+            context = context,
+            item = com.example.overlay.CapturedNotification(
+                id = "fb_1",
+                packageName = "com.facebook.katana",
+                appLabel = "Facebook",
+                appKey = "facebook",
+                senderTitle = "Jean Pierre",
+                messageText = "Yagize comment kuri post yawe",
+                timestampMs = now - 1000L,
+                needsReply = false,
+                isCommitmentOrReminder = false,
+                handled = true,
+                wasAutoReplied = false,
+            ),
+        )
+        com.example.overlay.DolphinNotificationStore.record(
+            context = context,
+            item = com.example.overlay.CapturedNotification(
+                id = "wa_new_1",
+                packageName = "com.whatsapp",
+                appLabel = "WhatsApp",
+                appKey = "whatsapp",
+                senderTitle = "Bareke Prof",
+                messageText = "Egoooo",
+                timestampMs = now - 2000L,
+                needsReply = true,
+                isCommitmentOrReminder = false,
+                handled = false,
+                wasAutoReplied = false,
+            ),
+        )
+
+        val briefing = com.example.overlay.DolphinNotificationStore.buildAllSocialBriefing(context)
+        assertTrue(briefing.contains("WhatsApp Business"))
+        assertTrue(briefing.contains("Zerubaber 2"))
+        assertTrue(briefing.contains("[Yasubijwe]"))
+        assertTrue(briefing.contains("Facebook"))
+        assertTrue(briefing.contains("Jean Pierre"))
+        assertTrue(briefing.contains("[Yarabonwe]"))
+        assertTrue(briefing.contains("Bareke Prof"))
+        assertTrue(briefing.contains("[Nshasha]"))
+
+        com.example.overlay.DolphinNotificationStore.clearAll(context)
+    }
+
+    @Test
+    fun `kirundi photo requests detect impa ifoto and normalize standalone planet earth`() {
+        assertEquals(
+            "Planet Earth",
+            com.example.ai.ChatIntentDetector.extractImageGenerationPrompt("impa ifoto yumubumbe wisi")
+        )
+        assertEquals(
+            "mpagaze kumubumbe wisi",
+            com.example.ai.ChatIntentDetector.extractImageGenerationPrompt("Nkorera ifoto mpagaze kumubumbe wisi")
+        )
+        assertEquals(
+            "Planet Earth",
+            com.example.ai.ChatIntentDetector.extractVisualSearchQuery("impa ifoto yumubumbe wisi")
+        )
+    }
+
+    @Test
+    fun `phone settings controller recognizes alarm and timer commands`() {
+        assertTrue(com.example.planner.PhoneSettingsController.looksLikeSettingsCommand("Shiraho alarme 06:30"))
+        assertTrue(com.example.planner.PhoneSettingsController.looksLikeSettingsCommand("Timer iminota 10"))
+        assertTrue(com.example.planner.PhoneSettingsController.looksLikeSettingsCommand("Set alarm 7:00 am"))
+    }
+
+    @Test
+    fun `whatsapp call detector recognizes active calls and skips missed or non-whatsapp`() {
+        assertTrue(
+            com.example.overlay.WhatsAppCallLocationHelper.isWhatsAppCallNotification(
+                pkg = "com.whatsapp",
+                category = android.app.Notification.CATEGORY_CALL,
+                title = "Bareke Prof",
+                text = "Incoming voice call",
+            )
+        )
+        assertTrue(
+            com.example.overlay.WhatsAppCallLocationHelper.isWhatsAppCallNotification(
+                pkg = "com.whatsapp.w4b",
+                category = null,
+                title = "+257 79 123 456",
+                text = "Appel vidéo entrant",
+            )
+        )
+        assertFalse(
+            com.example.overlay.WhatsAppCallLocationHelper.isWhatsAppCallNotification(
+                pkg = "com.whatsapp",
+                category = null,
+                title = "Jean",
+                text = "Missed voice call",
+            )
+        )
+        assertFalse(
+            com.example.overlay.WhatsAppCallLocationHelper.isWhatsAppCallNotification(
+                pkg = "com.facebook.katana",
+                category = android.app.Notification.CATEGORY_CALL,
+                title = "Jean",
+                text = "Incoming call",
+            )
+        )
+    }
+
+    @Test
+    fun `whatsapp location helper parses gps links and infers country prefix honestly`() {
+        val c1 = com.example.overlay.WhatsAppCallLocationHelper.extractCoordinatesFromText(
+            "Raba aho ndi: https://maps.google.com/?q=-3.3822,29.3644"
+        )
+        assertNotNull(c1)
+        assertEquals(-3.3822, c1!!.first, 0.0001)
+        assertEquals(29.3644, c1.second, 0.0001)
+
+        val c2 = com.example.overlay.WhatsAppCallLocationHelper.extractCoordinatesFromText(
+            "geo:-1.9441,30.0619"
+        )
+        assertNotNull(c2)
+        assertEquals(-1.9441, c2!!.first, 0.0001)
+
+        assertNull(com.example.overlay.WhatsAppCallLocationHelper.extractCoordinatesFromText("0.0000, 0.0000"))
+
+        val region = com.example.overlay.WhatsAppCallLocationHelper.inferApproxRegionFromPhone("+257 66 26 24 76")
+        assertNotNull(region)
+        assertTrue(region!!.isApproximate)
+        assertFalse(region.isSharedPin)
+        assertTrue(region.sourceLabel.contains("Burundi"))
+
+        val satUrl = com.example.overlay.WhatsAppCallLocationHelper.buildGoogleMapsSatelliteUrl(-3.3822, 29.3644, 16, true)
+        assertTrue(satUrl.contains("data=!3m1!1e3"))
+
+        val satHtml = com.example.overlay.WhatsAppCallLocationHelper.buildMiniMapHtml(-3.3822, 29.3644, 15, "<Test>", true)
+        assertTrue(satHtml.contains("World_Imagery"))
+        assertTrue(satHtml.contains("&lt;Test&gt;"))
+
+        val mapHtml = com.example.overlay.WhatsAppCallLocationHelper.buildMiniMapHtml(-3.3822, 29.3644, 15, "Map", false)
+        assertTrue(mapHtml.contains("tile.openstreetmap.org"))
+    }
+
+    @Test
+    fun `dolphin song identifier parses found and honest not-found responses`() {
+        val found = com.example.music.DolphinSongIdentifier.parseIdentifyResponse(
+            """{"found":true,"title":"Malaika","artist":"Fadhili William","confidence":"high","lyricsHint":"Malaika nakupenda","summary":"Malaika ya Fadhili William","youtubeQuery":"Malaika Fadhili William"}"""
+        )
+        assertTrue(found.found)
+        assertEquals("Malaika", found.title)
+        assertEquals("Fadhili William", found.artist)
+        assertEquals("high", found.confidence)
+        assertNull(found.errorMessage)
+
+        val missing = com.example.music.DolphinSongIdentifier.parseIdentifyResponse(
+            """{"found":false,"title":"","artist":"","confidence":"low","summary":"Nta ruririmbo rushoboye kumenyekana."}"""
+        )
+        assertFalse(missing.found)
+        assertTrue(missing.summary.contains("Nta ruririmbo"))
+    }
+
+    @Test
+    fun `dolphin song identifier saves and clears offline pending audio clip`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        com.example.music.DolphinSongIdentifier.clearPendingClip(context)
+        assertFalse(com.example.music.DolphinSongIdentifier.hasPendingOfflineClip(context))
+
+        val fakeClip = java.io.File(context.filesDir, "unit_test_song_clip.m4a")
+        fakeClip.writeBytes(ByteArray(1024) { 1 })
+        com.example.music.DolphinSongIdentifier.savePendingClip(context, fakeClip)
+        assertTrue(com.example.music.DolphinSongIdentifier.hasPendingOfflineClip(context))
+
+        com.example.music.DolphinSongIdentifier.clearPendingClip(context)
+        assertFalse(com.example.music.DolphinSongIdentifier.hasPendingOfflineClip(context))
+    }
+
+    @Test
+    fun `dolphin music player holder returns same singleton instance`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val a = com.example.music.DolphinMusicPlayerHolder.get(context)
+        val b = com.example.music.DolphinMusicPlayerHolder.get(context)
+        assertTrue(a === b)
+    }
 }

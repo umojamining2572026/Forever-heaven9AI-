@@ -40,6 +40,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,9 +55,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
-import com.example.audio.DolphinVoiceEngine
 import com.example.auth.BiometricFaceLockHelper
 import com.example.auth.BiometricStatus
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.example.auth.DolphinDeviceAdminReceiver
 import com.example.auth.IntruderEvent
 import com.example.auth.IntruderGuardStore
@@ -72,41 +75,93 @@ import com.example.ui.theme.Rose900
 import com.example.ui.theme.Sapphire900
 import java.io.File
 
+private data class SecuritySnapshot(
+    val enabled: Boolean,
+    val speakWarning: Boolean,
+    val cameraEnabled: Boolean,
+    val emergencyStop: Boolean,
+    val autoLock5Min: Boolean,
+    val faceLockEnabled: Boolean,
+    val bio: com.example.auth.BiometricCheckResult,
+    val camPerm: Boolean,
+    val admin: Boolean,
+    val battery: Boolean,
+    val events: List<IntruderEvent>,
+    val photos: List<File>,
+)
+
 @Composable
 fun IntruderSecurityCard(
     settings: AppSettings,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    var enabled by remember { mutableStateOf(IntruderGuardStore.isEnabled(context)) }
-    var speakWarning by remember { mutableStateOf(IntruderGuardStore.isSpeakWarningEnabled(context)) }
-    var cameraEnabled by remember { mutableStateOf(IntruderGuardStore.isSecurityCameraEnabled(context)) }
-    var emergencyStop by remember { mutableStateOf(IntruderGuardStore.isEmergencyStopActive(context)) }
-    var autoLock5Min by remember { mutableStateOf(IntruderGuardStore.isAutoLock5MinEnabled(context)) }
-    var faceLockEnabled by remember { mutableStateOf(IntruderGuardStore.isFaceLockEnabled(context)) }
-    var biometricCheck by remember { mutableStateOf(BiometricFaceLockHelper.inspect(context)) }
-    val biometricStatus = biometricCheck.status
-    var hasCameraPerm by remember {
+    val scope = rememberCoroutineScope()
+    var enabled by remember { mutableStateOf(false) }
+    var speakWarning by remember { mutableStateOf(false) }
+    var cameraEnabled by remember { mutableStateOf(false) }
+    var emergencyStop by remember { mutableStateOf(false) }
+    var autoLock5Min by remember { mutableStateOf(false) }
+    var faceLockEnabled by remember { mutableStateOf(false) }
+    var biometricCheck by remember {
         mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
-                PackageManager.PERMISSION_GRANTED
+            com.example.auth.BiometricCheckResult(
+                status = BiometricStatus.UNAVAILABLE,
+                detail = "Irasuzuma...",
+            )
         )
     }
-    var lockScreenAdminActive by remember { mutableStateOf(DolphinDeviceAdminReceiver.isAdminActive(context)) }
-    var ignoringBatteryOpt by remember { mutableStateOf(DolphinPermissionsHelper.isIgnoringBatteryOptimizations(context)) }
+    val biometricStatus = biometricCheck.status
+    var hasCameraPerm by remember { mutableStateOf(false) }
+    var lockScreenAdminActive by remember { mutableStateOf(false) }
+    var ignoringBatteryOpt by remember { mutableStateOf(false) }
     var events by remember { mutableStateOf<List<IntruderEvent>>(emptyList()) }
     var securityPhotos by remember { mutableStateOf<List<File>>(emptyList()) }
     var testStatus by remember { mutableStateOf<String?>(null) }
 
+    suspend fun refreshSecurityStateAsync() {
+        val snap = withContext(Dispatchers.IO) {
+            SecuritySnapshot(
+                enabled = IntruderGuardStore.isEnabled(context),
+                speakWarning = IntruderGuardStore.isSpeakWarningEnabled(context),
+                cameraEnabled = IntruderGuardStore.isSecurityCameraEnabled(context),
+                emergencyStop = IntruderGuardStore.isEmergencyStopActive(context),
+                autoLock5Min = IntruderGuardStore.isAutoLock5MinEnabled(context),
+                faceLockEnabled = IntruderGuardStore.isFaceLockEnabled(context),
+                bio = BiometricFaceLockHelper.inspect(context),
+                camPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                    PackageManager.PERMISSION_GRANTED,
+                admin = DolphinDeviceAdminReceiver.isAdminActive(context),
+                battery = DolphinPermissionsHelper.isIgnoringBatteryOptimizations(context),
+                events = IntruderGuardStore.getEvents(context),
+                photos = IntruderGuardStore.listSecurityPhotos(context),
+            )
+        }
+        enabled = snap.enabled
+        speakWarning = snap.speakWarning
+        cameraEnabled = snap.cameraEnabled
+        emergencyStop = snap.emergencyStop
+        autoLock5Min = snap.autoLock5Min
+        faceLockEnabled = snap.faceLockEnabled
+        biometricCheck = snap.bio
+        hasCameraPerm = snap.camPerm
+        lockScreenAdminActive = snap.admin
+        ignoringBatteryOpt = snap.battery
+        events = snap.events
+        securityPhotos = snap.photos
+    }
+
     val deviceAdminLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
     ) {
-        val activeNow = DolphinDeviceAdminReceiver.isAdminActive(context)
-        lockScreenAdminActive = activeNow
-        testStatus = if (activeNow) {
-            "PIN ya telefone yemewe! Izokora 100% offline mu nyandiko gusa."
-        } else {
-            "Ntivyashoboye kwemezwa hano. Fyonda 'Settings' hama ufungure Device Admin apps → Dolphin AI."
+        scope.launch {
+            val activeNow = withContext(Dispatchers.IO) { DolphinDeviceAdminReceiver.isAdminActive(context) }
+            lockScreenAdminActive = activeNow
+            testStatus = if (activeNow) {
+                "PIN ya telefone yemewe! Izokora 100% offline mu nyandiko gusa."
+            } else {
+                "Ntivyashoboye kwemezwa hano. Fyonda 'Settings' hama ufungure Device Admin apps → Dolphin AI."
+            }
         }
     }
 
@@ -125,24 +180,10 @@ fun IntruderSecurityCard(
         }
     }
 
-    val voiceEngine = remember(context) { DolphinVoiceEngine(context.applicationContext) }
-    DisposableEffect(voiceEngine) {
-        onDispose { voiceEngine.release() }
-    }
-
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                lockScreenAdminActive = DolphinDeviceAdminReceiver.isAdminActive(context)
-                ignoringBatteryOpt = DolphinPermissionsHelper.isIgnoringBatteryOptimizations(context)
-                hasCameraPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
-                    PackageManager.PERMISSION_GRANTED
-                events = IntruderGuardStore.getEvents(context)
-                securityPhotos = IntruderGuardStore.listSecurityPhotos(context)
-                emergencyStop = IntruderGuardStore.isEmergencyStopActive(context)
-                autoLock5Min = IntruderGuardStore.isAutoLock5MinEnabled(context)
-                faceLockEnabled = IntruderGuardStore.isFaceLockEnabled(context)
-                biometricCheck = BiometricFaceLockHelper.inspect(context)
+                scope.launch { refreshSecurityStateAsync() }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -150,10 +191,7 @@ fun IntruderSecurityCard(
     }
 
     LaunchedEffect(Unit) {
-        events = IntruderGuardStore.getEvents(context)
-        securityPhotos = IntruderGuardStore.listSecurityPhotos(context)
-        lockScreenAdminActive = DolphinDeviceAdminReceiver.isAdminActive(context)
-        ignoringBatteryOpt = DolphinPermissionsHelper.isIgnoringBatteryOptimizations(context)
+        refreshSecurityStateAsync()
     }
 
     Surface(

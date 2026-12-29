@@ -42,11 +42,15 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -76,35 +80,53 @@ fun VoiceSettingsCard(
     var engineReadyTick by remember { mutableIntStateOf(0) }
     var isPreviewSpeaking by remember { mutableStateOf(false) }
 
-    val voiceEngine = remember(context) {
-        DolphinVoiceEngine(
-            context = context,
-            onUtteranceFinished = { isPreviewSpeaking = false },
-            onReady = { engineReadyTick += 1 },
-        )
+    var voiceEngine by remember(context) { mutableStateOf<DolphinVoiceEngine?>(null) }
+
+    LaunchedEffect(context) {
+        // Defer TTS binder setup so scrolling past VoiceSettingsCard never stalls a frame
+        delay(220L)
+        if (voiceEngine == null) {
+            voiceEngine = DolphinVoiceEngine(
+                context = context,
+                onUtteranceFinished = { isPreviewSpeaking = false },
+                onReady = { engineReadyTick += 1 },
+            )
+        }
     }
 
-    DisposableEffect(voiceEngine) {
-        onDispose { voiceEngine.release() }
+    DisposableEffect(context) {
+        onDispose {
+            voiceEngine?.release()
+            voiceEngine = null
+        }
     }
 
-    val allLanguages = remember(engineReadyTick) { voiceEngine.getAllSelectableLanguages() }
-    val selectedLangLabel = allLanguages
-        .firstOrNull { it.first.equals(settings.voiceLanguageCode, ignoreCase = true) }
-        ?.second
-        ?: settings.voiceLanguageCode
+    var allLanguages by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var filteredVoices by remember { mutableStateOf<List<InstalledVoiceInfo>>(emptyList()) }
+    var allInstalledVoices by remember { mutableStateOf<List<InstalledVoiceInfo>>(emptyList()) }
 
     var showLanguageDialog by remember { mutableStateOf(false) }
     var showVoiceDialog by remember { mutableStateOf(false) }
     var showAllDeviceVoices by remember { mutableStateOf(false) }
 
-    val filteredVoices = remember(engineReadyTick, settings.voiceLanguageCode, showAllDeviceVoices) {
-        val filter = if (showAllDeviceVoices) null else settings.voiceLanguageCode
-        voiceEngine.listInstalledVoices(filter)
+    LaunchedEffect(voiceEngine, engineReadyTick, settings.voiceLanguageCode, showAllDeviceVoices) {
+        val engine = voiceEngine ?: return@LaunchedEffect
+        val (langs, allV, filtV) = withContext(Dispatchers.Default) {
+            val l = engine.getAllSelectableLanguages()
+            val allList = engine.listInstalledVoices(null)
+            val filt = if (showAllDeviceVoices) allList else engine.listInstalledVoices(settings.voiceLanguageCode)
+            Triple(l, allList, filt)
+        }
+        allLanguages = langs
+        allInstalledVoices = allV
+        filteredVoices = filtV
     }
-    val allInstalledVoices = remember(engineReadyTick) {
-        voiceEngine.listInstalledVoices(null)
-    }
+
+    val selectedLangLabel = allLanguages
+        .firstOrNull { it.first.equals(settings.voiceLanguageCode, ignoreCase = true) }
+        ?.second
+        ?: settings.voiceLanguageCode
+
     val selectedVoiceLabel = remember(settings.voiceName, allInstalledVoices) {
         if (settings.voiceName.isBlank()) {
             "Auto (ryiza kuruta)"
@@ -382,8 +404,13 @@ fun VoiceSettingsCard(
                             settings.voiceLanguageCode
                         }
                         val sample = DolphinVoiceEngine.sampleSentenceFor(previewLang)
+                        val engine = voiceEngine ?: DolphinVoiceEngine(
+                            context = context,
+                            onUtteranceFinished = { isPreviewSpeaking = false },
+                            onReady = { engineReadyTick += 1 },
+                        ).also { voiceEngine = it }
                         isPreviewSpeaking = true
-                        val started = voiceEngine.speakWithSettings(
+                        val started = engine.speakWithSettings(
                             rawText = sample,
                             utteranceId = "settings_voice_preview_${System.currentTimeMillis()}",
                             settings = settings,
@@ -404,7 +431,7 @@ fun VoiceSettingsCard(
                 if (isPreviewSpeaking) {
                     OutlinedButton(
                         onClick = {
-                            voiceEngine.stop()
+                            voiceEngine?.stop()
                             isPreviewSpeaking = false
                         },
                         modifier = Modifier

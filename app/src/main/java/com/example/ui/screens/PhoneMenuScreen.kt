@@ -68,6 +68,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -180,15 +181,15 @@ fun PhoneMenuScreen(
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Obsidian900,
-                    titleContentColor = MaterialTheme.colorScheme.onSurface,
+                    containerColor = Color(0xCC041336),
+                    titleContentColor = Color.White,
                 ),
                 navigationIcon = {
                     IconButton(
                         onClick = onClose,
                         modifier = Modifier.testTag("phone_menu_back"),
                     ) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Subira inyuma")
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Subira inyuma", tint = Color.White)
                     }
                 },
                 title = {
@@ -197,9 +198,10 @@ fun PhoneMenuScreen(
                             text = "Menu ya Dolphin",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
+                            color = Color.White,
                         )
                         Text(
-                            text = "18 ibice + 6 centres • Hitamwo ico ushaka",
+                            text = "Hitamwo ico ushaka",
                             style = MaterialTheme.typography.labelSmall,
                             color = Cyan400,
                         )
@@ -208,100 +210,116 @@ fun PhoneMenuScreen(
             )
         },
     ) { innerPadding ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
                 .background(Obsidian950),
         ) {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = { Text("Rondera igice (urugero: Social, Memory, Ijwi...)") },
-                leadingIcon = {
-                    Icon(Icons.Rounded.Search, contentDescription = null, tint = Cyan400)
-                },
-                trailingIcon = {
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { searchQuery = "" }) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Futa")
-                        }
-                    }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(16.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = Cyan400,
-                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                    focusedContainerColor = Obsidian850,
-                    unfocusedContainerColor = Obsidian850,
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
-                    .testTag("phone_menu_search"),
-            )
-
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 104.dp),
-                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 24.dp, top = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+            coil.compose.AsyncImage(
+                model = com.example.R.drawable.ic_fh_custom_cover,
+                contentDescription = null,
+                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
-            ) {
-                items(filteredItems, key = { it.id }) { item ->
-                    val tileShape = CutCornerShape(topStart = 14.dp, bottomEnd = 14.dp, topEnd = 4.dp, bottomStart = 4.dp)
-                    val iconShape = CutCornerShape(topStart = 10.dp, bottomEnd = 10.dp, topEnd = 3.dp, bottomStart = 3.dp)
-                    Surface(
-                        shape = tileShape,
-                        color = Obsidian850,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 112.dp)
-                            .minimumInteractiveComponentSize()
-                            .border(1.dp, item.accent.copy(alpha = 0.50f), tileShape)
-                            .clickable { onSelect(item.destination) }
-                            .testTag("menu_tile_${item.id}"),
-                    ) {
-                        Column(
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        androidx.compose.ui.graphics.Brush.verticalGradient(
+                            colors = listOf(
+                                Color(0x55041336),
+                                Color(0x70041336),
+                                Color(0x88041336),
+                            )
+                        )
+                    ),
+            )
+            Column(modifier = Modifier.fillMaxSize()) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Rondera igice (Social, Memory, Ijwi...)", color = Color(0xFFD5E4F7)) },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.Search, contentDescription = null, tint = Cyan400)
+                    },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Futa", tint = Color.White)
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = Cyan400,
+                        unfocusedBorderColor = Cyan400.copy(alpha = 0.55f),
+                        focusedContainerColor = Color(0x99061945),
+                        unfocusedContainerColor = Color(0x88061945),
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        cursorColor = Cyan400,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .testTag("phone_menu_search"),
+                )
+
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 104.dp),
+                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 24.dp, top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    items(filteredItems, key = { it.id }) { item ->
+                        val tileShape = CutCornerShape(topStart = 14.dp, bottomEnd = 14.dp, topEnd = 4.dp, bottomStart = 4.dp)
+                        val iconShape = CutCornerShape(topStart = 10.dp, bottomEnd = 10.dp, topEnd = 3.dp, bottomStart = 3.dp)
+                        Surface(
+                            shape = tileShape,
+                            color = Color(0x6E041336),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 12.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
+                                .heightIn(min = 104.dp)
+                                .minimumInteractiveComponentSize()
+                                .border(1.2.dp, item.accent.copy(alpha = 0.80f), tileShape)
+                                .clickable { onSelect(item.destination) }
+                                .testTag("menu_tile_${item.id}"),
                         ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
+                            Column(
                                 modifier = Modifier
-                                    .size(54.dp)
-                                    .background(item.accent.copy(alpha = 0.16f), iconShape)
-                                    .border(1.dp, item.accent.copy(alpha = 0.70f), iconShape),
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 12.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
                             ) {
-                                Icon(
-                                    imageVector = item.icon,
-                                    contentDescription = item.label,
-                                    tint = item.accent,
-                                    modifier = Modifier.size(28.dp),
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(52.dp)
+                                        .background(item.accent.copy(alpha = 0.24f), iconShape)
+                                        .border(1.dp, item.accent.copy(alpha = 0.85f), iconShape),
+                                ) {
+                                    Icon(
+                                        imageVector = item.icon,
+                                        contentDescription = item.label,
+                                        tint = item.accent,
+                                        modifier = Modifier.size(28.dp),
+                                    )
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    text = item.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            Spacer(Modifier.height(8.dp))
-                            Text(
-                                text = item.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                textAlign = TextAlign.Center,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = item.subtitle,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
                         }
                     }
                 }

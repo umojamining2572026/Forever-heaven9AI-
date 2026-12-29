@@ -1913,6 +1913,83 @@ app.post("/api/social/publish", async (req: Request, res: Response) => {
   }
 });
 
+// 5-second audio song identification endpoint (Shazam-style via multimodal Gemini audio)
+app.post("/api/music/identify", async (req: Request, res: Response) => {
+  if (!requireGeminiKey(res)) return;
+  try {
+    const audioBase64 = String(req.body?.audioBase64 || "").trim().replace(/^data:[^;]+;base64,/, "");
+    const rawMime = String(req.body?.mimeType || "audio/mp4").trim().toLowerCase();
+    const mimeType = ["audio/mp4", "audio/m4a", "audio/aac", "audio/3gpp", "audio/wav", "audio/mpeg", "audio/ogg"].includes(rawMime)
+      ? (rawMime === "audio/m4a" ? "audio/mp4" : rawMime)
+      : "audio/mp4";
+    const language = resolveLanguageName(req.body?.language, "Kirundi");
+
+    if (!audioBase64) {
+      res.status(400).json({ found: false, error: "audioBase64 is required." });
+      return;
+    }
+    if (audioBase64.length > 3_500_000) {
+      res.status(413).json({ found: false, error: "Audio clip is too large. Please record 5 seconds." });
+      return;
+    }
+
+    const prompt = [
+      "Listen carefully to this short (~5 second) audio recording of music playing nearby.",
+      "Identify the exact song ONLY if you genuinely recognize its melody, voice, or audible lyrics.",
+      "DO NOT invent or fabricate a song title if the audio is silent, too noisy, spoken conversation, or unrecognizable.",
+      `Write the 'summary' field in ${language}.`,
+      "Return ONLY raw JSON (no markdown fences) with these exact fields:",
+      `{"found": boolean, "title": string, "artist": string, "confidence": "high"|"medium"|"low", "lyricsHint": string, "summary": string, "youtubeQuery": string}`,
+    ].join("\n");
+
+    const activeModel = resolveTextModel(req.body?.model, false);
+    const { data, modelUsed } = await callGeminiGenerateContent(activeModel, {
+      contents: [
+        {
+          role: "user",
+          parts: [
+            { text: prompt },
+            { inlineData: { mimeType, data: audioBase64 } },
+          ],
+        },
+      ],
+      generationConfig: {
+        maxOutputTokens: 500,
+        temperature: 0.1,
+        responseMimeType: "application/json",
+      },
+    });
+
+    const rawText = extractGeminiText(data);
+    const start = rawText.indexOf("{");
+    const end = rawText.lastIndexOf("}");
+    let parsed: any = {};
+    try {
+      parsed = start !== -1 && end > start ? JSON.parse(rawText.slice(start, end + 1)) : {};
+    } catch {
+      parsed = {};
+    }
+    const found = Boolean(parsed?.found) && Boolean(String(parsed?.title || "").trim());
+    const title = String(parsed?.title || "").trim();
+    const artist = String(parsed?.artist || "").trim();
+    const confidence = ["high", "medium", "low"].includes(String(parsed?.confidence || "").toLowerCase())
+      ? String(parsed.confidence).toLowerCase()
+      : "low";
+    const lyricsHint = String(parsed?.lyricsHint || "").trim();
+    const summary = String(parsed?.summary || "").trim() ||
+      (found ? `${title}${artist ? ` — ${artist}` : ""}` : "Nta ruririmbo rushoboye kumenyekana muri ako kajwi.");
+    const youtubeQuery = String(parsed?.youtubeQuery || "").trim() ||
+      (found ? [title, artist].filter(Boolean).join(" ") : "");
+
+    addLog("system", `Music identify found=${found} title="${title}" model=${modelUsed}`, found ? "ok" : "info");
+    res.json({ found, title, artist, confidence, lyricsHint, summary, youtubeQuery, model: modelUsed });
+  } catch (err: any) {
+    const message = err?.message || "Song identification failed.";
+    addLog("system", message, "error");
+    res.status(502).json({ found: false, error: message });
+  }
+});
+
 // Global JSON error handler (e.g. invalid JSON body or payload too large)
 app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
   console.error("Unhandled Express error:", err?.message || err);

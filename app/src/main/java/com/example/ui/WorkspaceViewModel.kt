@@ -188,7 +188,7 @@ class WorkspaceViewModel(
     private val _studioPipeline = MutableStateFlow(StudioPipelineState())
     val studioPipeline: StateFlow<StudioPipelineState> = _studioPipeline.asStateFlow()
 
-    private val musicPlayer = DolphinMusicPlayer(appContext)
+    private val musicPlayer = com.example.music.DolphinMusicPlayerHolder.get(appContext)
     val musicPlayerState: StateFlow<MusicPlayerState> = musicPlayer.state
 
     private val _phoneSongs = MutableStateFlow<List<PhoneSong>>(emptyList())
@@ -770,32 +770,76 @@ class WorkspaceViewModel(
                 )
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "AI image generation timed out", e)
-                repository.addAiMessage(
-                    conversationId = targetConvId,
-                    role = "assistant",
-                    text = "Gukora ifoto vyafashe umwanya muremure (amasegonda 60). Subira ugerageze.",
-                    status = "error",
-                )
+                val fallbackPhotos = if (sourceBitmap == null) {
+                    runCatching {
+                        newsMediaClient.fetchRelatedPhotos(
+                            query = text,
+                            preferredLanguage = appSettings.value.appLanguage,
+                            limit = 3,
+                        )
+                    }.getOrDefault(emptyList())
+                } else emptyList()
+                if (fallbackPhotos.isNotEmpty()) {
+                    val mediaBlock = RichMediaPayload(images = fallbackPhotos).toCodeBlockMap()
+                    repository.addAiMessage(
+                        conversationId = targetConvId,
+                        role = "assistant",
+                        text = "Gukora ifoto ya AI vyatevye, ariko nakuzaniye ifoto nyakuri ya **$text** ivuye kuri Wikipedia / Wikimedia:",
+                        status = "delivered",
+                        model = "Wikipedia / Wikimedia",
+                        codeBlocks = listOf(mediaBlock),
+                    )
+                } else {
+                    repository.addAiMessage(
+                        conversationId = targetConvId,
+                        role = "assistant",
+                        text = "Gukora ifoto vyafashe umwanya muremure (timeout). Subira ugerageze mu masegonda make.",
+                        status = "error",
+                    )
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "AI image generation failed", e)
-                val rawErr = e.localizedMessage ?: e.message ?: "Unknown error"
-                val lower = rawErr.lowercase()
-                val hint = when {
-                    "gemini-2.5-flash-image-preview" in lower || ("404" in lower && "not_found" in lower) ->
-                        " (Server ya Render iracakoresha modele ya kera. Kora Sync to GitHub hama ukore Deploy kuri Render, kandi ushiremo APK nshasha.)"
-                    "quota" in lower || "billing" in lower || "429" in lower ||
-                        "permission" in lower || "api_key" in lower || "render backend" in lower ->
-                        " (Suzuma Render Backend URL muri Settings hamwe na GEMINI_API_KEY kuri server yawe.)"
-                    else -> ""
+                val fallbackPhotos = if (sourceBitmap == null) {
+                    runCatching {
+                        newsMediaClient.fetchRelatedPhotos(
+                            query = text,
+                            preferredLanguage = appSettings.value.appLanguage,
+                            limit = 3,
+                        )
+                    }.getOrDefault(emptyList())
+                } else emptyList()
+                if (fallbackPhotos.isNotEmpty()) {
+                    val mediaBlock = RichMediaPayload(images = fallbackPhotos).toCodeBlockMap()
+                    repository.addAiMessage(
+                        conversationId = targetConvId,
+                        role = "assistant",
+                        text = "Server ya AI ntiyashoboye gukora ifoto nshasha ubu, ariko nakuzaniye ifoto nyakuri ya **$text** ivuye kuri Wikipedia / Wikimedia:",
+                        status = "delivered",
+                        model = "Wikipedia / Wikimedia",
+                        codeBlocks = listOf(mediaBlock),
+                    )
+                } else {
+                    val rawErr = e.localizedMessage ?: e.message ?: "Unknown error"
+                    val lower = rawErr.lowercase()
+                    val friendlyErr = when {
+                        "timed out" in lower || "timeout" in lower ->
+                            "Server yatevye kwishura mu gukora ifoto (timeout). Subira ugerageze."
+                        "gemini-2.5-flash-image-preview" in lower || ("404" in lower && "not_found" in lower) ->
+                            "Ntivyakunze gukora ifoto: $rawErr (Server ya Render iracakoresha modele ya kera. Kora Sync to GitHub hama ukore Deploy kuri Render.)"
+                        "quota" in lower || "billing" in lower || "429" in lower ||
+                            "permission" in lower || "api_key" in lower || "render backend" in lower ->
+                            "Ntivyakunze gukora ifoto: $rawErr (Suzuma Render Backend URL muri Settings hamwe na GEMINI_API_KEY kuri server yawe.)"
+                        else -> "Ntivyakunze gukora ifoto: $rawErr"
+                    }
+                    repository.addAiMessage(
+                        conversationId = targetConvId,
+                        role = "assistant",
+                        text = friendlyErr,
+                        status = "error",
+                    )
                 }
-                repository.addAiMessage(
-                    conversationId = targetConvId,
-                    role = "assistant",
-                    text = "Ntivyakunze gukora ifoto: $rawErr$hint",
-                    status = "error",
-                )
             } finally {
                 sourceBitmap?.recycle()
                 _imageGenerating.value = false
@@ -902,50 +946,102 @@ class WorkspaceViewModel(
                 Log.e(TAG, "AI agent timed out", e)
                 PerformanceMonitor.recordNetworkFailure()
                 PerformanceMonitor.recordModuleIssue(appContext, "AI Chat", "Request timed out")
+                val visualFallback = if (attachedImage == null) {
+                    ChatIntentDetector.extractVisualSearchQuery(prompt)?.let { q ->
+                        runCatching {
+                            newsMediaClient.fetchRelatedPhotos(q, appSettings.value.appLanguage, limit = 3)
+                        }.getOrDefault(emptyList())
+                    }.orEmpty()
+                } else emptyList()
                 val localReply = if (appSettings.value.offlineLocalFallbackEnabled) buildSmartOfflineReply(prompt) else null
-                if (localReply != null) {
-                    repository.addAiMessage(
-                        conversationId = conversationId,
-                        role = "assistant",
-                        text = localReply,
-                        status = "delivered",
-                        model = "local-offline",
-                    )
-                } else {
-                    repository.addAiMessage(
-                        conversationId = conversationId,
-                        role = "assistant",
-                        text = "Umuhora watevye kwishura. Subiramwo gato ufashe internet ikomeye.",
-                        status = "error",
-                    )
+                when {
+                    localReply != null -> {
+                        repository.addAiMessage(
+                            conversationId = conversationId,
+                            role = "assistant",
+                            text = localReply,
+                            status = "delivered",
+                            model = "local-offline",
+                        )
+                    }
+                    visualFallback.isNotEmpty() -> {
+                        repository.addAiMessage(
+                            conversationId = conversationId,
+                            role = "assistant",
+                            text = "Server ya AI yatevye kwishura ubu, ariko nakuzaniye aya mafoto ajanye n'ivyo wasavye (Wikipedia / Wikimedia):",
+                            status = "delivered",
+                            model = "Wikipedia / Wikimedia",
+                            codeBlocks = listOf(RichMediaPayload(images = visualFallback).toCodeBlockMap()),
+                        )
+                    }
+                    else -> {
+                        repository.addAiMessage(
+                            conversationId = conversationId,
+                            role = "assistant",
+                            text = "Server yatevye kwishura (timeout). Subiramwo mu masegonda make canke uhindure kuri **Gemini 3.5 Flash-Lite** kugira yihute.",
+                            status = "error",
+                        )
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "AI agent failed", e)
                 PerformanceMonitor.recordNetworkFailure()
-                PerformanceMonitor.recordModuleIssue(appContext, "AI Chat", e.localizedMessage ?: e.javaClass.simpleName)
+                val rawErr = e.localizedMessage ?: e.javaClass.simpleName
+                val isTimeout = e is java.net.SocketTimeoutException ||
+                    rawErr.contains("timed out", ignoreCase = true) ||
+                    rawErr.contains("timeout", ignoreCase = true)
+                PerformanceMonitor.recordModuleIssue(appContext, "AI Chat", rawErr)
+                val visualFallback = if (attachedImage == null && isTimeout) {
+                    ChatIntentDetector.extractVisualSearchQuery(prompt)?.let { q ->
+                        runCatching {
+                            newsMediaClient.fetchRelatedPhotos(q, appSettings.value.appLanguage, limit = 3)
+                        }.getOrDefault(emptyList())
+                    }.orEmpty()
+                } else emptyList()
                 val localReply = if (appSettings.value.offlineLocalFallbackEnabled) buildSmartOfflineReply(prompt) else null
-                if (localReply != null) {
-                    repository.addAiMessage(
-                        conversationId = conversationId,
-                        role = "assistant",
-                        text = localReply,
-                        status = "delivered",
-                        model = "local-offline",
-                    )
-                    DolphinMemoryStore.recordConversationMemory(
-                        context = appContext,
-                        userText = prompt,
-                        assistantText = localReply,
-                    )
-                } else {
-                    repository.addAiMessage(
-                        conversationId = conversationId,
-                        role = "assistant",
-                        text = "Execution error: ${e.localizedMessage ?: "Unable to reach Gemini AI service."}",
-                        status = "error",
-                    )
+                when {
+                    localReply != null -> {
+                        repository.addAiMessage(
+                            conversationId = conversationId,
+                            role = "assistant",
+                            text = localReply,
+                            status = "delivered",
+                            model = "local-offline",
+                        )
+                        DolphinMemoryStore.recordConversationMemory(
+                            context = appContext,
+                            userText = prompt,
+                            assistantText = localReply,
+                        )
+                    }
+                    visualFallback.isNotEmpty() -> {
+                        repository.addAiMessage(
+                            conversationId = conversationId,
+                            role = "assistant",
+                            text = "Server ya AI yatevye kwishura ubu, ariko nakuzaniye aya mafoto ajanye n'ivyo wasavye (Wikipedia / Wikimedia):",
+                            status = "delivered",
+                            model = "Wikipedia / Wikimedia",
+                            codeBlocks = listOf(RichMediaPayload(images = visualFallback).toCodeBlockMap()),
+                        )
+                    }
+                    isTimeout -> {
+                        repository.addAiMessage(
+                            conversationId = conversationId,
+                            role = "assistant",
+                            text = "Server yatevye kwishura (timeout). Subiramwo mu masegonda make canke uhindure kuri **Gemini 3.5 Flash-Lite** kugira yihute.",
+                            status = "error",
+                        )
+                    }
+                    else -> {
+                        repository.addAiMessage(
+                            conversationId = conversationId,
+                            role = "assistant",
+                            text = "Habaye ikosa mu gusaba AI: $rawErr",
+                            status = "error",
+                        )
+                    }
                 }
             } finally {
                 attachedImage?.recycle()
@@ -2177,7 +2273,10 @@ class WorkspaceViewModel(
     }
 
     override fun onCleared() {
-        musicPlayer.release()
+        // Keep Dolphin Music playing in background & lock-screen widget (VLC-style)
+        if (!musicPlayer.state.value.isPlaying) {
+            com.example.music.DolphinMusicService.sync(appContext, isPlayingOrActive = false)
+        }
         super.onCleared()
     }
 }

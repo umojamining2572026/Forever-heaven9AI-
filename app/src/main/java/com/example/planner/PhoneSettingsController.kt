@@ -8,6 +8,7 @@ import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.provider.AlarmClock
 import android.provider.Settings
 import com.example.data.AppSettingsStore
 import java.util.Locale
@@ -35,6 +36,7 @@ object PhoneSettingsController {
             "brightness", "umuco", "luminosit", "mwanga", "rumuri", "urumuri", "urukirira",
             "auto-reply", "autoreply", "auto reply",
             "vuga buhoro", "vuga vuba", "away note",
+            "alarm", "alarme", "isaha", "timer", "minuteur", "iminota", "kange",
             "wifi", "wi-fi", "bluetooth", "hotspot", "airplane mode", "mode avion",
             // Phone problem keywords in Kirundi / Swahili / English
             "ububiko", "yuzuye", "storage full", "space", "igenda buhoro", "iratembera", "iragora",
@@ -114,11 +116,79 @@ object PhoneSettingsController {
             return adjustBrightness(context, low)
         }
 
+        // 4b. Alarms & Timers (direct AlarmClock intent — executes immediately!)
+        handleAlarmOrTimer(context, low, text)?.let { return it }
+
         // 5. Kirundi / English / Swahili phone problem troubleshooter (instant local help + settings jump!)
         handlePhoneProblemKirundi(context, low)?.let { return it }
 
         // 6. Instant Android Settings Panels (API 29+) & exact Settings sub-screens
         return openSpecificSettingsScreen(context, low)
+    }
+
+    private fun handleAlarmOrTimer(context: Context, low: String, rawText: String): SettingsCommandResult? {
+        val isTimer = low.contains("timer") || low.contains("minuteur") || low.contains("iminota") ||
+            (low.contains("minute") && !low.contains("alarm") && !low.contains("alarme"))
+        val isAlarm = low.contains("alarm") || low.contains("alarme") || low.contains("isaha yo") ||
+            low.contains("nyvyure") || low.contains("vyure") || low.contains("nkangure") || low.contains("wake me")
+        if (!isTimer && !isAlarm) return null
+
+        if (isTimer) {
+            val numMatch = Regex("""\b(\d{1,4})\b""").find(low)
+            val minutes = numMatch?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(1, 720) ?: 5
+            val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
+                putExtra(AlarmClock.EXTRA_LENGTH, minutes * 60)
+                putExtra(AlarmClock.EXTRA_MESSAGE, "Dolphin AI Timer")
+                putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val ok = safeStart(context, intent)
+            return SettingsCommandResult(
+                handled = true,
+                replyText = if (ok) {
+                    "Nashizeho **Timer y'iminota $minutes** — iratangura ubwo nyene!"
+                } else {
+                    "Sinashoboye gufungura app y'isaha kuri iyi telefone."
+                },
+            )
+        }
+
+        val timeMatch = Regex("""\b([01]?\d|2[0-3])\s*[:hH]\s*([0-5]\d)\b""").find(low)
+        val hourOnlyMatch = if (timeMatch == null) Regex("""\b([01]?\d|2[0-3])\s*(?:h|am|pm)?\b""").find(low) else null
+        val hour = timeMatch?.groupValues?.get(1)?.toIntOrNull()
+            ?: hourOnlyMatch?.groupValues?.get(1)?.toIntOrNull()
+            ?: return SettingsCommandResult(
+                handled = true,
+                replyText = "Mbwira isaha neza kugira nshireho alarme (urugero: \"Shiraho alarme 06:30\").",
+            )
+        val adjustedHour = when {
+            low.contains("pm") && hour in 1..11 -> hour + 12
+            low.contains("am") && hour == 12 -> 0
+            else -> hour
+        }
+        val minute = timeMatch?.groupValues?.get(2)?.toIntOrNull() ?: 0
+        val label = rawText.replace(Regex("""(?i)\b(shiraho|shira|set|mets|alarm|alarme|isaha|yo|wake|me|up|at|a|à|kuri)\b"""), "")
+            .replace(Regex("""\b\d{1,2}\s*[:hH]\s*\d{2}\b"""), "")
+            .trim()
+            .ifBlank { "Dolphin AI" }
+            .take(40)
+        val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+            putExtra(AlarmClock.EXTRA_HOUR, adjustedHour)
+            putExtra(AlarmClock.EXTRA_MINUTES, minute)
+            putExtra(AlarmClock.EXTRA_MESSAGE, label)
+            putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val ok = safeStart(context, intent)
+        val formatted = String.format(Locale.ROOT, "%02d:%02d", adjustedHour, minute)
+        return SettingsCommandResult(
+            handled = true,
+            replyText = if (ok) {
+                "Nashizeho **Alarme saa $formatted** ($label)!"
+            } else {
+                "Sinashoboye gushiraho alarme kuri iyi telefone."
+            },
+        )
     }
 
     private fun handlePhoneProblemKirundi(context: Context, low: String): SettingsCommandResult? {

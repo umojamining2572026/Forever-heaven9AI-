@@ -103,8 +103,8 @@ fun StudioAiHomeScreen(
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     val inspectionMode = LocalInspectionMode.current
-    val heroPlaceholder = if (inspectionMode) painterResource(R.drawable.img_studio_ai_hero) else null
-    val orbPlaceholder = if (inspectionMode) painterResource(R.drawable.img_dolphin_orb) else null
+    val heroPlaceholder = if (inspectionMode) painterResource(R.drawable.ic_fh_custom_cover) else null
+    val orbPlaceholder = if (inspectionMode) painterResource(R.drawable.ic_fh_custom_cover) else null
 
     val coreTiles = remember {
         listOf(
@@ -161,29 +161,26 @@ fun StudioAiHomeScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF030816)),
+            .background(Color(0xFF041336)),
     ) {
-        // Cosmic hero background pinned at the top
+        // Royal Heaven photo spanning full-screen behind all menu buttons
         AsyncImage(
-            model = R.drawable.img_studio_ai_hero,
+            model = R.drawable.ic_fh_custom_cover,
             contentDescription = null,
             placeholder = heroPlaceholder,
             error = heroPlaceholder,
             contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(190.dp),
+            modifier = Modifier.fillMaxSize(),
         )
         Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(190.dp)
+                .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
                         listOf(
-                            Color(0x66030816),
-                            Color(0xAA030816),
-                            Color(0xFF030816),
+                            Color(0x38041336),
+                            Color(0x66041336),
+                            Color(0x7A041336),
                         )
                     )
                 ),
@@ -196,7 +193,7 @@ fun StudioAiHomeScreen(
             contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // 1. Dolphin AI Hero Header
+            // 1. Hero Header
             item {
                 Row(
                     modifier = Modifier
@@ -205,7 +202,7 @@ fun StudioAiHomeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    // Glowing Dolphin Orb Emblem
+                    // Glowing Royal Gold Orb Emblem
                     Box(
                         modifier = Modifier
                             .size(64.dp)
@@ -213,7 +210,7 @@ fun StudioAiHomeScreen(
                             .border(
                                 width = 2.dp,
                                 brush = Brush.sweepGradient(
-                                    listOf(Color(0xFF00E5FF), Color(0xFF9333EA), Color(0xFFEC4899), Color(0xFF00E5FF))
+                                    listOf(Color(0xFFFFD54F), Color(0xFF2B7BF7), Color(0xFFFFCA28), Color(0xFFFFD54F))
                                 ),
                                 shape = CircleShape,
                             )
@@ -221,8 +218,8 @@ fun StudioAiHomeScreen(
                             .testTag("hero_dolphin_orb"),
                     ) {
                         AsyncImage(
-                            model = R.drawable.img_dolphin_orb,
-                            contentDescription = "Dolphin AI Orb",
+                            model = R.drawable.ic_fh_custom_cover,
+                            contentDescription = "Dolphin AI Emblem",
                             placeholder = orbPlaceholder,
                             error = orbPlaceholder,
                             contentScale = ContentScale.Crop,
@@ -496,58 +493,55 @@ private fun GradientModuleTile(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(14.dp)
     Box(
         modifier = modifier
-            .heightIn(min = 58.dp)
+            .heightIn(min = 78.dp)
             .minimumInteractiveComponentSize()
             .clip(shape)
             .background(
                 Brush.linearGradient(
-                    colors = listOf(tile.gradStart, tile.gradEnd),
+                    colors = listOf(
+                        tile.gradStart.copy(alpha = 0.24f),
+                        Color(0x85041336),
+                    ),
                 )
             )
             .border(1.2.dp, tile.borderGlow.copy(alpha = 0.85f), shape)
             .clickable { onClick() }
-            .padding(start = 6.dp, end = 2.dp, top = 7.dp, bottom = 7.dp)
+            .padding(horizontal = 6.dp, vertical = 10.dp)
             .testTag("home_tile_${tile.id}"),
         contentAlignment = Alignment.Center,
     ) {
-        Row(
+        Column(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
         ) {
-            Icon(
-                imageVector = tile.icon,
-                contentDescription = tile.title,
-                tint = Color.White,
-                modifier = Modifier.size(21.dp),
-            )
-            Spacer(Modifier.width(5.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = tile.title,
-                    color = Color.White,
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    lineHeight = 12.sp,
-                )
-                Text(
-                    text = tile.subtitle,
-                    color = Color.White.copy(alpha = 0.88f),
-                    fontSize = 8.2.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    lineHeight = 10.sp,
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(34.dp)
+                    .background(tile.gradStart.copy(alpha = 0.30f), CircleShape)
+                    .border(1.dp, tile.borderGlow.copy(alpha = 0.85f), CircleShape),
+            ) {
+                Icon(
+                    imageVector = tile.icon,
+                    contentDescription = tile.title,
+                    tint = Color.White,
+                    modifier = Modifier.size(20.dp),
                 )
             }
-            Icon(
-                imageVector = Icons.Rounded.ChevronRight,
-                contentDescription = null,
-                tint = Color.White.copy(alpha = 0.9f),
-                modifier = Modifier.size(13.dp),
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = tile.title,
+                color = Color.White,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                lineHeight = 13.sp,
             )
         }
     }

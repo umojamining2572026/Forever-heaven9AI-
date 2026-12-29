@@ -182,7 +182,7 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             // -1. Dolphin Floating Chat Overlay & Notification Listener Setup
-            item {
+            item(key = "overlay_notifications") {
                 SettingsSectionCard(
                     icon = Icons.Rounded.ChatBubble,
                     title = "Dolphin Floating Chat & Notifications",
@@ -300,7 +300,7 @@ fun SettingsScreen(
             }
 
             // -0.5 Multi-Language Selector
-            item {
+            item(key = "language_selector") {
                 SettingsSectionCard(
                     icon = Icons.Rounded.Language,
                     title = "Ururimi (Language)",
@@ -321,7 +321,7 @@ fun SettingsScreen(
             }
 
             // 0. Render Backend URL (HTTPS POST AI Server)
-            item {
+            item(key = "render_backend_url") {
                 SettingsSectionCard(
                     icon = Icons.Rounded.CloudDone,
                     title = "Render Backend URL (AI Server)",
@@ -402,7 +402,7 @@ fun SettingsScreen(
             }
 
             // 1. App Face / Cover Photo Card
-            item {
+            item(key = "app_cover_photo") {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -501,7 +501,7 @@ fun SettingsScreen(
             }
 
             // 2. AI Speed & Model Selector
-            item {
+            item(key = "ai_speed_selector") {
                 SettingsSectionCard(
                     icon = Icons.Rounded.AutoAwesome,
                     title = "Umuvuduko wa AI (Response Speed)",
@@ -522,7 +522,7 @@ fun SettingsScreen(
             }
 
             // 3. Full Global Voice Settings
-            item {
+            item(key = "voice_settings") {
                 VoiceSettingsCard(
                     settings = settings,
                     onUpdateSettings = onUpdateSettings,
@@ -530,14 +530,19 @@ fun SettingsScreen(
             }
 
             // 3b. Transparent Anti-Intrusion PIN Security & Alert Log
-            item {
+            item(key = "intruder_security") {
                 IntruderSecurityCard(
                     settings = settings,
                 )
             }
 
+            // 3c. Google Maps & Satellite Mini-Map for WhatsApp Calls
+            item(key = "whatsapp_call_map") {
+                WhatsAppCallMapCard()
+            }
+
             // 4. Story-to-Film MP4 Video Speed
-            item {
+            item(key = "video_speed") {
                 SettingsSectionCard(
                     icon = Icons.Rounded.Movie,
                     title = "Umuvuduko wa Filme MP4",
@@ -574,7 +579,7 @@ fun SettingsScreen(
             }
 
             // 5. Audio Recorder Speed / Quality
-            item {
+            item(key = "audio_bitrate") {
                 SettingsSectionCard(
                     icon = Icons.Rounded.GraphicEq,
                     title = "Umuvuduko n'ubwiza bw'ijwi (Recorder)",
@@ -597,7 +602,7 @@ fun SettingsScreen(
             }
 
             // 6. UI Animation Speed
-            item {
+            item(key = "ui_animation_speed") {
                 SettingsSectionCard(
                     icon = Icons.Rounded.Speed,
                     title = "Umuvuduko wa Animations",
@@ -624,7 +629,7 @@ fun SettingsScreen(
             }
 
             // 7. Default AI Image Aspect Ratio
-            item {
+            item(key = "image_aspect_ratio") {
                 SettingsSectionCard(
                     icon = Icons.Rounded.Image,
                     title = "Ingero y'Ifoto AI",
@@ -642,7 +647,7 @@ fun SettingsScreen(
             }
 
             // Reset all
-            item {
+            item(key = "reset_all_settings") {
                 OutlinedButton(
                     onClick = onResetAll,
                     shape = RoundedCornerShape(12.dp),

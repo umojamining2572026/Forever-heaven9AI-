@@ -438,12 +438,12 @@ fun MainWorkspaceScreen(
                                 Icon(
                                     imageVector = icon,
                                     contentDescription = label,
-                                    tint = if (selected) Color(0xFF38BDF8) else Color(0xFFCBD5E1),
+                                    tint = if (selected) Color(0xFFFFD54F) else Color(0xFFCBD5E1),
                                     modifier = Modifier.size(23.dp),
                                 )
                                 Text(
                                     text = label,
-                                    color = if (selected) Color(0xFF38BDF8) else Color(0xFFCBD5E1),
+                                    color = if (selected) Color(0xFFFFD54F) else Color(0xFFCBD5E1),
                                     style = MaterialTheme.typography.labelSmall,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -454,7 +454,7 @@ fun MainWorkspaceScreen(
                                         modifier = Modifier
                                             .width(28.dp)
                                             .height(2.dp)
-                                            .background(Color(0xFF00E5FF), RoundedCornerShape(2.dp))
+                                            .background(Color(0xFFFFD54F), RoundedCornerShape(2.dp))
                                     )
                                 }
                             }
@@ -514,21 +514,23 @@ fun MainWorkspaceScreen(
                         containerColor = Obsidian900,
                         titleContentColor = MaterialTheme.colorScheme.onSurface,
                     ),
+                    navigationIcon = {
+                        IconButton(
+                            onClick = { showHomeGrid = true },
+                            modifier = Modifier.testTag("back_to_home_grid_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Home,
+                                contentDescription = "Home",
+                                tint = Cyan400,
+                            )
+                        }
+                    },
                     title = {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            IconButton(
-                                onClick = { showHomeGrid = true },
-                                modifier = Modifier.testTag("back_to_home_grid_button"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Home,
-                                    contentDescription = "Home",
-                                    tint = Cyan400,
-                                )
-                            }
                             AsyncImage(
                                 model = topBarLogoModel,
                                 contentDescription = stringResource(R.string.app_name),
@@ -536,15 +538,16 @@ fun MainWorkspaceScreen(
                                 error = iconPreviewPainter,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .border(1.dp, Sapphire400.copy(alpha = 0.4f), RoundedCornerShape(10.dp)),
+                                    .size(30.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .border(1.dp, Sapphire400.copy(alpha = 0.4f), RoundedCornerShape(9.dp)),
                             )
-                            Column {
+                            Column(modifier = Modifier.weight(1f, fill = false)) {
                                 Text(
                                     text = stringResource(R.string.app_name),
                                     style = MaterialTheme.typography.titleMedium,
                                     maxLines = 1,
+                                    softWrap = false,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Row(
@@ -555,29 +558,21 @@ fun MainWorkspaceScreen(
                                         imageVector = if (isOnline) Icons.Rounded.Wifi else Icons.Rounded.WifiOff,
                                         contentDescription = null,
                                         tint = if (isOnline) Emerald400 else Amber400,
-                                        modifier = Modifier.size(12.dp),
+                                        modifier = Modifier.size(11.dp),
                                     )
                                     Text(
-                                        text = if (isOnline) {
-                                            stringResource(R.string.status_online)
-                                        } else {
-                                            stringResource(R.string.status_offline)
-                                        },
+                                        text = if (isOnline) "Online" else "Offline",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if (isOnline) Emerald400 else Amber400,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             }
                         }
                     },
                     actions = {
-                        Surface(
-                            shape = CircleShape,
-                            color = if (isOnline) Emerald900 else Amber900,
-                            modifier = Modifier
-                                .padding(end = 4.dp)
-                                .size(10.dp),
-                        ) {}
                         IconButton(
                             onClick = {
                                 if (DolphinPermissionsHelper.canDrawOverlays(context)) {
@@ -606,15 +601,17 @@ fun MainWorkspaceScreen(
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        IconButton(
-                            onClick = { showSettings = true },
-                            modifier = Modifier.testTag("open_settings_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Settings,
-                                contentDescription = "Settings",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                        if (useRail) {
+                            IconButton(
+                                onClick = { showSettings = true },
+                                modifier = Modifier.testTag("open_settings_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Settings,
+                                    contentDescription = "Settings",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                         IconButton(
                             onClick = onLockApp,

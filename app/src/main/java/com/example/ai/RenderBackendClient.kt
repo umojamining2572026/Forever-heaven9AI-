@@ -317,6 +317,7 @@ class RenderBackendClient(
         const val LEARN_LESSON_ENDPOINT = "/api/learn/lesson"
         const val LEARN_QUIZ_ENDPOINT = "/api/learn/quiz"
         const val LEARN_GRADE_ENDPOINT = "/api/learn/grade"
+        const val MUSIC_IDENTIFY_ENDPOINT = "/api/music/identify"
 
         fun bitmapToBase64Jpeg(bitmap: Bitmap, quality: Int = 85): String {
             val out = ByteArrayOutputStream()

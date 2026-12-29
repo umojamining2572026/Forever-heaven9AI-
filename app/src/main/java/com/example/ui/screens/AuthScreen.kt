@@ -282,9 +282,7 @@ fun AuthScreen(
             placeholder = heroPreviewPainter,
             error = heroPreviewPainter,
             contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(16f / 10f),
+            modifier = Modifier.fillMaxSize(),
         )
         Box(
             modifier = Modifier
@@ -292,10 +290,10 @@ fun AuthScreen(
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
-                            Chocolate950.copy(alpha = 0.25f),
-                            Chocolate950.copy(alpha = 0.86f),
-                            Chocolate950,
-                            Chocolate950,
+                            Chocolate950.copy(alpha = 0.22f),
+                            Chocolate950.copy(alpha = 0.42f),
+                            Chocolate950.copy(alpha = 0.62f),
+                            Chocolate950.copy(alpha = 0.78f),
                         )
                     )
                 )
@@ -581,10 +579,10 @@ private fun KeypadDigitButton(
 ) {
     Surface(
         shape = CircleShape,
-        color = Chocolate850.copy(alpha = 0.92f),
+        color = Chocolate850.copy(alpha = 0.62f),
         modifier = Modifier
             .size(72.dp)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
+            .border(1.5.dp, Cyan400.copy(alpha = 0.72f), CircleShape)
             .clip(CircleShape)
             .clickable { onClick() }
             .testTag("pin_key_$digit"),

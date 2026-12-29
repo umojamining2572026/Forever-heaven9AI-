@@ -164,7 +164,7 @@ object SocialAppActionHelper {
         val mentionsFacebook = low.contains("facebook") || low.contains("face book") || Regex("""\bfb\b""").containsMatchIn(low)
         val isVideo = Regex("""\bvideo\b""").containsMatchIn(low)
         val isMessageVerb = Regex(
-            """\b(andikira|andikire|andikite|wandikire|wandikite|wandikira|mwandikire|umwandikire|mumwandikire|ndamwandikire|nyandikira|nyandikire|rundikira|rungikira|umurungikire|ndungikira|runkikira|mwandikie|andikia|message|msg|text|dm|inbox|chat|ecris|écris)\b|tuma ubutumwa|send message|tuma ujumbe|write to|envoie un message|envoie message"""
+            """\b(andikira|andikire|andikite|wandikire|wandikite|wandikira|mwandikire|umwandikire|mumwandikire|ndamwandikire|nyandikira|nyandikire|rundikira|rungikira|umurungikire|ndungikira|runkikira|mwandikie|andikia|subiza|musubize|umwishure|ishura|ishure|reply|repondre|répondre|repond|jibu|mjibu|message|msg|text|dm|inbox|chat|ecris|écris)\b|tuma ubutumwa|send message|tuma ujumbe|write to|envoie un message|envoie message"""
         ).containsMatchIn(low)
         val isCallVerb = Regex(
             """\b(ntelephone|ntelefone|nterefone|terefona|telefone|telephone|hamagara|mpamagarire|mumpamagarire|duhamagare|call|dial|ring|piga|mpigie|pigia)\b|simu kwa"""
@@ -191,7 +191,7 @@ object SocialAppActionHelper {
         var target = mainPart
             .replace(
                 Regex(
-                    """(?i)\b(please|tafadhali|ndagusaba|kora|go|genda|kuri|ku|on|via|using|with|kwa|na|wa|mu|muri|yanje|yangu|yacu|yawe|uyu|uno|uyo|urya|nawe|mwijwi|face\s*book|facebook|fb|messenger|mesenger|messenja|whatsapp|watsap|whatsap|wasap|ntelephone|ntelefone|nterefone|terefona|telefone|telephone|mumpamagarire|mpamagarire|hamagara|duhamagare|call|dial|ring|video|voice|audio|piga|mpigie|pigia|simu|andikira|andikire|andikite|wandikire|wandikite|wandikira|mwandikire|umwandikire|mumwandikire|ndamwandikire|nyandikira|nyandikire|rundikira|rungikira|umurungikire|ndungikira|runkikira|mwandikie|andikia|tuma|ubutumwa|ujumbe|message|msg|text|dm|inbox|chat|send|write|ecris|écris|envoie|to|for|my|inshuti|umuntu|umunywanyi|open|fungura|gaca|igaca|ugaca|ubikora|ibikora|maze|unsubize|impa|inyishu|ko|yabikoze|ngo|umubwire|ubwire)\b"""
+                    """(?i)\b(please|tafadhali|ndagusaba|kora|go|genda|kuri|ku|on|via|using|with|kwa|na|wa|mu|muri|yanje|yangu|yacu|yawe|uyu|uno|uyo|urya|nawe|mwijwi|face\s*book|facebook|fb|messenger|mesenger|messenja|whatsapp|watsap|whatsap|wasap|ntelephone|ntelefone|nterefone|terefona|telefone|telephone|mumpamagarire|mpamagarire|hamagara|duhamagare|call|dial|ring|video|voice|audio|piga|mpigie|pigia|simu|andikira|andikire|andikite|wandikire|wandikite|wandikira|mwandikire|umwandikire|mumwandikire|ndamwandikire|nyandikira|nyandikire|rundikira|rungikira|umurungikire|ndungikira|runkikira|mwandikie|andikia|subiza|musubize|umwishure|ishura|ishure|reply|repondre|répondre|repond|jibu|mjibu|tuma|ubutumwa|ujumbe|message|msg|text|dm|inbox|chat|send|write|ecris|écris|envoie|to|for|my|inshuti|umuntu|umunywanyi|open|fungura|ugurura|fungua|gaca|igaca|ugaca|ubikora|ibikora|maze|unsubize|impa|inyishu|ko|yabikoze|ngo|umubwire|ubwire)\b"""
                 ),
                 " "
             )
@@ -205,6 +205,7 @@ object SocialAppActionHelper {
             mentionsWhatsapp && isMessageVerb -> ContactActionKind.WHATSAPP_MESSAGE
             mentionsWhatsapp && isVideo -> ContactActionKind.WHATSAPP_VIDEO_CALL
             mentionsWhatsapp -> ContactActionKind.WHATSAPP_VOICE_CALL
+            isMessageVerb -> ContactActionKind.WHATSAPP_MESSAGE
             isCallVerb -> ContactActionKind.PHONE_CALL
             else -> return null
         }
@@ -227,6 +228,38 @@ object SocialAppActionHelper {
             return executeFacebookOrMessengerMessage(context, action)
         }
 
+        // For WhatsApp / generic reply messages, try REAL background RemoteInput send FIRST
+        // (covers WhatsApp, WhatsApp Business, Facebook, Messenger, Instagram, Telegram, SMS even without Contacts permission!)
+        if (action.kind == ContactActionKind.WHATSAPP_MESSAGE) {
+            DolphinNotificationStore.hydrate(context)
+            val liveNotif = DolphinNotificationStore.findBestReplyTargetForContact(
+                appKeys = setOf("whatsapp", "messenger", "facebook", "telegram", "instagram", "sms"),
+                queryName = action.targetQuery,
+                requireLiveHandle = true,
+            )
+            if (liveNotif != null && action.messageBody.isNotBlank()) {
+                val sent = DolphinNotificationStore.sendDirectReply(
+                    context = context,
+                    notificationId = liveNotif.id,
+                    replyText = action.messageBody,
+                    autoReplied = false,
+                )
+                if (sent) {
+                    DolphinMemoryStore.recordConversationMemory(
+                        context = context,
+                        userText = "Subiza ${liveNotif.senderTitle} kuri ${liveNotif.appLabel}: ${action.messageBody}",
+                        assistantText = "Nabikoze! Narungikiye ubutumwa kwa ${liveNotif.senderTitle} kuri ${liveNotif.appLabel}.",
+                    )
+                    return ContactActionResult(
+                        handled = true,
+                        didSendDirect = true,
+                        shouldNotifyConfirmation = true,
+                        replyText = "Nabikoze! Nasubije **${liveNotif.senderTitle}** kuri **${liveNotif.appLabel}**: \"${action.messageBody}\".",
+                    )
+                }
+            }
+        }
+
         // Direct phone digits require zero Contacts permission
         val digitsOnly = action.targetQuery.filter { it.isDigit() || it == '+' }
         val looksLikeNumber = digitsOnly.length >= 6 && digitsOnly.count { it.isDigit() } >= 6
@@ -242,9 +275,30 @@ object SocialAppActionHelper {
         }
 
         if (!hasContactsPermission(context)) {
+            // Even without Contacts permission, check if this person recently messaged on WhatsApp/Facebook
+            if (action.kind == ContactActionKind.WHATSAPP_MESSAGE) {
+                DolphinNotificationStore.hydrate(context)
+                val recent = DolphinNotificationStore.findBestReplyTargetForContact(
+                    appKeys = setOf("whatsapp", "messenger", "facebook", "telegram", "instagram", "sms"),
+                    queryName = action.targetQuery,
+                    requireLiveHandle = false,
+                )
+                if (recent != null) {
+                    val opened = openPackageApp(context, recent.packageName)
+                    return ContactActionResult(
+                        handled = true,
+                        shouldNotifyConfirmation = false,
+                        replyText = if (opened) {
+                            "Nafunguye **${recent.appLabel}** kuri **${recent.senderTitle}**. Emera Contacts kugira nshobore gufungura chat ubwonyene."
+                        } else {
+                            "Nabonye **${recent.senderTitle}** kuri **${recent.appLabel}**, ariko sinashoboye gufungura app."
+                        },
+                    )
+                }
+            }
             return ContactActionResult(
                 handled = true,
-                replyText = "Kugira mpamagare \"${action.targetQuery}\" mu mazina y'abantu bawe, emera uruhusha rwa **Contacts**.",
+                replyText = "Kugira mpamagare canke nandikire \"${action.targetQuery}\" mu mazina y'abantu bawe, emera uruhusha rwa **Contacts**.",
                 needsContactsPermission = true,
             )
         }
@@ -262,6 +316,69 @@ object SocialAppActionHelper {
             contactId = match.contactId,
             action = action,
         )
+    }
+
+    /**
+     * Fallback invoked when the user says "fungura Zerubaber" / "genda kuri Zerubaber"
+     * and no installed app matches that name — checks social notifications & Contacts instead!
+     */
+    fun tryOpenContactOrNotificationTarget(context: Context, rawText: String): ContactActionResult? {
+        val cleaned = rawText.trim()
+            .replace(
+                Regex("""(?i)^(?:genda\s+kuri|fungura\s+app\s+ya|fungura|ugurura|fungua|open\s+app|open|ouvre|go\s+to|launch|start)\s+"""),
+                ""
+            )
+            .replace(
+                Regex("""(?i)\s+(?:kuri|muri|on|in|dans)\s+(?:whatsapp(?:\s+business)?|watsap|whatsap|wasap|facebook|fb|messenger|instagram|telegram)\s*$"""),
+                ""
+            )
+            .replace(Regex("""[?!.,;:"']+"""), " ")
+            .trim()
+        if (cleaned.length < 2) return null
+
+        DolphinNotificationStore.hydrate(context)
+        val matchedNotif = DolphinNotificationStore.findBestReplyTargetForContact(
+            appKeys = setOf("whatsapp", "messenger", "facebook", "telegram", "instagram", "sms"),
+            queryName = cleaned,
+            requireLiveHandle = false,
+        )
+        if (matchedNotif != null) {
+            val opened = openPackageApp(context, matchedNotif.packageName)
+            if (opened) {
+                return ContactActionResult(
+                    handled = true,
+                    replyText = "Nabonye **${matchedNotif.senderTitle}** kuri **${matchedNotif.appLabel}** — ndagufunguriye! Kugira nmusubize ubwo nyene, vuga ngo: \"Subiza ${matchedNotif.senderTitle} ngo [ubutumwa bwawe]\"."
+                )
+            }
+        }
+
+        if (hasContactsPermission(context)) {
+            val contact = findBestContact(context, cleaned)
+            if (contact != null) {
+                val waDigits = contact.phoneNumber.filter { it.isDigit() || it == '+' }.removePrefix("+")
+                val intent = Intent(
+                    Intent.ACTION_VIEW,
+                    Uri.parse("https://api.whatsapp.com/send?phone=$waDigits"),
+                ).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                val ok = runCatching { context.startActivity(intent); true }.getOrDefault(false)
+                if (ok) {
+                    return ContactActionResult(
+                        handled = true,
+                        replyText = "Nabonye **${contact.displayName}** muri Contacts zawe — ndagufunguriye WhatsApp yiwe!"
+                    )
+                }
+            }
+        }
+        return null
+    }
+
+    private fun openPackageApp(context: Context, packageName: String): Boolean {
+        val intent = context.packageManager.getLaunchIntentForPackage(packageName)?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        } ?: return false
+        return runCatching { context.startActivity(intent); true }.getOrDefault(false)
     }
 
     private fun executeFacebookOrMessengerMessage(

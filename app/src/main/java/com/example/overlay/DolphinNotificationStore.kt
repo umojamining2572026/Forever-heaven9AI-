@@ -552,6 +552,46 @@ object DolphinNotificationStore {
         }
     }
 
+    /**
+     * Summarizes ALL recent messages & alerts across every social platform
+     * (WhatsApp, WhatsApp Business, Facebook, Messenger, Instagram, Telegram, SMS),
+     * INCLUDING ones the user has already opened, visited, or replied to.
+     */
+    fun buildAllSocialBriefing(
+        context: Context? = null,
+        maxPerApp: Int = 3,
+        maxTotal: Int = 10,
+    ): String {
+        if (context != null) hydrate(context)
+        val socialItems = _notifications.value
+            .filter { it.appKey != "other" || it.needsReply || it.isCommitmentOrReminder }
+            .sortedByDescending { it.timestampMs }
+            .distinctBy { "${it.appKey}|${it.senderTitle.lowercase().trim()}|${it.messageText.take(60).lowercase().trim()}" }
+
+        if (socialItems.isEmpty()) return ""
+
+        val grouped = socialItems.groupBy { it.appLabel.ifBlank { it.appKey.replaceFirstChar { c -> c.uppercase() } } }
+        val lines = mutableListOf<String>()
+        var added = 0
+        for ((appName, items) in grouped) {
+            if (added >= maxTotal) break
+            val shown = items.take(maxPerApp)
+            lines.add("• $appName (${items.size}):")
+            for (item in shown) {
+                if (added >= maxTotal) break
+                val badge = when {
+                    item.wasAutoReplied -> "Yasubijwe"
+                    item.handled -> "Yarabonwe"
+                    else -> "Nshasha"
+                }
+                val snippet = item.messageText.replace("\n", " ").trim().take(65)
+                lines.add("   - ${item.senderTitle} [$badge]: \"$snippet\"")
+                added++
+            }
+        }
+        return lines.joinToString("\n")
+    }
+
     private fun persist(context: Context, list: List<CapturedNotification>) {
         val arr = JSONArray()
         list.forEach { n ->
