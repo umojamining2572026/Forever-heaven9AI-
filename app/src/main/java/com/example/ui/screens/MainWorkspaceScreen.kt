@@ -161,6 +161,7 @@ fun MainWorkspaceScreen(
     var capabilityInitialTab by rememberSaveable { mutableIntStateOf(0) }
     var showPhoneMenu by rememberSaveable { mutableStateOf(false) }
     var showLocationTracker by rememberSaveable { mutableStateOf(false) }
+    var showDesktopMode by rememberSaveable { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(activeTab, studioSubTab, showSettings) {
@@ -371,6 +372,9 @@ fun MainWorkspaceScreen(
             PhoneMenuDestination.MY_LOCATION -> {
                 showLocationTracker = true
             }
+            PhoneMenuDestination.DESKTOP_MODE -> {
+                showDesktopMode = true
+            }
         }
     }
 
@@ -387,6 +391,11 @@ fun MainWorkspaceScreen(
 
     if (showLocationTracker) {
         LocationTrackerScreen(onClose = { showLocationTracker = false })
+        return
+    }
+
+    if (showDesktopMode) {
+        DesktopModeScreen(onExit = { showDesktopMode = false })
         return
     }
 

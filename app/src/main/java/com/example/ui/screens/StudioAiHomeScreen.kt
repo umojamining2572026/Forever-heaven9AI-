@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Image
@@ -448,6 +449,73 @@ fun StudioAiHomeScreen(
                             imageVector = Icons.Rounded.ChevronRight,
                             contentDescription = null,
                             tint = Color(0xFFFFD54F),
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+            }
+
+            if (q.isBlank() || "computer desktop pc windows taskbar start menu ordinateur kompyuta".contains(q)) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 54.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(Color(0xE6041B4B), Color(0xE60A2D72), Color(0xE60B4F6C))
+                                )
+                            )
+                            .border(
+                                width = 1.2.dp,
+                                brush = Brush.horizontalGradient(
+                                    listOf(Color(0xFFFFD54F), Color(0xFF38BDF8))
+                                ),
+                                shape = RoundedCornerShape(16.dp),
+                            )
+                            .clickable { onSelect(PhoneMenuDestination.DESKTOP_MODE) }
+                            .padding(horizontal = 12.dp, vertical = 9.dp)
+                            .testTag("studio_home_desktop_banner"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(Color(0x3338BDF8))
+                                .border(1.dp, Color(0xFF38BDF8), CircleShape),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Computer,
+                                contentDescription = "Computer Mode (Desktop)",
+                                tint = Color(0xFF67E8F9),
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Computer Mode (Dolphin Desktop)",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "Windows, Start Menu, Taskbar & Apps zose",
+                                color = Color(0xFFBAE6FD),
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = Color(0xFF38BDF8),
                             modifier = Modifier.size(22.dp),
                         )
                     }

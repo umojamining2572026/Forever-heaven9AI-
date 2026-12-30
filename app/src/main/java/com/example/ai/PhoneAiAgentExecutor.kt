@@ -8,6 +8,7 @@ import com.example.MainActivity
 import com.example.auth.IntruderGuardStore
 import com.example.data.AppSettingsStore
 import com.example.data.PhoneFavoritesStore
+import com.example.desktop.DesktopCommandParser
 import com.example.diagnostics.OwnerDiagnosticsHelper
 import com.example.location.LocationTrailStore
 import com.example.overlay.DolphinNotificationStore
@@ -188,6 +189,7 @@ object PhoneAiAgentExecutor {
         if (isLocationCommand(text)) return true
         if (isDeviceStatusCommand(text)) return true
         if (isGalleryOpenCommand(text)) return true
+        if (DesktopCommandParser.isDesktopModePrompt(text)) return true
         if (low.contains("nyibutsa") || low.contains("ivyo nkunda") || low.contains("favorites")) return true
 
         // Broad phone-control rule: prompt explicitly references performing an action on the user's phone/app
@@ -486,6 +488,20 @@ object PhoneAiAgentExecutor {
         onOpenLocationTracker: (() -> Unit)?,
     ): SingleStepOutcome {
         val prompt = stepText.trim()
+
+        // 0. Dolphin Desktop / Computer Mode launcher
+        if (DesktopCommandParser.isDesktopModePrompt(prompt)) {
+            val opened = DesktopCommandParser.openDesktopActivity(context)
+            return SingleStepOutcome(
+                status = if (opened) AgentTaskStatus.COMPLETED else AgentTaskStatus.FAILED,
+                replyText = if (opened) {
+                    "Nafunguye Dolphin Computer Mode (Desktop). Kanda Start Menu kugira ubone apps zose, Terminal, Files, canke uyihe Home Screen."
+                } else {
+                    "Sinashoboye gufungura Computer Mode ubu."
+                },
+                toolName = "android_device_api",
+            )
+        }
 
         // 1. Facebook news / updates
         if (SocialAppActionHelper.isFacebookNewsCommand(prompt)) {

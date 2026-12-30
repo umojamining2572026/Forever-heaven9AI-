@@ -741,4 +741,52 @@ class DolphinCoreUpgradeTest {
         assertTrue(embedHtml.contains("videoId: 'WcIcVapfqXw'"))
         assertTrue(embedHtml.contains("DolphinYT.onError"))
     }
+
+    @Test
+    fun `desktop command parser detects computer mode prompts and terminal commands`() {
+        assertTrue(com.example.desktop.DesktopCommandParser.isDesktopModePrompt("hindura phone yose ibe nka computer"))
+        assertTrue(com.example.desktop.DesktopCommandParser.isDesktopModePrompt("Open computer mode"))
+        assertTrue(com.example.desktop.DesktopCommandParser.isDesktopModePrompt("fungura desktop"))
+        assertTrue(com.example.ai.PhoneAiAgentExecutor.isPhoneRelatedCommand("hindura phone yose ibe nka computer"))
+        assertFalse(com.example.desktop.DesktopCommandParser.isDesktopModePrompt("Sobanura amateka ya computer ya mbere"))
+
+        assertEquals(com.example.desktop.TerminalCommand.Help, com.example.desktop.DesktopCommandParser.parseTerminalCommand("help"))
+        assertEquals(com.example.desktop.TerminalCommand.Apps, com.example.desktop.DesktopCommandParser.parseTerminalCommand("apps"))
+        assertEquals(com.example.desktop.TerminalCommand.Battery, com.example.desktop.DesktopCommandParser.parseTerminalCommand("battery"))
+        assertEquals(com.example.desktop.TerminalCommand.Storage, com.example.desktop.DesktopCommandParser.parseTerminalCommand("storage"))
+        assertEquals(com.example.desktop.TerminalCommand.Ram, com.example.desktop.DesktopCommandParser.parseTerminalCommand("ram"))
+        assertEquals(com.example.desktop.TerminalCommand.Clear, com.example.desktop.DesktopCommandParser.parseTerminalCommand("clear"))
+        assertEquals(com.example.desktop.TerminalCommand.Exit, com.example.desktop.DesktopCommandParser.parseTerminalCommand("exit"))
+        assertEquals(
+            com.example.desktop.TerminalCommand.OpenApp("whatsapp"),
+            com.example.desktop.DesktopCommandParser.parseTerminalCommand("open whatsapp"),
+        )
+        assertEquals(
+            com.example.desktop.TerminalCommand.Youtube("Calm Down"),
+            com.example.desktop.DesktopCommandParser.parseTerminalCommand("youtube Calm Down"),
+        )
+        assertEquals(
+            com.example.desktop.TerminalCommand.Calc("2+3*4"),
+            com.example.desktop.DesktopCommandParser.parseTerminalCommand("calc 2+3*4"),
+        )
+        assertTrue(
+            com.example.desktop.DesktopCommandParser.isSafeWebUrl(
+                com.example.desktop.DesktopCommandParser.normalizeWebUrl("bbc.com/gahuza")
+            )
+        )
+    }
+
+    @Test
+    fun `desktop preferences store persists notepad text and pinned apps`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        com.example.desktop.DesktopPreferencesStore.saveNotepadText(context, "Muraho Dolphin Desktop")
+        assertEquals("Muraho Dolphin Desktop", com.example.desktop.DesktopPreferencesStore.loadNotepadText(context))
+
+        val pinned1 = com.example.desktop.DesktopPreferencesStore.togglePinnedPackage(context, "com.whatsapp")
+        assertTrue(pinned1.contains("com.whatsapp"))
+        val pinned2 = com.example.desktop.DesktopPreferencesStore.togglePinnedPackage(context, "com.whatsapp")
+        assertFalse(pinned2.contains("com.whatsapp"))
+
+        com.example.desktop.DesktopPreferencesStore.saveNotepadText(context, "")
+    }
 }

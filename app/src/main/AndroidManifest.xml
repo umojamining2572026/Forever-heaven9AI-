@@ -207,6 +207,22 @@
                 <action android:name="com.example.auth.ACTION_STOP_ANTI_THEFT_ALARM" />
             </intent-filter>
         </receiver>
+
+        <activity
+            android:name=".desktop.DolphinDesktopActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout"
+            android:exported="true"
+            android:label="Dolphin Desktop"
+            android:launchMode="singleTask"
+            android:resizeableActivity="true"
+            android:taskAffinity="com.example.desktop"
+            android:theme="@style/Theme.MyApplication">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
     </application>
 
 </manifest>
