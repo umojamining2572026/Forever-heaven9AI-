@@ -149,24 +149,47 @@ object PhoneMusicRepository {
         return if (bestScore >= 25) bestSong else null
     }
 
+    fun prefersYouTubeMiniWindow(rawPrompt: String): Boolean {
+        val low = rawPrompt.trim().lowercase(Locale.ROOT)
+        return low.contains("youtube") ||
+            low.contains("utube") ||
+            low.contains("kadirisha") ||
+            low.contains("mini window") ||
+            low.contains("mini player") ||
+            low.contains("nzaniri") ||
+            low.contains("nzanira") ||
+            low.contains("nzanire") ||
+            low.contains("unzanire") ||
+            low.contains("unzaniri") ||
+            low.contains("bring me the song") ||
+            low.contains("bring me song")
+    }
+
     fun extractMusicQuery(rawPrompt: String): String? {
         val trimmed = rawPrompt.trim()
         if (trimmed.isBlank()) return null
 
         val patterns = listOf(
-            Regex("^(?:vuza|curanga|nyumviriza|ndabira|shakira|kura)\\s+(?:ururirimbo|indirimbo|umuziki|song|music)?\\s*(.+)$", RegexOption.IGNORE_CASE),
-            Regex("^(?:ururirimbo|indirimbo)\\s+(?:ya|y'|rwa|rw')?\\s*(.+)$", RegexOption.IGNORE_CASE),
-            Regex("^(?:play|listen to|put on)\\s+(?:the\\s+song\\s+|song\\s+|music\\s+)?(.+)$", RegexOption.IGNORE_CASE),
-            Regex("^(?:joue|mets|ecoute|écoute)\\s+(?:la\\s+chanson\\s+|la\\s+musique\\s+|le\\s+son\\s+)?(.+)$", RegexOption.IGNORE_CASE),
-            Regex("^(?:cheza|piga|imba)\\s+(?:wimbo\\s+|nyimbo\\s+|muziki\\s+)?(.+)$", RegexOption.IGNORE_CASE),
+            Regex("^(?:ndagusaba\\s+)?(?:nzaniri|nzanira|nzanire|unzanire|unzaniri|zanira|zana|nzana|mpere|impa|mpa|nyereka|fungura|vuza|curanga|nyumviriza|ndabira|shakira|kura)\\s+(?:ururirimbo|indirimbo|akaririmbo|umuziki|song|music|video)?\\s*(?:rwitwa|kwitwa|yitwa|y'umuhanzi|rwa|rya|ya|y'|called|named|intitul[eé]e?|inayoitwa)?\\s*(.+)$", RegexOption.IGNORE_CASE),
+            Regex("^(?:ururirimbo|indirimbo|akaririmbo)\\s+(?:rwitwa|kwitwa|yitwa|ya|y'|rwa|rw')?\\s*(.+)$", RegexOption.IGNORE_CASE),
+            Regex("^(?:ja|genda)\\s+kuri\\s+youtube\\s+(?:unzanire|nzanire|unzaniri|nzanira|shakira|fungura|vuza)?\\s*(?:ururirimbo|indirimbo|song|music)?\\s*(?:rwitwa|kwitwa|yitwa|called|named)?\\s*(.+)$", RegexOption.IGNORE_CASE),
+            Regex("^(?:play|listen to|put on|bring me|fetch|find|search youtube for|open on youtube)\\s+(?:the\\s+song\\s+|song\\s+|music\\s+)?(?:called\\s+|named\\s+)?(.+)$", RegexOption.IGNORE_CASE),
+            Regex("^(?:joue|mets|ecoute|écoute|apporte[- ]moi|cherche)\\s+(?:la\\s+chanson\\s+|la\\s+musique\\s+|le\\s+son\\s+)?(?:appel[eé]e?\\s+|intitul[eé]e?\\s+)?(.+)$", RegexOption.IGNORE_CASE),
+            Regex("^(?:cheza|piga|imba|niletee|lete)\\s+(?:wimbo\\s+|nyimbo\\s+|muziki\\s+)?(?:unaoitwa\\s+|inayoitwa\\s+)?(.+)$", RegexOption.IGNORE_CASE),
         )
+
+        val hasMusicWord = Regex("""(?i)\b(ururirimbo|indirimbo|akaririmbo|umuziki|song|music|chanson|musique|wimbo|nyimbo|youtube|utube)\b""")
+            .containsMatchIn(trimmed)
+        if (!hasMusicWord && !Regex("""(?i)^(vuza|curanga|nyumviriza|play|joue|cheza|piga)\s+""").containsMatchIn(trimmed)) {
+            return null
+        }
 
         for (regex in patterns) {
             val match = regex.matchEntire(trimmed) ?: continue
             val candidate = match.groupValues[1]
                 .replace(Regex("[.?!]+$"), "")
-                .replace(Regex("^(?:ru|rw'|y'|ya|kuri|from|sur)\\s+", RegexOption.IGNORE_CASE), "")
-                .replace(Regex("\\s+(?:kuri phone|muri phone|on phone|kuri youtube|on youtube)$", RegexOption.IGNORE_CASE), "")
+                .replace(Regex("^(?:rwitwa|kwitwa|yitwa|ru|rw'|rwa|rya|y'|ya|kuri|from|sur|called|named)\\s+", RegexOption.IGNORE_CASE), "")
+                .replace(Regex("\\s+(?:kuri phone|muri phone|on phone|kuri youtube|on youtube|mu\\s*kadirisha(\\s+gato)?|mukadirisha(\\s+gato)?|irunyereke\\s+mu\\s*kadirisha(\\s+gato)?|uyinyereke\\s+mu\\s*kadirisha(\\s+gato)?|in\\s+a\\s+mini\\s+(?:window|player)|in\\s+mini\\s+player)$", RegexOption.IGNORE_CASE), "")
                 .trim()
             if (candidate.length >= 2) return candidate
         }

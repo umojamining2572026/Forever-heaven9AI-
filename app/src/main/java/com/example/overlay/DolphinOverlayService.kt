@@ -62,6 +62,8 @@ import com.example.data.AppSettingsStore
 import com.example.data.DolphinMemoryStore
 import com.example.data.PhoneFavoritesStore
 import com.example.music.PhoneMusicRepository
+import com.example.music.YouTubeSearchClient
+import com.example.music.YouTubeVideoItem
 import com.example.social.SocialBackendClient
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
@@ -98,6 +100,7 @@ class DolphinOverlayService : Service() {
     private var sendBtnView: Button? = null
     private var callMapWindow: DolphinCallMapWindow? = null
     private var trailMapWindow: DolphinFloatingTrailMapWindow? = null
+    private var youtubeWindow: DolphinFloatingYouTubeWindow? = null
 
     private var lastMessageText: String = "Mwaramutse! Ntegeka ico ushaka hano canke fyonda akadirisha k'ijwi."
     private var lastActionUrl: String = ""
@@ -318,6 +321,24 @@ class DolphinOverlayService : Service() {
                 trailMapWindow?.dismiss()
             }
 
+            ACTION_SHOW_YOUTUBE_PLAYER -> {
+                val query = intent.getStringExtra(EXTRA_YT_QUERY).orEmpty().trim()
+                val presetId = intent.getStringExtra(EXTRA_YT_VIDEO_ID).orEmpty().trim()
+                val presetTitle = intent.getStringExtra(EXTRA_YT_TITLE).orEmpty().trim()
+                val presetChannel = intent.getStringExtra(EXTRA_YT_CHANNEL).orEmpty().trim()
+                if (Settings.canDrawOverlays(this)) {
+                    openYouTubeMiniPlayer(query, presetId, presetTitle, presetChannel)
+                } else if (YouTubeSearchClient.isValidVideoId(presetId)) {
+                    YouTubeSearchClient.openVideoOnYouTube(this, presetId)
+                } else if (query.isNotBlank()) {
+                    PhoneMusicRepository.openOnYouTube(this, query)
+                }
+            }
+
+            ACTION_HIDE_YOUTUBE_PLAYER -> {
+                youtubeWindow?.dismiss()
+            }
+
             ACTION_SHOW_MESSAGE -> {
                 val msg = intent.getStringExtra(EXTRA_MESSAGE)?.takeIf { it.isNotBlank() }
                 if (msg != null) lastMessageText = msg
@@ -368,6 +389,7 @@ class DolphinOverlayService : Service() {
         callMapWindow?.dismiss()
         callMapWindow = null
         trailMapWindow?.dismiss()
+        youtubeWindow?.dismiss()
         trailMapWindow = null
         DolphinNotificationStore.setOverlayRunning(false)
         if (!stoppedByUser && !IntruderGuardStore.isEmergencyStopActive(applicationContext)) {
@@ -1338,16 +1360,46 @@ class DolphinOverlayService : Service() {
                     return@launch
                 }
 
-                // 6. Music playback via YouTube search
+                // 6. Real YouTube search & floating mini-window playback
                 val musicQuery = PhoneMusicRepository.extractMusicQuery(prompt)
                 if (musicQuery != null) {
-                    val opened = PhoneMusicRepository.openOnYouTube(this@DolphinOverlayService, musicQuery)
-                    if (!silentVoice) {
-                        updateBubbleReply(
-                            if (opened) "Nafunguye indirimbo \"$musicQuery\" kuri YouTube."
-                            else "Sinashoboye gufungura YouTube kuri \"$musicQuery\".",
-                            speak = speakResult,
-                        )
+                    val videos = YouTubeSearchClient.searchVideos(
+                        query = musicQuery,
+                        backendClient = backendClient,
+                        limit = 6,
+                    )
+                    val top = videos.firstOrNull()
+                    if (top != null && Settings.canDrawOverlays(this@DolphinOverlayService)) {
+                        val win = youtubeWindow ?: DolphinFloatingYouTubeWindow(this@DolphinOverlayService, windowManager)
+                            .also { youtubeWindow = it }
+                        win.show(videos)
+                        if (!silentVoice) {
+                            updateBubbleReply(
+                                text = "Nakuzaniye \"${top.title}\" (${top.channel}) mu kadirisha ka YouTube!",
+                                actionUrl = top.watchUrl,
+                                speak = speakResult,
+                                actionLabel = "Fungura YouTube",
+                            )
+                        }
+                    } else if (top != null) {
+                        YouTubeSearchClient.openVideoOnYouTube(this@DolphinOverlayService, top.videoId)
+                        if (!silentVoice) {
+                            updateBubbleReply(
+                                text = "Nafunguye \"${top.title}\" kuri YouTube. Emera 'Display over other apps' kugira ivugire mu kadirisha gato.",
+                                actionUrl = top.watchUrl,
+                                speak = speakResult,
+                                actionLabel = "Fungura YouTube",
+                            )
+                        }
+                    } else {
+                        val opened = PhoneMusicRepository.openOnYouTube(this@DolphinOverlayService, musicQuery)
+                        if (!silentVoice) {
+                            updateBubbleReply(
+                                text = if (opened) "Sinashoboye kuyizana mu kadirisha ubu, naciye nkuronderera \"$musicQuery\" kuri YouTube."
+                                else "Sinashoboye kuronka \"$musicQuery\" kuri YouTube ubu. Suzuma internet.",
+                                speak = speakResult,
+                            )
+                        }
                     }
                     return@launch
                 }
@@ -1501,6 +1553,48 @@ class DolphinOverlayService : Service() {
         }
     }
 
+    private fun openYouTubeMiniPlayer(
+        query: String,
+        presetId: String = "",
+        presetTitle: String = "",
+        presetChannel: String = "",
+    ) {
+        if (YouTubeSearchClient.isValidVideoId(presetId)) {
+            val presetItem = YouTubeVideoItem(
+                videoId = presetId,
+                title = presetTitle.ifBlank { query.ifBlank { "YouTube" } },
+                channel = presetChannel.ifBlank { "YouTube" },
+            )
+            val win = youtubeWindow ?: DolphinFloatingYouTubeWindow(this, windowManager).also { youtubeWindow = it }
+            win.show(listOf(presetItem))
+        }
+        if (query.length >= 2) {
+            serviceScope.launch {
+                val results = YouTubeSearchClient.searchVideos(
+                    query = query,
+                    backendClient = backendClient,
+                    limit = 6,
+                )
+                if (results.isNotEmpty() && Settings.canDrawOverlays(this@DolphinOverlayService)) {
+                    val merged = if (YouTubeSearchClient.isValidVideoId(presetId)) {
+                        val first = results.firstOrNull { it.videoId == presetId }
+                            ?: YouTubeVideoItem(presetId, presetTitle.ifBlank { query }, presetChannel.ifBlank { "YouTube" })
+                        listOf(first) + results.filterNot { it.videoId == presetId }
+                    } else {
+                        results
+                    }
+                    val win = youtubeWindow ?: DolphinFloatingYouTubeWindow(this@DolphinOverlayService, windowManager)
+                        .also { youtubeWindow = it }
+                    if (YouTubeSearchClient.isValidVideoId(presetId)) {
+                        win.updatePlaylistKeepCurrent(merged)
+                    } else {
+                        win.show(merged)
+                    }
+                }
+            }
+        }
+    }
+
     companion object {
         private const val TAG = "DolphinOverlayService"
         private const val CHANNEL_ID = "dolphin_overlay_channel"
@@ -1521,6 +1615,8 @@ class DolphinOverlayService : Service() {
         const val ACTION_SHOW_CALL_MAP = "com.example.overlay.SHOW_CALL_MAP"
         const val ACTION_SHOW_TRAIL_MAP = "com.example.overlay.SHOW_TRAIL_MAP"
         const val ACTION_HIDE_TRAIL_MAP = "com.example.overlay.HIDE_TRAIL_MAP"
+        const val ACTION_SHOW_YOUTUBE_PLAYER = "com.example.overlay.SHOW_YOUTUBE_PLAYER"
+        const val ACTION_HIDE_YOUTUBE_PLAYER = "com.example.overlay.HIDE_YOUTUBE_PLAYER"
         const val ACTION_STOP = "com.example.overlay.STOP"
         const val EXTRA_MESSAGE = "extra_message"
         const val EXTRA_EXPAND = "extra_expand"
@@ -1537,6 +1633,10 @@ class DolphinOverlayService : Service() {
         const val EXTRA_MAP_SOURCE_LABEL = "extra_map_source_label"
         const val EXTRA_MAP_IS_APPROX = "extra_map_is_approx"
         const val EXTRA_MAP_IS_SHARED = "extra_map_is_shared"
+        const val EXTRA_YT_QUERY = "extra_yt_query"
+        const val EXTRA_YT_VIDEO_ID = "extra_yt_video_id"
+        const val EXTRA_YT_TITLE = "extra_yt_title"
+        const val EXTRA_YT_CHANNEL = "extra_yt_channel"
 
         fun showIncomingCallMapPopup(
             context: Context,
@@ -1584,6 +1684,27 @@ class DolphinOverlayService : Service() {
                     context.startService(intent)
                 }
             }
+        }
+
+        fun showYouTubeMiniPlayer(
+            context: Context,
+            query: String,
+            videoId: String = "",
+            title: String = "",
+            channel: String = "",
+        ): Boolean {
+            if (!Settings.canDrawOverlays(context)) return false
+            val intent = Intent(context, DolphinOverlayService::class.java).apply {
+                action = ACTION_SHOW_YOUTUBE_PLAYER
+                putExtra(EXTRA_YT_QUERY, query)
+                if (videoId.isNotBlank()) putExtra(EXTRA_YT_VIDEO_ID, videoId)
+                if (title.isNotBlank()) putExtra(EXTRA_YT_TITLE, title)
+                if (channel.isNotBlank()) putExtra(EXTRA_YT_CHANNEL, channel)
+            }
+            return runCatching {
+                ContextCompat.startForegroundService(context, intent)
+                true
+            }.getOrDefault(false)
         }
     }
 }

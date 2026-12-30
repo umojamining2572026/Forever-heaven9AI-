@@ -957,6 +957,78 @@ app.post("/api/media/search", async (req: Request, res: Response) => {
   }
 });
 
+app.get("/api/youtube/search", async (req: Request, res: Response) => {
+  try {
+    const query = String(req.query.q || "").trim();
+    const limit = Math.min(10, Math.max(1, Number(req.query.limit || 6)));
+    if (query.length < 2) {
+      res.status(400).json({ videos: [], error: "Query parameter q is required." });
+      return;
+    }
+
+    const ytApiKey = process.env.YOUTUBE_API_KEY || "";
+    if (ytApiKey) {
+      const apiUrl = `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoEmbeddable=true&maxResults=${limit}&q=${encodeURIComponent(query)}&key=${encodeURIComponent(ytApiKey)}`;
+      const r = await fetchWithTimeout(apiUrl, 8000);
+      if (r.ok) {
+        const data = (await r.json()) as any;
+        const items = Array.isArray(data?.items) ? data.items : [];
+        const videos = items
+          .map((item: any) => {
+            const videoId = String(item?.id?.videoId || "").trim();
+            if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) return null;
+            return {
+              videoId,
+              title: String(item?.snippet?.title || "YouTube Video").trim(),
+              channel: String(item?.snippet?.channelTitle || "YouTube").trim(),
+              durationText: "",
+              thumbnailUrl:
+                String(item?.snippet?.thumbnails?.high?.url || item?.snippet?.thumbnails?.medium?.url || "").trim() ||
+                `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+            };
+          })
+          .filter(Boolean);
+        res.json({ source: "youtube_data_api", videos });
+        return;
+      }
+    }
+
+    // Fallback: parse real live videoRenderer results from YouTube public search page (no key required)
+    const searchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}&hl=en`;
+    const r = await fetch(searchUrl, {
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36",
+        "Accept-Language": "en-US,en;q=0.9,fr;q=0.8",
+      },
+    });
+    if (!r.ok) {
+      res.status(502).json({ videos: [], error: `YouTube HTTP ${r.status}` });
+      return;
+    }
+    const html = await r.text();
+    const videos: Array<{ videoId: string; title: string; channel: string; durationText: string; thumbnailUrl: string }> = [];
+    const seen = new Set<string>();
+    const re = /"videoRenderer":\{"videoId":"([A-Za-z0-9_-]{11})"[\s\S]{0,2200}?"title":\{"runs":\[\{"text":"((?:\\.|[^"\\])+)"\}\]/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(html)) !== null && videos.length < limit) {
+      const videoId = m[1];
+      if (seen.has(videoId)) continue;
+      seen.add(videoId);
+      const title = m[2].replace(/\\"/g, "\"").replace(/\\u0026/g, "&").replace(/\\\//g, "/").trim();
+      videos.push({
+        videoId,
+        title,
+        channel: "YouTube",
+        durationText: "",
+        thumbnailUrl: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+      });
+    }
+    res.json({ source: "youtube_search", videos });
+  } catch (err: any) {
+    res.status(502).json({ videos: [], error: err?.message || "YouTube search failed." });
+  }
+});
+
 app.post("/api/news", async (req: Request, res: Response) => {
   try {
     const query = String(req.body?.query || "Burundi Africa world news").trim();

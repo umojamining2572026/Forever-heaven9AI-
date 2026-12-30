@@ -55,7 +55,9 @@ import com.example.music.DolphinMusicPlayer
 import com.example.music.MusicPlayerState
 import com.example.music.PhoneMusicRepository
 import com.example.music.PhoneSong
+import com.example.music.YouTubeSearchClient
 import com.example.overlay.DolphinNotificationStore
+import com.example.overlay.DolphinOverlayService
 import com.example.planner.AppCommandLauncher
 import com.example.planner.DailyPlannerNotifications
 import com.example.planner.DailyPlannerScheduler
@@ -508,7 +510,7 @@ class WorkspaceViewModel(
             }
 
             if (musicQuery != null) {
-                handleMusicCommandFromChat(targetConvId, musicQuery)
+                handleMusicCommandFromChat(targetConvId, musicQuery, text)
                 return@launch
             }
 
@@ -2101,24 +2103,59 @@ class WorkspaceViewModel(
         }
     }
 
-    private suspend fun handleMusicCommandFromChat(conversationId: String, query: String) {
+    private suspend fun handleMusicCommandFromChat(
+        conversationId: String,
+        query: String,
+        rawPrompt: String = query,
+    ) {
+        val prefersMiniYt = PhoneMusicRepository.prefersYouTubeMiniWindow(rawPrompt)
         val hasPerm = PhoneMusicRepository.hasAudioPermission(appContext)
-        val songs = getOrLoadPhoneSongs()
-        val match = PhoneMusicRepository.findBestMatch(songs, query)
-        val reply = if (match != null) {
-            musicPlayer.playSong(match, songs)
-            _bannerMessage.value = "Iriko iravuza: ${match.title}"
-            "Ndiriko ndavuza \"${match.title}\" — ${match.artist} iri muri phone yawe."
+        val match = if (!prefersMiniYt) {
+            val songs = getOrLoadPhoneSongs()
+            PhoneMusicRepository.findBestMatch(songs, query)?.let { it to songs }
         } else {
-            val opened = PhoneMusicRepository.openOnYouTube(appContext, query)
-            musicPlayer.markYouTubeFallback(query)
-            when {
-                opened && !hasPerm ->
-                    "Sindemerewe kuraba indirimbo zo muri phone yawe (Studio → Indirimbo → Emera Indirimbo), naciye nkuronderera \"$query\" kuri YouTube."
-                opened ->
-                    "Sinabonye \"$query\" muri phone yawe, naciye nyigufungurira kuri YouTube."
-                else ->
-                    "Sinabonye \"$query\" muri phone canke ngo mfungure YouTube. Suzuma ko ufise YouTube canke browser."
+            null
+        }
+
+        val reply = if (match != null) {
+            val (song, songs) = match
+            musicPlayer.playSong(song, songs)
+            _bannerMessage.value = "Iriko iravuza: ${song.title}"
+            "Ndiriko ndavuza \"${song.title}\" — ${song.artist} iri muri phone yawe."
+        } else {
+            val videos = YouTubeSearchClient.searchVideos(
+                query = query,
+                backendClient = backendClient,
+                limit = 6,
+            )
+            val top = videos.firstOrNull()
+            if (top != null) {
+                val openedMini = DolphinOverlayService.showYouTubeMiniPlayer(
+                    context = appContext,
+                    query = query,
+                    videoId = top.videoId,
+                    title = top.title,
+                    channel = top.channel,
+                )
+                musicPlayer.markYouTubeFallback(query)
+                if (openedMini) {
+                    _bannerMessage.value = "YouTube: ${top.title}"
+                    "Nakuzaniye \"${top.title}\" (${top.channel}) mu kadirisha gato ka YouTube!"
+                } else {
+                    YouTubeSearchClient.openVideoOnYouTube(appContext, top.videoId)
+                    "Nafunguye \"${top.title}\" kuri YouTube. Emera uruhusha rwa **Display over other apps** kugira ivugire mu kadirisha gato."
+                }
+            } else {
+                val opened = PhoneMusicRepository.openOnYouTube(appContext, query)
+                musicPlayer.markYouTubeFallback(query)
+                when {
+                    opened && !hasPerm ->
+                        "Sinashoboye kuyizana mu kadirisha ubu, naciye nkuronderera \"$query\" kuri YouTube."
+                    opened ->
+                        "Sinabonye \"$query\" muri phone canke mu kadirisha ka YouTube, naciye nyigufungurira kuri YouTube."
+                    else ->
+                        "Sinabonye \"$query\" muri phone canke kuri YouTube. Suzuma internet."
+                }
             }
         }
         repository.addAiMessage(
@@ -2126,7 +2163,7 @@ class WorkspaceViewModel(
             role = "assistant",
             text = reply,
             status = "delivered",
-            model = "Dolphin Music",
+            model = "Dolphin YouTube",
         )
     }
 

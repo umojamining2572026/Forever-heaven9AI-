@@ -713,4 +713,32 @@ class DolphinCoreUpgradeTest {
         assertEquals("https://www.youtube.com/results?search_query=Gaza", url2)
         assertEquals("Reba kuri YouTube", label2)
     }
+
+    @Test
+    fun `youtube song query parses kirundi phrases and rejects non music prompts`() {
+        assertEquals("Calm Down", com.example.music.PhoneMusicRepository.extractMusicQuery("nzaniri ururirimbo kwitwa Calm Down"))
+        assertEquals("Jerusalema", com.example.music.PhoneMusicRepository.extractMusicQuery("nzanira indirimbo rwitwa Jerusalema mukadirisha gato"))
+        assertEquals("Despacito", com.example.music.PhoneMusicRepository.extractMusicQuery("play Despacito on youtube"))
+        assertTrue(com.example.music.PhoneMusicRepository.prefersYouTubeMiniWindow("nzaniri ururirimbo kwitwa Calm Down"))
+        assertTrue(com.example.music.PhoneMusicRepository.prefersYouTubeMiniWindow("nzanira indirimbo rwitwa Jerusalema mukadirisha gato"))
+        assertNull(com.example.music.PhoneMusicRepository.extractMusicQuery("Sobanura amateka y'isi"))
+    }
+
+    @Test
+    fun `youtube search client parses real ytInitialData videoRenderers and builds safe embed html`() {
+        val sampleHtml = """
+            <html><script>var ytInitialData = {"contents":{"twoColumnSearchResultsRenderer":{"primaryContents":{"sectionListRenderer":{"contents":[{"itemSectionRenderer":{"contents":[{"videoRenderer":{"videoId":"WcIcVapfqXw","title":{"runs":[{"text":"Rema, Selena Gomez - Calm Down"}]},"ownerText":{"runs":[{"text":"SelenaGomezVEVO"}]},"lengthText":{"simpleText":"3:59"}}},{"videoRenderer":{"videoId":"invalid","title":{"runs":[{"text":"Bad"}]}}}]}}]}}}}};</script></html>
+        """.trimIndent()
+        val parsed = com.example.music.YouTubeSearchClient.parseYouTubeSearchHtml(sampleHtml, limit = 5)
+        assertEquals(1, parsed.size)
+        assertEquals("WcIcVapfqXw", parsed[0].videoId)
+        assertEquals("Rema, Selena Gomez - Calm Down", parsed[0].title)
+        assertEquals("SelenaGomezVEVO", parsed[0].channel)
+        assertEquals("3:59", parsed[0].durationText)
+
+        val embedHtml = com.example.music.YouTubeSearchClient.buildEmbedHtml("WcIcVapfqXw")
+        assertTrue(embedHtml.contains("https://www.youtube.com/iframe_api"))
+        assertTrue(embedHtml.contains("videoId: 'WcIcVapfqXw'"))
+        assertTrue(embedHtml.contains("DolphinYT.onError"))
+    }
 }
