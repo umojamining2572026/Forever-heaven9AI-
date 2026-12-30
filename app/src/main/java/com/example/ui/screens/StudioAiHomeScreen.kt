@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Psychology
@@ -379,6 +380,74 @@ fun StudioAiHomeScreen(
                             imageVector = Icons.Rounded.Mic,
                             contentDescription = "Vuga itegeko",
                             tint = Color(0xFF38BDF8),
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+            }
+
+            // 2b. Quick-Access Live GPS & Route Trail Banner
+            if (q.isBlank() || "gps map location aho ndi inzira satellite".contains(q)) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 54.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(Color(0xE60B2A6B), Color(0xE61E3A8A), Color(0xE63B2505))
+                                )
+                            )
+                            .border(
+                                width = 1.2.dp,
+                                brush = Brush.horizontalGradient(
+                                    listOf(Color(0xFF38BDF8), Color(0xFFFFD54F))
+                                ),
+                                shape = RoundedCornerShape(16.dp),
+                            )
+                            .clickable { onSelect(PhoneMenuDestination.MY_LOCATION) }
+                            .padding(horizontal = 12.dp, vertical = 9.dp)
+                            .testTag("studio_home_location_banner"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(Color(0x33FFD54F))
+                                .border(1.dp, Color(0xFFFFD54F), CircleShape),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MyLocation,
+                                contentDescription = "Aho Ndi & Inzira GPS",
+                                tint = Color(0xFFFFD54F),
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Aho Ndi & Inzira (Live GPS)",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "Reba aho ugiye hose kuri Satellite Map",
+                                color = Color(0xFFFFE082),
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = Color(0xFFFFD54F),
                             modifier = Modifier.size(22.dp),
                         )
                     }

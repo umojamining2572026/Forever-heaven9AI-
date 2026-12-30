@@ -158,6 +158,7 @@ fun MainWorkspaceScreen(
     var showCapabilityCenter by rememberSaveable { mutableStateOf(false) }
     var capabilityInitialTab by rememberSaveable { mutableIntStateOf(0) }
     var showPhoneMenu by rememberSaveable { mutableStateOf(false) }
+    var showLocationTracker by rememberSaveable { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(activeTab, studioSubTab, showSettings) {
@@ -358,6 +359,9 @@ fun MainWorkspaceScreen(
                 capabilityInitialTab = 5
                 showCapabilityCenter = true
             }
+            PhoneMenuDestination.MY_LOCATION -> {
+                showLocationTracker = true
+            }
         }
     }
 
@@ -369,6 +373,11 @@ fun MainWorkspaceScreen(
                 routeDestination(dest)
             },
         )
+        return
+    }
+
+    if (showLocationTracker) {
+        LocationTrackerScreen(onClose = { showLocationTracker = false })
         return
     }
 

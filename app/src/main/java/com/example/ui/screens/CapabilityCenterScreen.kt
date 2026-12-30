@@ -520,7 +520,7 @@ private fun DeveloperCenterSection(onMessage: (String) -> Unit) {
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Developer & Controlled Self-Learning", style = MaterialTheme.typography.titleSmall, color = Sapphire400, fontWeight = FontWeight.Bold)
-                MetricLine("Existing Modules Preserved", "18 / 18")
+                MetricLine("Core Modules Active", "18 Core + Live GPS Tracker")
                 MetricLine("Integrated Centers Added", "6 (Brain, Speed, Knowledge, Backup, Privacy, Dev)")
                 MetricLine("Security Auto-Rewrite", "Blocked (Requires Owner)")
                 Text("Impanuro z'ubwoko:", style = MaterialTheme.typography.labelLarge, color = Cyan400)

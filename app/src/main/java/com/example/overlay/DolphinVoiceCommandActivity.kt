@@ -33,6 +33,7 @@ class DolphinVoiceCommandActivity : Activity() {
     private var lastActivityMs = 0L
     private var finishedSession = false
     private var restarting = false
+    private var overlayStateCleared = false
 
     private val watchdogRunnable = object : Runnable {
         override fun run() {
@@ -116,6 +117,7 @@ class DolphinVoiceCommandActivity : Activity() {
         finishedSession = false
 
         isListeningNow = true
+        overlayStateCleared = false
         // Only pulse the floating Mic bubble; do NOT pop open text card or write spoken words.
         DolphinPermissionsHelper.updateVoiceStateInOverlay(
             applicationContext,
@@ -283,7 +285,10 @@ class DolphinVoiceCommandActivity : Activity() {
         isListeningNow = false
 
         val finalCommand = buildFullTranscript().trim()
-        DolphinPermissionsHelper.updateVoiceStateInOverlay(applicationContext, listening = false)
+        if (!overlayStateCleared) {
+            overlayStateCleared = true
+            DolphinPermissionsHelper.updateVoiceStateInOverlay(applicationContext, listening = false)
+        }
         if (finalCommand.isNotBlank()) {
             DolphinPermissionsHelper.executeVoiceCommandInOverlay(applicationContext, finalCommand)
         }
@@ -305,7 +310,10 @@ class DolphinVoiceCommandActivity : Activity() {
         destroyRecognizer()
         isListeningNow = false
         if (activeInstance === this) activeInstance = null
-        DolphinPermissionsHelper.updateVoiceStateInOverlay(applicationContext, listening = false)
+        if (!overlayStateCleared) {
+            overlayStateCleared = true
+            DolphinPermissionsHelper.updateVoiceStateInOverlay(applicationContext, listening = false)
+        }
         super.onDestroy()
     }
 

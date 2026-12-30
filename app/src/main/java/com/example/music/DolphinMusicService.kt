@@ -93,6 +93,8 @@ class DolphinMusicService : Service() {
             ACTION_NEXT -> player.playNext()
             ACTION_STOP -> {
                 player.stop()
+                // Enter foreground briefly if started via startForegroundService, then remove cleanly
+                ensureForegroundPlaceholder()
                 stopForegroundCleanly()
                 stopSelf()
                 return START_NOT_STICKY
@@ -102,6 +104,7 @@ class DolphinMusicService : Service() {
         val state = player.state.value
         val song = state.currentSong
         if (song == null) {
+            ensureForegroundPlaceholder()
             stopForegroundCleanly()
             stopSelf()
             return START_NOT_STICKY
@@ -109,6 +112,21 @@ class DolphinMusicService : Service() {
 
         updateMediaSession(state, song)
         val notification = buildLockScreenNotification(state, song)
+        startForegroundCompat(notification)
+        return START_NOT_STICKY
+    }
+
+    private fun ensureForegroundPlaceholder() {
+        val notif = Notification.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_dolphin_fish)
+            .setContentTitle("Dolphin Music")
+            .setContentText("Hagaritswe")
+            .setOnlyAlertOnce(true)
+            .build()
+        startForegroundCompat(notif)
+    }
+
+    private fun startForegroundCompat(notification: Notification) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             runCatching {
                 startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
@@ -118,16 +136,17 @@ class DolphinMusicService : Service() {
         } else {
             runCatching { startForeground(NOTIF_ID, notification) }
         }
-        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
         mediaSession?.let {
-            it.isActive = false
-            it.release()
+            runCatching {
+                it.isActive = false
+                it.release()
+            }
         }
         mediaSession = null
-        dolphinArtwork?.recycle()
+        // Do not explicitly recycle dolphinArtwork; the system notification may still draw it briefly
         dolphinArtwork = null
         super.onDestroy()
     }

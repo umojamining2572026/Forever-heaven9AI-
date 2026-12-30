@@ -11,9 +11,19 @@ import android.location.Location
 import android.location.LocationManager
 import android.net.Uri
 import android.provider.ContactsContract
+import android.util.Log
 import androidx.core.content.ContextCompat
+import com.example.ai.RenderBackendClient
+import com.example.data.AppSettingsStore
 import java.util.Locale
 import org.json.JSONObject
+
+data class LocationShareSession(
+    val token: String,
+    val url: String,
+    val expiresAtMs: Long,
+    val callerName: String,
+)
 
 data class GeoPointInfo(
     val latitude: Double,
@@ -38,10 +48,12 @@ data class GeoPointInfo(
  */
 object WhatsAppCallLocationHelper {
 
+    private const val TAG = "WhatsAppCallLocHelper"
     private const val PREFS_NAME = "dolphin_whatsapp_call_map_prefs"
     private const val KEY_ENABLED = "call_map_enabled"
     private const val KEY_SATELLITE_DEFAULT = "call_map_satellite_default"
     private const val KEY_SHARED_PINS = "shared_location_pins_json"
+    private val LOCATION_TOKEN_REGEX = Regex("^[A-Za-z0-9_-]{16,48}$")
 
     const val ACTION_REQUEST_LOCATION_PERMISSION = "com.example.ACTION_REQUEST_LOCATION_PERMISSION"
 
@@ -193,8 +205,6 @@ object WhatsAppCallLocationHelper {
 
     fun tryExtractAndSaveSharedLocation(context: Context, senderTitle: String, text: String): GeoPointInfo? {
         val coords = extractCoordinatesFromText(text) ?: return null
-        val key = normalizeSenderKey(senderTitle)
-        if (key.isBlank()) return null
         val info = GeoPointInfo(
             latitude = coords.first,
             longitude = coords.second,
@@ -204,6 +214,13 @@ object WhatsAppCallLocationHelper {
             isSharedPin = true,
             updatedAtMs = System.currentTimeMillis(),
         )
+        saveSharedPin(context, senderTitle, info)
+        return info
+    }
+
+    fun saveSharedPin(context: Context, senderTitle: String, info: GeoPointInfo) {
+        val key = normalizeSenderKey(senderTitle)
+        if (key.isBlank() || !isValidLatLng(info.latitude, info.longitude)) return
         runCatching {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val root = runCatching {
@@ -220,7 +237,93 @@ object WhatsAppCallLocationHelper {
             )
             prefs.edit().putString(KEY_SHARED_PINS, root.toString()).apply()
         }
-        return info
+    }
+
+    fun parseLocationShareSession(
+        rawJson: String,
+        fallbackCaller: String = "Contact",
+    ): LocationShareSession? {
+        val obj = runCatching { JSONObject(rawJson.trim()) }.getOrNull() ?: return null
+        val token = obj.optString("token").trim()
+        val url = obj.optString("url").trim()
+        if (!LOCATION_TOKEN_REGEX.matches(token)) return null
+        val lowerUrl = url.lowercase(Locale.ROOT)
+        val validScheme = lowerUrl.startsWith("https://") || lowerUrl.startsWith("http://localhost")
+        if (!validScheme) return null
+        val expiresAt = obj.optLong("expiresAt", System.currentTimeMillis() + 2 * 60 * 60 * 1000L)
+        val caller = obj.optString("caller").trim().ifBlank { fallbackCaller }
+        return LocationShareSession(
+            token = token,
+            url = url,
+            expiresAtMs = expiresAt,
+            callerName = caller,
+        )
+    }
+
+    fun parseLocationShareStatus(
+        rawJson: String,
+        fallbackCaller: String = "Contact",
+    ): GeoPointInfo? {
+        val obj = runCatching { JSONObject(rawJson.trim()) }.getOrNull() ?: return null
+        if (!obj.optBoolean("shared", false)) return null
+        val lat = obj.optDouble("lat", Double.NaN)
+        val lng = obj.optDouble("lng", Double.NaN)
+        if (!lat.isFinite() || !lng.isFinite() || !isValidLatLng(lat, lng)) return null
+        val caller = obj.optString("caller").trim().ifBlank { fallbackCaller }
+        val accuracy = if (obj.isNull("accuracy")) Double.NaN else obj.optDouble("accuracy", Double.NaN)
+        val accSuffix = if (accuracy.isFinite() && accuracy > 0.0) {
+            " (±${accuracy.toInt()}m)"
+        } else {
+            ""
+        }
+        val updatedAt = obj.optLong("updatedAt", System.currentTimeMillis())
+        return GeoPointInfo(
+            latitude = lat,
+            longitude = lng,
+            zoom = 16,
+            sourceLabel = "Yemejwe! Aho $caller ari ubu$accSuffix",
+            isApproximate = false,
+            isSharedPin = true,
+            updatedAtMs = updatedAt,
+        )
+    }
+
+    suspend fun createLocationShareLink(
+        context: Context,
+        callerName: String,
+    ): LocationShareSession? {
+        return runCatching {
+            val client = RenderBackendClient(AppSettingsStore(context))
+            val payload = JSONObject().apply {
+                put("callerName", callerName.trim().ifBlank { "Contact" }.take(60))
+            }
+            val body = client.postJson(
+                endpointPath = RenderBackendClient.LOCATION_SHARE_CREATE_ENDPOINT,
+                payload = payload,
+                readTimeoutMs = 12_000,
+            )
+            parseLocationShareSession(body, callerName)
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to create location share link: ${err.message}")
+        }.getOrNull()
+    }
+
+    suspend fun pollLocationShareStatus(
+        context: Context,
+        token: String,
+        callerName: String,
+    ): GeoPointInfo? {
+        if (!LOCATION_TOKEN_REGEX.matches(token)) return null
+        return runCatching {
+            val client = RenderBackendClient(AppSettingsStore(context))
+            val body = client.getJson(
+                endpointPath = RenderBackendClient.LOCATION_SHARE_STATUS_PREFIX + token,
+                readTimeoutMs = 10_000,
+            )
+            parseLocationShareStatus(body, callerName)
+        }.onFailure { err ->
+            Log.d(TAG, "Location share poll failed: ${err.message}")
+        }.getOrNull()
     }
 
     fun getLastSharedLocationFor(context: Context, senderTitle: String): GeoPointInfo? {

@@ -400,4 +400,113 @@ class DolphinCoreUpgradeTest {
         val b = com.example.music.DolphinMusicPlayerHolder.get(context)
         assertTrue(a === b)
     }
+
+    @Test
+    fun `location share session parser accepts valid https token link and rejects invalid`() {
+        val valid = com.example.overlay.WhatsAppCallLocationHelper.parseLocationShareSession(
+            """{"token":"abc123_XYZ-78901234","url":"https://dolphin.onrender.com/loc/abc123_XYZ-78901234","expiresAt":1890000000000,"caller":"Bareke"}"""
+        )
+        assertNotNull(valid)
+        assertEquals("abc123_XYZ-78901234", valid?.token)
+        assertEquals("Bareke", valid?.callerName)
+        assertTrue(valid?.url?.startsWith("https://") == true)
+
+        assertNull(
+            com.example.overlay.WhatsAppCallLocationHelper.parseLocationShareSession(
+                """{"token":"short","url":"https://dolphin.onrender.com/loc/short"}"""
+            )
+        )
+        assertNull(
+            com.example.overlay.WhatsAppCallLocationHelper.parseLocationShareSession(
+                """{"token":"abc123_XYZ-78901234","url":"javascript:alert(1)"}"""
+            )
+        )
+    }
+
+    @Test
+    fun `location share status parser returns verified pin only when shared with valid coords`() {
+        val waiting = com.example.overlay.WhatsAppCallLocationHelper.parseLocationShareStatus(
+            """{"found":true,"shared":false,"caller":"Bareke","lat":null,"lng":null}"""
+        )
+        assertNull(waiting)
+
+        val shared = com.example.overlay.WhatsAppCallLocationHelper.parseLocationShareStatus(
+            """{"found":true,"shared":true,"caller":"Bareke","lat":-3.3822,"lng":29.3644,"accuracy":12,"updatedAt":1700000000000}"""
+        )
+        assertNotNull(shared)
+        assertTrue(shared!!.isSharedPin)
+        assertFalse(shared.isApproximate)
+        assertEquals(-3.3822, shared.latitude, 0.0001)
+        assertEquals(29.3644, shared.longitude, 0.0001)
+        assertEquals(16, shared.zoom)
+        assertTrue(shared.sourceLabel.contains("Bareke"))
+        assertTrue(shared.sourceLabel.contains("±12m"))
+
+        val zeroed = com.example.overlay.WhatsAppCallLocationHelper.parseLocationShareStatus(
+            """{"found":true,"shared":true,"caller":"Bareke","lat":0.0,"lng":0.0}"""
+        )
+        assertNull(zeroed)
+    }
+
+    @Test
+    fun `location trail store computes haversine distance and round trips valid points`() {
+        val p1 = com.example.location.LocationPoint(lat = -3.3822, lng = 29.3644, accuracyM = 8f, timestampMs = 1_700_000_000_000L, label = "Bujumbura")
+        val p2 = com.example.location.LocationPoint(lat = -3.3732, lng = 29.3644, accuracyM = 10f, timestampMs = 1_700_000_600_000L, label = "North")
+        val dist = com.example.location.LocationTrailStore.haversineMeters(p1.lat, p1.lng, p2.lat, p2.lng)
+        assertTrue(dist in 950.0..1050.0)
+        assertEquals(dist, com.example.location.LocationTrailStore.computeTotalDistanceMeters(listOf(p1, p2)), 0.01)
+
+        val raw = com.example.location.LocationTrailStore.serializePoints(
+            listOf(
+                p1,
+                com.example.location.LocationPoint(lat = 0.0, lng = 0.0),
+                com.example.location.LocationPoint(lat = Double.NaN, lng = 29.0),
+                p2,
+            )
+        )
+        val parsed = com.example.location.LocationTrailStore.parsePoints(raw)
+        assertEquals(2, parsed.size)
+        assertEquals(-3.3822, parsed[0].lat, 0.0001)
+        assertEquals("North", parsed[1].label)
+    }
+
+    @Test
+    fun `location trail store filters tiny moves unless forced and builds satellite map html`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        com.example.location.LocationTrailStore.clearAll(context)
+        val baseTs = 1_700_000_000_000L
+
+        assertTrue(
+            com.example.location.LocationTrailStore.recordPoint(
+                context,
+                com.example.location.LocationPoint(lat = -3.3822, lng = 29.3644, timestampMs = baseTs),
+            )
+        )
+        // Too close (<20m) and too soon (<5min) -> skipped
+        assertFalse(
+            com.example.location.LocationTrailStore.recordPoint(
+                context,
+                com.example.location.LocationPoint(lat = -3.38222, lng = 29.36442, timestampMs = baseTs + 10_000L),
+            )
+        )
+        // Forced manual fix -> saved even when stationary
+        assertTrue(
+            com.example.location.LocationTrailStore.recordPoint(
+                context,
+                com.example.location.LocationPoint(lat = -3.38222, lng = 29.36442, timestampMs = baseTs + 12_000L, label = "Manual"),
+                forceSave = true,
+            )
+        )
+        val saved = com.example.location.LocationTrailStore.points.value
+        assertEquals(2, saved.size)
+
+        val satHtml = com.example.location.LocationTrailStore.buildTrailMapHtml(saved, satellite = true)
+        assertTrue(satHtml.contains("World_Imagery"))
+        assertTrue(satHtml.contains("moveTo") && satHtml.contains("lineTo"))
+
+        val mapHtml = com.example.location.LocationTrailStore.buildTrailMapHtml(saved, satellite = false)
+        assertTrue(mapHtml.contains("tile.openstreetmap.org"))
+
+        com.example.location.LocationTrailStore.clearAll(context)
+    }
 }

@@ -1,4 +1,5 @@
 import express, { Request, Response, NextFunction } from "express";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -725,8 +726,14 @@ app.post("/api/chat", async (req: Request, res: Response) => {
       mediaPromise,
     ]);
 
-    const rawReply = extractGeminiText(data) || "Vyakozwe.";
-    const reply = isAutoReply ? sanitizeNoAiDisclosure(rawReply) : rawReply;
+    const rawReply = extractGeminiText(data);
+    if (isAutoReply && (!rawReply || rawReply.trim().split(/\s+/).length <= 1 && /^vyakozwe\.?$/i.test(rawReply.trim()))) {
+      addLog("chat", `Auto-reply skipped empty/stub model reply (model=${modelUsed})`, "info");
+      res.status(502).json({ error: "Empty auto-reply from model." });
+      return;
+    }
+    const finalRaw = rawReply || "Vyakozwe.";
+    const reply = isAutoReply ? sanitizeNoAiDisclosure(finalRaw) : finalRaw;
     state.totalChatsHandled += 1;
     addLog("chat", `Autonomous=${state.autonomousMode} | Model=${modelUsed} | Prompt: "${cleanPrompt.slice(0, 60)}"`, "ok");
 
@@ -1988,6 +1995,241 @@ app.post("/api/music/identify", async (req: Request, res: Response) => {
     addLog("system", message, "error");
     res.status(502).json({ found: false, error: message });
   }
+});
+
+// Consent-based live location-share link system for WhatsApp calls (2-hour TTL, expiring random token)
+type LocationShareRecord = {
+  caller: string;
+  lat?: number;
+  lng?: number;
+  accuracy?: number;
+  createdAt: number;
+  updatedAt?: number;
+  expiresAt: number;
+};
+
+const LOCATION_SHARE_TTL_MS = 2 * 60 * 60 * 1000;
+const LOCATION_SHARE_MAX_RECORDS = 500;
+const LOCATION_TOKEN_RE = /^[A-Za-z0-9_-]{16,48}$/;
+const locationShares = new Map<string, LocationShareRecord>();
+
+function pruneLocationShares() {
+  const now = Date.now();
+  for (const [k, v] of locationShares.entries()) {
+    if (v.expiresAt <= now) locationShares.delete(k);
+  }
+  while (locationShares.size > LOCATION_SHARE_MAX_RECORDS) {
+    const oldestKey = locationShares.keys().next().value;
+    if (!oldestKey) break;
+    locationShares.delete(oldestKey);
+  }
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+app.post("/api/location-share/create", (req: Request, res: Response) => {
+  pruneLocationShares();
+  const caller = String(req.body?.callerName || "Contact").trim().slice(0, 60) || "Contact";
+  const token = crypto.randomBytes(18).toString("base64url");
+  const now = Date.now();
+  const expiresAt = now + LOCATION_SHARE_TTL_MS;
+  locationShares.set(token, { caller, createdAt: now, expiresAt });
+
+  const forwardedHost = String(req.get("x-forwarded-host") || req.get("host") || "").split(",")[0].trim();
+  const safeHost = /^[A-Za-z0-9.:-]+$/.test(forwardedHost) ? forwardedHost : `localhost:${PORT}`;
+  const protoHeader = String(req.get("x-forwarded-proto") || req.protocol || "https").split(",")[0].trim().toLowerCase();
+  const scheme = protoHeader === "http" && safeHost.startsWith("localhost") ? "http" : "https";
+  const url = `${scheme}://${safeHost}/loc/${encodeURIComponent(token)}`;
+
+  addLog("system", `Location share link created for "${caller}"`, "info");
+  res.json({ token, url, expiresAt, caller });
+});
+
+app.get("/api/location-share/:token", (req: Request, res: Response) => {
+  pruneLocationShares();
+  const token = String(req.params.token || "");
+  if (!LOCATION_TOKEN_RE.test(token)) {
+    res.status(400).json({ found: false, error: "Invalid token." });
+    return;
+  }
+  const rec = locationShares.get(token);
+  if (!rec) {
+    res.status(404).json({ found: false, error: "Link expired or not found." });
+    return;
+  }
+  const shared = typeof rec.lat === "number" && typeof rec.lng === "number";
+  res.json({
+    found: true,
+    shared,
+    caller: rec.caller,
+    lat: rec.lat ?? null,
+    lng: rec.lng ?? null,
+    accuracy: rec.accuracy ?? null,
+    updatedAt: rec.updatedAt ?? null,
+    expiresAt: rec.expiresAt,
+  });
+});
+
+app.post("/api/location-share/:token", (req: Request, res: Response) => {
+  pruneLocationShares();
+  const token = String(req.params.token || "");
+  if (!LOCATION_TOKEN_RE.test(token)) {
+    res.status(400).json({ ok: false, error: "Invalid token." });
+    return;
+  }
+  const rec = locationShares.get(token);
+  if (!rec) {
+    res.status(404).json({ ok: false, error: "Link expired or not found." });
+    return;
+  }
+  const lat = Number(req.body?.lat);
+  const lng = Number(req.body?.lng);
+  const rawAcc = req.body?.accuracy;
+  const accuracy = rawAcc === undefined || rawAcc === null ? undefined : Number(rawAcc);
+
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+    res.status(400).json({ ok: false, error: "Valid lat and lng coordinates are required." });
+    return;
+  }
+  if (accuracy !== undefined && (!Number.isFinite(accuracy) || accuracy < 0 || accuracy > 100000)) {
+    res.status(400).json({ ok: false, error: "Invalid accuracy value." });
+    return;
+  }
+
+  rec.lat = lat;
+  rec.lng = lng;
+  rec.accuracy = accuracy;
+  rec.updatedAt = Date.now();
+  locationShares.set(token, rec);
+  addLog("system", `Location shared via link for "${rec.caller}"`, "ok");
+  res.json({ ok: true, lat, lng, accuracy: accuracy ?? null, updatedAt: rec.updatedAt });
+});
+
+app.get("/loc/:token", (req: Request, res: Response) => {
+  pruneLocationShares();
+  const token = String(req.params.token || "");
+  if (!LOCATION_TOKEN_RE.test(token) || !locationShares.has(token)) {
+    res.status(404).type("html").send(`<!doctype html>
+<html lang="rn"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Link yararangiye</title>
+<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#041336;color:#fff;font-family:sans-serif;padding:24px;text-align:center}.card{background:#0B245B;border:1.5px solid #FFD54F;border-radius:20px;padding:28px;max-width:360px}</style>
+</head><body><div class="card"><h2>Link yararangiye</h2><p>Iyi link yo gusangira aho uri ntigikora canke yararangiye. Saba uwaguhamagaye akurungikire nshasha.</p></div></body></html>`);
+    return;
+  }
+  const rec = locationShares.get(token)!;
+  const safeCaller = escapeHtml(rec.caller);
+  const safeTokenJson = JSON.stringify(token);
+  res.type("html").send(`<!doctype html>
+<html lang="rn">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1" />
+  <title>Sangira Aho Uri · Dolphin Map</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+      background: linear-gradient(160deg, #0B3DB8 0%, #041336 100%);
+      color: #fff; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding: 20px;
+    }
+    .card {
+      width: 100%; max-width: 380px; background: rgba(6,25,69,0.94);
+      border: 2px solid #FFD54F; border-radius: 22px; padding: 26px 22px; text-align: center;
+      box-shadow: 0 18px 40px rgba(0,0,0,0.45);
+    }
+    .icon { font-size: 46px; margin-bottom: 8px; }
+    h1 { margin: 0 0 8px; font-size: 21px; color: #FFD54F; }
+    p { margin: 0 0 18px; font-size: 14px; line-height: 1.5; color: #E2E8F0; }
+    button {
+      width: 100%; padding: 15px 18px; border: 0; border-radius: 14px;
+      background: #FFD54F; color: #041336; font-size: 16px; font-weight: 800;
+      cursor: pointer; box-shadow: 0 6px 16px rgba(255,213,79,0.35);
+    }
+    button:disabled { opacity: 0.65; }
+    #status { margin-top: 16px; font-size: 14px; min-height: 22px; color: #7DD3FC; }
+    #mapLink {
+      display: none; margin-top: 14px; padding: 12px 14px; border-radius: 12px;
+      background: #2B7BF7; color: #fff; text-decoration: none; font-weight: 700;
+    }
+    .note { margin-top: 16px; font-size: 11.5px; color: #94A3B8; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="icon">📍</div>
+    <h1>Sangira aho uri</h1>
+    <p>Mwiriwe <strong>${safeCaller}</strong>, fyonda akabuto hepfo kugira usangire aho uri ubu kuri <strong>Dolphin Map (Satellite)</strong> hamwe n'uwaguhamagaye.</p>
+    <button id="shareBtn" type="button">Sangira aho ndi ubu</button>
+    <div id="status"></div>
+    <a id="mapLink" target="_blank" rel="noopener noreferrer">Fungura kuri Google Maps Satellite</a>
+    <div class="note">Uburenganzira bwa GPS burasabwa ku mutekano wawe. Nta makuru afatwa utabyemeye.</div>
+  </div>
+  <script>
+    (function () {
+      var token = ${safeTokenJson};
+      var btn = document.getElementById("shareBtn");
+      var statusEl = document.getElementById("status");
+      var mapLink = document.getElementById("mapLink");
+
+      btn.addEventListener("click", function () {
+        if (!navigator.geolocation) {
+          statusEl.textContent = "Telefone yawe ntishigikiye GPS muri browser.";
+          statusEl.style.color = "#FCA5A5";
+          return;
+        }
+        btn.disabled = true;
+        statusEl.style.color = "#FFD54F";
+        statusEl.textContent = "Ndi kurondera aho uri (GPS)...";
+
+        navigator.geolocation.getCurrentPosition(
+          function (pos) {
+            var lat = pos.coords.latitude;
+            var lng = pos.coords.longitude;
+            var acc = Math.round(pos.coords.accuracy || 0);
+            fetch("/api/location-share/" + encodeURIComponent(token), {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ lat: lat, lng: lng, accuracy: acc })
+            })
+              .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+              .then(function (res) {
+                if (!res.ok || !res.d.ok) {
+                  throw new Error(res.d.error || "Ntivyashoboye kurungikwa.");
+                }
+                statusEl.style.color = "#34D399";
+                statusEl.textContent = "Vyemewe! Aho uri harungitswe kuri Dolphin Map (±" + acc + "m).";
+                btn.textContent = "Subiramwo usangire";
+                btn.disabled = false;
+                mapLink.href = "https://www.google.com/maps/@" + lat.toFixed(6) + "," + lng.toFixed(6) + ",16z/data=!3m1!1e3";
+                mapLink.style.display = "block";
+              })
+              .catch(function (err) {
+                statusEl.style.color = "#FCA5A5";
+                statusEl.textContent = err && err.message ? err.message : "Ikibazo mu kurungika GPS.";
+                btn.disabled = false;
+              });
+          },
+          function (err) {
+            statusEl.style.color = "#FCA5A5";
+            statusEl.textContent = err.code === 1
+              ? "Wanze uburenganzira bwa GPS. Emera Location kugira usangire."
+              : "Ntivyashoboye kubona GPS ubu. Cama Location hama ugerageze.";
+            btn.disabled = false;
+          },
+          { enableHighAccuracy: true, timeout: 15000, maximumAge: 5000 }
+        );
+      });
+    })();
+  </script>
+</body>
+</html>`);
 });
 
 // Global JSON error handler (e.g. invalid JSON body or payload too large)

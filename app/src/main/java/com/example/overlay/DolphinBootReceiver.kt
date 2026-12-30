@@ -6,6 +6,8 @@ import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Build
+import android.os.UserManager
 import android.service.notification.NotificationListenerService
 import android.util.Log
 import com.example.auth.IntruderGuardStore
@@ -45,24 +47,38 @@ object DolphinAlwaysOnHelper {
     private const val PREFS_NAME = "dolphin_keep_alive_prefs"
     private const val KEY_LAST_HEARTBEAT_MS = "last_heartbeat_ms"
 
-    fun markAlive(context: Context) {
-        context.applicationContext
-            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putLong(KEY_LAST_HEARTBEAT_MS, System.currentTimeMillis())
-            .apply()
+    private fun isCredentialStorageUnlocked(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return true
+        val um = context.getSystemService(UserManager::class.java) ?: return true
+        return runCatching { um.isUserUnlocked }.getOrDefault(false)
     }
 
-    fun lastHeartbeatMs(context: Context): Long =
-        context.applicationContext
-            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getLong(KEY_LAST_HEARTBEAT_MS, 0L)
+    fun markAlive(context: Context) {
+        if (!isCredentialStorageUnlocked(context)) return
+        runCatching {
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putLong(KEY_LAST_HEARTBEAT_MS, System.currentTimeMillis())
+                .apply()
+        }
+    }
+
+    fun lastHeartbeatMs(context: Context): Long {
+        if (!isCredentialStorageUnlocked(context)) return 0L
+        return runCatching {
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getLong(KEY_LAST_HEARTBEAT_MS, 0L)
+        }.getOrDefault(0L)
+    }
 
     fun scheduleWatchdog(
         context: Context,
         delayMs: Long = DEFAULT_WATCHDOG_INTERVAL_MS,
     ) {
         val appContext = context.applicationContext
+        if (!isCredentialStorageUnlocked(appContext)) return
         if (IntruderGuardStore.isEmergencyStopActive(appContext)) {
             cancelWatchdog(appContext)
             return
@@ -90,7 +106,10 @@ object DolphinAlwaysOnHelper {
     fun scheduleKeepAliveJob(context: Context) {
         val appContext = context.applicationContext
         val js = appContext.getSystemService(android.app.job.JobScheduler::class.java) ?: return
-        if (js.allPendingJobs.any { it.id == KEEP_ALIVE_JOB_ID }) return
+        val alreadyScheduled = runCatching {
+            js.allPendingJobs.any { it.id == KEEP_ALIVE_JOB_ID }
+        }.getOrDefault(false)
+        if (alreadyScheduled) return
         runCatching {
             val component = ComponentName(appContext, DolphinKeepAliveJobService::class.java)
             val jobInfo = android.app.job.JobInfo.Builder(KEEP_ALIVE_JOB_ID, component)
@@ -117,6 +136,10 @@ object DolphinAlwaysOnHelper {
 
     fun ensureRunning(context: Context) {
         val appContext = context.applicationContext
+        if (!isCredentialStorageUnlocked(appContext)) {
+            Log.i(TAG, "Device still locked (Direct Boot) — deferring DolphinAlwaysOnHelper startup")
+            return
+        }
         if (IntruderGuardStore.isEmergencyStopActive(appContext)) {
             cancelWatchdog(appContext)
             return

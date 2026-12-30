@@ -52,18 +52,23 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { /* Permissions state is automatically checked when the map overlay or Settings screen refreshes */ }
 
+    private var lastEnsureRunningMs = 0L
+
     override fun onCreate(savedInstanceState: Bundle?) {
         PerformanceMonitor.markAppCreateStart()
+        installCrashRecorder()
         super.onCreate(savedInstanceState)
 
         // STEP 1: Ensure notification channels & daily check-in + learning practice schedules are registered.
-        DailyPlannerNotifications.ensureChannels(this)
-        DailyPlannerScheduler.syncDailySchedules(this, PlannerPreferencesStore(this).current())
-        val learnReminder = LearningStore(this).current().reminder
-        if (learnReminder.enabled) {
-            DailyPlannerScheduler.scheduleLearningReminder(this, learnReminder.hour, learnReminder.minute)
+        runCatching { DailyPlannerNotifications.ensureChannels(this) }
+        runCatching { DailyPlannerScheduler.syncDailySchedules(this, PlannerPreferencesStore(this).current()) }
+        runCatching {
+            val learnReminder = LearningStore(this).current().reminder
+            if (learnReminder.enabled) {
+                DailyPlannerScheduler.scheduleLearningReminder(this, learnReminder.hour, learnReminder.minute)
+            }
         }
-        DolphinAlwaysOnHelper.ensureRunning(this)
+        ensureOverlayRunningThrottled()
         openPlannerRequested = intent?.getBooleanExtra(DailyPlannerNotifications.EXTRA_OPEN_PLANNER, false) == true
         openLearnRequested = intent?.getBooleanExtra(DailyPlannerNotifications.EXTRA_OPEN_LEARN, false) == true
         handleLocationPermissionIntent(intent)
@@ -90,7 +95,33 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        DolphinAlwaysOnHelper.ensureRunning(this)
+        ensureOverlayRunningThrottled()
+    }
+
+    private fun ensureOverlayRunningThrottled() {
+        val now = System.currentTimeMillis()
+        if (now - lastEnsureRunningMs < 30_000L) return
+        lastEnsureRunningMs = now
+        runCatching { DolphinAlwaysOnHelper.ensureRunning(this) }
+    }
+
+    private fun installCrashRecorder() {
+        if (crashRecorderInstalled) return
+        crashRecorderInstalled = true
+        val appCtx = applicationContext
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            runCatching {
+                val msg = "${thread.name}: ${throwable.javaClass.simpleName}: ${throwable.message.orEmpty()}"
+                PerformanceMonitor.recordModuleIssue(appCtx, "Crash", msg)
+            }
+            previous?.uncaughtException(thread, throwable)
+        }
+    }
+
+    companion object {
+        @Volatile
+        private var crashRecorderInstalled = false
     }
 
     override fun onNewIntent(intent: Intent) {

@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.School
@@ -112,6 +113,7 @@ enum class PhoneMenuDestination {
     BACKUP,
     PRIVACY,
     DEVELOPER,
+    MY_LOCATION,
 }
 
 private data class PhoneMenuItem(
@@ -160,6 +162,7 @@ fun PhoneMenuScreen(
             PhoneMenuItem("backup", PhoneMenuDestination.BACKUP, "Backup", "AES Recovery", Icons.Rounded.Backup, Emerald400, "backup recovery export restore"),
             PhoneMenuItem("privacy", PhoneMenuDestination.PRIVACY, "Privacy", "Data controls", Icons.Rounded.Lock, Rose400, "privacy data permissions memory"),
             PhoneMenuItem("developer", PhoneMenuDestination.DEVELOPER, "Developer", "Logs & Health", Icons.Rounded.BugReport, Amber400, "developer logs diagnostics bugs"),
+            PhoneMenuItem("my_location", PhoneMenuDestination.MY_LOCATION, "Aho Ndi (Map)", "GPS & Inzira", Icons.Rounded.MyLocation, Color(0xFFFFD54F), "gps map location aho ndi inzira satellite track"),
         )
     }
 

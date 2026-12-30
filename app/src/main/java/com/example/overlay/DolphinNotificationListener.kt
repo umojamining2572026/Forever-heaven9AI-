@@ -85,7 +85,11 @@ class DolphinNotificationListener : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         super.onNotificationPosted(sbn)
         sbn ?: return
-        handleStatusBarNotification(sbn, fromActiveScan = false)
+        runCatching {
+            handleStatusBarNotification(sbn, fromActiveScan = false)
+        }.onFailure { err ->
+            Log.w(TAG, "Ignored malformed notification from ${sbn.packageName}: ${err.message}")
+        }
     }
 
     private fun handleStatusBarNotification(
@@ -564,11 +568,15 @@ class DolphinNotificationListener : NotificationListenerService() {
         val systemPrompt = buildString {
             append("You are replying directly on WhatsApp/social messages AS Delphine herself (the owner of this phone). NEVER reveal, hint, or say that you are an AI, assistant, bot, program, automated reply, or language model.\n")
             append("App: $appLabel | Contact: $sender.\n")
-            append("STRICT PERSONALIZATION: Study the exact conversation history with $sender provided below. Match Delphine's exact relationship, tone (formal/friendly/respectful), language, nicknames, phrasing, and ongoing topic with $sender. Continue the conversation naturally from what you usually discuss with $sender.$extraNote\n")
+            append("HUMAN CONVERSATION STYLE (CRITICAL):\n")
+            append("- NEVER reply with a single word like 'Sawa', 'Ego', 'Ok', 'Yes', 'Merci', or 'Vyakozwe'.\n")
+            append("- Talk naturally like a real human having an ongoing, warm conversation with $sender.\n")
+            append("- Read the full conversation history below, understand what $sender just said or asked, respond directly to it, and keep the conversation flowing naturally (acknowledge what they said, answer thoughtfully, and ask a gentle follow-up question when natural).\n")
+            append("- Write 2 to 3 natural, friendly sentences (around 15 to 75 words) in the SAME language $sender uses (default to natural Kirundi if unclear).$extraNote\n")
             if (memoryCtx.isNotBlank()) {
                 append(memoryCtx.take(650)).append("\n")
             }
-            append("Write ONLY the ready-to-send reply (1-2 short sentences, max 45 words) in the SAME language used in the conversation with $sender (default to Kirundi if unclear). No quotes, no labels, no AI disclaimers.")
+            append("Write ONLY the ready-to-send WhatsApp message. No quotes, no labels, no AI disclaimers.")
         }
         val payload = JSONObject().apply {
             put("prompt", message)
@@ -577,26 +585,31 @@ class DolphinNotificationListener : NotificationListenerService() {
             put("isAutoReply", true)
             put("model", settingsStore.current().defaultAiModelId)
         }
-        // Fail fast so WhatsApp/Messenger PendingIntent never expires waiting on a slow backend!
+        // Allow enough time (15s) for Render + Gemini to generate a genuine conversational reply
         return try {
             val raw = backendClient.postJson(
                 endpointPath = RenderBackendClient.CHAT_ENDPOINT,
                 payload = payload,
-                readTimeoutMs = 6_000,
+                readTimeoutMs = 15_000,
             )
-            val extracted = RenderBackendClient.extractTextFromResponse(raw).trim().trim('"').take(260)
-            ChatIntentDetector.sanitizeHumanReply(extracted).takeIf { it.isNotBlank() }
+            val extracted = RenderBackendClient.extractTextFromResponse(raw).trim().trim('"').take(500)
+            val cleaned = ChatIntentDetector.sanitizeHumanReply(extracted)
+            if (cleaned.isBlank() || cleaned.equals("Vyakozwe.", ignoreCase = true) || cleaned.split(Regex("""\s+""")).size < 2) {
+                null
+            } else {
+                cleaned
+            }
         } catch (_: BackendNotConfiguredException) {
             null
         } catch (err: Exception) {
-            Log.w(TAG, "Auto-reply backend call failed; using instant human fallback", err)
+            Log.w(TAG, "Auto-reply backend call failed; using natural conversational fallback", err)
             null
         }
     }
 
     /**
-     * Natural human fallback used only when Render backend is waking up or unreachable,
-     * so contacts ALWAYS receive a warm reply immediately (never mentions AI or bot).
+     * Context-aware conversational human fallback used only when Render backend is unreachable,
+     * so contacts ALWAYS receive a natural multi-word human reply (never a lone word or AI mention).
      */
     private fun buildHumanFallbackReply(
         incomingText: String,
@@ -604,39 +617,52 @@ class DolphinNotificationListener : NotificationListenerService() {
         preferredLang: String,
     ): String {
         val custom = awayNote.trim()
-        if (custom.isNotBlank()) return custom
+        if (custom.split(Regex("""\s+""")).size >= 4) return custom
 
         val low = incomingText.lowercase(Locale.ROOT)
-        val isGreeting = listOf("mwaramutse", "bwakeye", "amakuru", "hi", "hello", "hey", "habari", "mambo", "bonjour", "salut")
+        val isGreeting = listOf("mwaramutse", "bwakeye", "mwiriwe", "amakuru", "bite", "hi", "hello", "hey", "habari", "mambo", "bonjour", "salut")
             .any { low.contains(it) }
-        val looksSwahili = listOf("habari", "mambo", "sawa", "vipi", "karibu", "nisaidie").any { low.contains(it) }
-        val looksEnglish = Regex("""\b(hi|hello|hey|how are you|please|thanks|where|when|call)\b""").containsMatchIn(low)
-        val looksFrench = Regex("""\b(bonjour|salut|bonsoir|merci|comment|cv|ca va)\b""").containsMatchIn(low)
+        val isQuestion = low.contains("?") ||
+            listOf("hehe", "ryari", "kuki", "angahe", "umeze gute", "where", "when", "how much", "price", "pourquoi", "ou es", "combien", "wapi", "lini", "ngapi")
+                .any { low.contains(it) }
+        val isWhere = listOf("hehe", "uri hehe", "where are you", "ou es-tu", "où es-tu", "uko wapi").any { low.contains(it) }
+        val isThanks = listOf("murakoze", "urakoze", "thanks", "thank you", "merci", "asante").any { low.contains(it) }
+        val looksSwahili = listOf("habari", "mambo", "sawa", "vipi", "karibu", "nisaidie", "asante", "wapi").any { low.contains(it) }
+        val looksEnglish = Regex("""\b(hi|hello|hey|how are you|please|thanks|where|when|call|ok|okay|price|need)\b""").containsMatchIn(low)
+        val looksFrench = Regex("""\b(bonjour|salut|bonsoir|merci|comment|cv|ca va|où|quand|combien|appel)\b""").containsMatchIn(low)
 
         return when {
-            looksEnglish -> if (isGreeting) {
-                "Hey! I'm around, thanks for texting — I'll reply properly in a moment."
-            } else {
-                "Got your message! I'll get back to you properly shortly."
+            looksEnglish -> when {
+                isWhere -> "Hey! I'm a little busy right now and stepping around — let me know if it's urgent and I'll share my exact spot or call you right back."
+                isThanks -> "You're very welcome! Let me know if there's anything else you need me to check for you."
+                isGreeting -> "Hey! I'm doing well, thanks for checking in. How are things going on your side today?"
+                isQuestion -> "Good question! Give me just a quick moment to check and I'll give you a full answer right away."
+                else -> "Hey, I got your message! I'm tied up for just a few minutes, tell me a bit more and I'll reply properly right away."
             }
-            looksSwahili -> if (isGreeting) {
-                "Habari! Asante kwa ujumbe wako, nitakujibu vizuri hivi punde."
-            } else {
-                "Nimepata ujumbe wako! Nitakujibu kwa undani baada ya muda mfupi."
+            looksSwahili -> when {
+                isWhere -> "Habari! Niko na shughuli kidogo sasa hivi — niambie kama ni jambo la haraka nikushirikishe nilipo au nikupigie."
+                isThanks -> "Asante sana nawe! Kama kuna kingine unachohitaji niambie tu."
+                isGreeting -> "Habari! Niko salama kabisa, asante kwa kuuliza. Vipi hali yako huko?"
+                isQuestion -> "Swali zuri sana! Nipe dakika chache tu niliangalie vizuri kisha nikujibu kikamilifu."
+                else -> "Nimepata ujumbe wako! Niko na shughuli kidogo kwa muda mfupi, niambie zaidi nitakujibu vizuri hivi punde."
             }
-            looksFrench -> if (isGreeting) {
-                "Salut ! Merci pour ton message, je te réponds comme il faut tout à l'heure."
-            } else {
-                "J'ai bien reçu ton message, je te réponds très vite."
+            looksFrench -> when {
+                isWhere -> "Salut ! Je suis un peu occupé pour le moment — dis-moi si c'est urgent et je te partage ma position ou je te rappelle tout de suite."
+                isThanks -> "Avec grand plaisir ! Dis-moi s'il y a autre chose que je peux regarder pour toi."
+                isGreeting -> "Salut ! Je vais bien, merci de prendre des nouvelles. Comment ça se passe de ton côté ?"
+                isQuestion -> "Bonne question ! Laisse-moi juste un petit instant pour vérifier et je te réponds en détail."
+                else -> "J'ai bien reçu ton message ! Je suis occupé quelques minutes, dis-moi en plus et je te réponds comme il faut juste après."
             }
             preferredLang.equals("en", ignoreCase = true) ->
-                "Got your message! I'll reply properly in a moment."
+                "Hey, I got your message! Give me a quick moment and I'll write you back properly — how are things on your side?"
             preferredLang.equals("sw", ignoreCase = true) ->
-                "Nimepata ujumbe wako! Nitakujibu hivi punde."
-            else -> if (isGreeting) {
-                "Mwaramutse! Murakoze kunyandikira, ndaza kukwishura neza mu kanya gatoya."
-            } else {
-                "Nabonye ubutumwa bwawe! Ndaza kukwandikira neza mu kanya gatoya."
+                "Nimepata ujumbe wako! Nipe dakika chache tu nikujibu vizuri — vipi hali yako huko?"
+            else -> when {
+                isWhere -> "Mwiriwe! Ndi muvy'akazi kanya gato, ariko mbwira nimba ari ivyihutirwa ndagusangire aho ndi canke nguterefone vuba."
+                isThanks -> "Ntaco! Urakoze nawe kandi niwagira ikindi ukeneye ntutine kumbwira."
+                isGreeting -> "Amahoro! Ndi neza cane, urakoze kumbaza. Weho amakuru yawe uyu musi ni gute?"
+                isQuestion -> "Ikibazo ciza cane! Ndaba umwanya muto gato ndabisuzume neza hama ndaguhe inyishu yuzuye."
+                else -> "Mbonye ubutumwa bwawe! Ndi muvy'akazi akanya gato, ariko nyigirira ico ukeneye cose ndakwishura neza vuba cane."
             }
         }
     }

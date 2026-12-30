@@ -102,6 +102,8 @@ object OwnerDiagnosticsHelper {
         val camGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
         val micGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         val contactsGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
+        val locationGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
         return listOf(
             PermissionAuditItem(
@@ -138,6 +140,11 @@ object OwnerDiagnosticsHelper {
                 "Contacts",
                 contactsGranted,
                 "Guhamagara no kurondera izina rya contact",
+            ),
+            PermissionAuditItem(
+                "Location (GPS)",
+                locationGranted,
+                "Kumenya aho ugiye hose n'inzira yawe kuri Satellite Map",
             ),
             PermissionAuditItem(
                 "Modify System Settings",

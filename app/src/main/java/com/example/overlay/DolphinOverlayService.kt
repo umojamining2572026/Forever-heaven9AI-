@@ -412,20 +412,20 @@ class DolphinOverlayService : Service() {
         )
     }
 
-    private fun hasActiveInternet(): Boolean {
-        val cm = connectivityManager ?: return false
-        val active = cm.activeNetwork ?: return false
-        val caps = cm.getNetworkCapabilities(active) ?: return false
-        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-    }
+    private fun hasActiveInternet(): Boolean = runCatching {
+        val cm = connectivityManager ?: return@runCatching false
+        val active = cm.activeNetwork ?: return@runCatching false
+        val caps = cm.getNetworkCapabilities(active) ?: return@runCatching false
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }.getOrDefault(false)
 
-    private fun isOnWifi(): Boolean {
-        val cm = connectivityManager ?: return false
-        val active = cm.activeNetwork ?: return false
-        val caps = cm.getNetworkCapabilities(active) ?: return false
-        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+    private fun isOnWifi(): Boolean = runCatching {
+        val cm = connectivityManager ?: return@runCatching false
+        val active = cm.activeNetwork ?: return@runCatching false
+        val caps = cm.getNetworkCapabilities(active) ?: return@runCatching false
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
             caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-    }
+    }.getOrDefault(false)
 
     private fun registerNetworkMonitor() {
         if (networkCallbackRegistered) return
@@ -751,7 +751,17 @@ class DolphinOverlayService : Service() {
         }.onFailure { err ->
             Log.w(TAG, "Typed startForeground failed, trying plain fallback", err)
             runCatching { startForeground(NOTIF_ID, notif) }
-                .onFailure { fallbackErr -> Log.e(TAG, "Fallback startForeground failed", fallbackErr) }
+                .onFailure { fallbackErr ->
+                    Log.e(TAG, "Fallback startForeground failed — stopping service safely", fallbackErr)
+                    runCatching {
+                        com.example.diagnostics.PerformanceMonitor.recordModuleIssue(
+                            applicationContext,
+                            "OverlayService",
+                            "startForeground failed: ${fallbackErr.javaClass.simpleName}: ${fallbackErr.message}",
+                        )
+                    }
+                    stopSelf()
+                }
         }
     }
 

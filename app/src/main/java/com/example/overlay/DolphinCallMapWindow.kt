@@ -26,6 +26,14 @@ import android.widget.TextView
 import android.widget.Toast
 import com.example.MainActivity
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class CallMapPopupPayload(
     val callerName: String,
@@ -45,8 +53,11 @@ class DolphinCallMapWindow(
 ) {
     private var rootView: View? = null
     private var webView: WebView? = null
+    private var statusPillView: TextView? = null
     private var satelliteMode: Boolean = true
     private var currentPayload: CallMapPopupPayload? = null
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var pollJob: Job? = null
 
     fun show(payload: CallMapPopupPayload) {
         if (!Settings.canDrawOverlays(context)) return
@@ -182,6 +193,7 @@ class DolphinCallMapWindow(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply { bottomMargin = d(8) }
         }
+        statusPillView = statusPill
         container.addView(statusPill)
 
         // 3. Embedded interactive Satellite / Map WebView
@@ -238,26 +250,28 @@ class DolphinCallMapWindow(
             borderHex = "#7DD3FC",
             textHex = "#FFFFFF",
         ) {
+            val active = currentPayload ?: payload
             val ok = WhatsAppCallLocationHelper.openGoogleMaps(
                 context = context,
-                lat = payload.point.latitude,
-                lng = payload.point.longitude,
-                label = payload.callerName,
+                lat = active.point.latitude,
+                lng = active.point.longitude,
+                label = active.callerName,
                 satellite = satelliteMode,
-                zoom = payload.point.zoom,
+                zoom = active.point.zoom,
             )
             if (!ok) {
                 Toast.makeText(context, "Ntivyashoboye gufungura Google Maps.", Toast.LENGTH_SHORT).show()
             }
         }
 
-        val askGpsBtn = makeSmallButton(
-            label = "Saba GPS",
-            bgHex = "#047857",
-            borderHex = "#34D399",
-            textHex = "#FFFFFF",
+        lateinit var linkGpsBtn: Button
+        linkGpsBtn = makeSmallButton(
+            label = "Link GPS",
+            bgHex = "#FFD54F",
+            borderHex = "#FFF8E1",
+            textHex = "#041336",
         ) {
-            requestLocationViaWhatsApp(payload)
+            sendAutoLocationLink(payload, linkGpsBtn)
         }
 
         val btnLp = {
@@ -268,7 +282,7 @@ class DolphinCallMapWindow(
         btnRow.addView(toggleSatBtn, btnLp())
         btnRow.addView(openMapsBtn, btnLp())
         btnRow.addView(
-            askGpsBtn,
+            linkGpsBtn,
             LinearLayout.LayoutParams(0, d(42), 1f),
         )
         container.addView(btnRow)
@@ -385,6 +399,121 @@ class DolphinCallMapWindow(
         )
     }
 
+    private fun updateStatusPill(message: String, colorHex: String) {
+        val pill = statusPillView ?: return
+        val dp = context.resources.displayMetrics.density
+        pill.text = message
+        pill.setTextColor(Color.parseColor(colorHex))
+        pill.background = GradientDrawable().apply {
+            setColor(Color.parseColor("#66041336"))
+            cornerRadius = 10 * dp
+            setStroke(1, Color.parseColor(colorHex))
+        }
+    }
+
+    private fun sendAutoLocationLink(payload: CallMapPopupPayload, button: Button) {
+        val callerDisplay = payload.callerName.ifBlank { "mugenzanje" }
+        button.isEnabled = false
+        button.text = "Ndakora..."
+        updateStatusPill("Ndi gukora link ya GPS ya $callerDisplay...", "#FFD54F")
+
+        pollJob?.cancel()
+        pollJob = scope.launch {
+            val session = withContext(Dispatchers.IO) {
+                WhatsAppCallLocationHelper.createLocationShareLink(context, callerDisplay)
+            }
+            if (!isActive || rootView == null) return@launch
+            button.isEnabled = true
+            button.text = "Link GPS"
+
+            if (session == null) {
+                requestLocationViaWhatsApp(payload)
+                updateStatusPill(
+                    "Link ntiyakozwe (raba internet/Render). Nasavye Share Location kuri WhatsApp.",
+                    "#FCA5A5",
+                )
+                return@launch
+            }
+
+            val linkMessage = "Mwiriwe $callerDisplay, fyonda kuri iyi link kugira ndabone aho uri kuri Dolphin Map (Satellite): ${session.url}"
+            val sentDirect = sendViaDirectReplyOrShare(payload, linkMessage)
+            updateStatusPill(
+                "Link yarungitswe! Ndindiriye $callerDisplay ayifyonde...",
+                "#FFD54F",
+            )
+            val toastText = if (sentDirect) {
+                "Link ya GPS yarungikiwe $callerDisplay kuri WhatsApp!"
+            } else {
+                "Hitamwo $callerDisplay muri WhatsApp kugira urungike link."
+            }
+            Toast.makeText(context, toastText, Toast.LENGTH_LONG).show()
+
+            // Poll every 3 seconds until caller taps "Sangira aho ndi ubu" and approves GPS (max ~15 min)
+            val maxAttempts = 300
+            for (attempt in 1..maxAttempts) {
+                delay(POLL_INTERVAL_MS)
+                if (!isActive || rootView == null) return@launch
+                if (System.currentTimeMillis() > session.expiresAtMs) {
+                    updateStatusPill("Link ya GPS yararangiye. Fyonda 'Link GPS' uyisubire.", "#FCA5A5")
+                    return@launch
+                }
+                val sharedPoint = withContext(Dispatchers.IO) {
+                    WhatsAppCallLocationHelper.pollLocationShareStatus(context, session.token, callerDisplay)
+                }
+                if (sharedPoint != null && isActive && rootView != null) {
+                    WhatsAppCallLocationHelper.saveSharedPin(context, payload.callerName, sharedPoint)
+                    currentPayload = (currentPayload ?: payload).copy(point = sharedPoint)
+                    updateStatusPill(sharedPoint.sourceLabel, "#34D399")
+                    reloadMapHtml()
+                    Toast.makeText(context, "Yemejwe! Nabonye aho $callerDisplay ari ubu!", Toast.LENGTH_LONG).show()
+                    return@launch
+                }
+            }
+        }
+    }
+
+    private fun sendViaDirectReplyOrShare(payload: CallMapPopupPayload, message: String): Boolean {
+        val recentItem = DolphinNotificationStore.notifications.value.firstOrNull {
+            it.packageName == payload.packageName &&
+                it.senderTitle.equals(payload.callerName, ignoreCase = true) &&
+                it.canDirectReply
+        }
+        val directSent = recentItem != null && DolphinNotificationStore.sendDirectReply(
+            context = context,
+            notificationId = recentItem.id,
+            replyText = message,
+            autoReplied = false,
+        )
+        if (directSent) return true
+
+        val targetPkg = listOf(payload.packageName, "com.whatsapp", "com.whatsapp.w4b")
+            .firstOrNull { pkg ->
+                WhatsAppCallLocationHelper.isWhatsAppPackage(pkg) &&
+                    context.packageManager.getLaunchIntentForPackage(pkg) != null
+            }
+
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, message)
+            if (targetPkg != null) setPackage(targetPkg)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val opened = runCatching { context.startActivity(shareIntent); true }.getOrDefault(false)
+        if (!opened) {
+            val chooser = Intent.createChooser(
+                Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, message)
+                },
+                "Rungika link ya GPS",
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { context.startActivity(chooser) }
+        }
+        return false
+    }
+
     private fun requestLocationViaWhatsApp(payload: CallMapPopupPayload) {
         val message = "Ndakwinginze unyandikire canke unsangire aho uri (Share Location) kuri WhatsApp."
         val recentItem = DolphinNotificationStore.notifications.value.firstOrNull {
@@ -401,7 +530,6 @@ class DolphinCallMapWindow(
         if (sent) {
             Toast.makeText(context, "Nasavye ${payload.callerName} aho ari kuri WhatsApp!", Toast.LENGTH_SHORT).show()
         } else {
-            // Open WhatsApp so user can tap Share/Ask Location directly
             val launch = context.packageManager.getLaunchIntentForPackage(payload.packageName)
                 ?: context.packageManager.getLaunchIntentForPackage("com.whatsapp")
             if (launch != null) {
@@ -415,10 +543,13 @@ class DolphinCallMapWindow(
     }
 
     fun dismiss() {
+        pollJob?.cancel()
+        pollJob = null
         rootView?.let { v ->
             runCatching { windowManager.removeView(v) }
         }
         rootView = null
+        statusPillView = null
         webView?.let { wv ->
             runCatching {
                 wv.stopLoading()
@@ -432,5 +563,6 @@ class DolphinCallMapWindow(
 
     companion object {
         private const val TAG = "DolphinCallMapWindow"
+        private const val POLL_INTERVAL_MS = 3_000L
     }
 }
