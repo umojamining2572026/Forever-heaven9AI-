@@ -509,4 +509,135 @@ class DolphinCoreUpgradeTest {
 
         com.example.location.LocationTrailStore.clearAll(context)
     }
+
+    @Test
+    fun `auto reply queues follow ups during in flight and cooldown without dropping`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        com.example.overlay.DolphinNotificationStore.clearAll(context)
+
+        assertTrue(com.example.overlay.DolphinNotificationStore.tryBeginAutoReply("whatsapp", "Bareke"))
+        assertTrue(com.example.overlay.DolphinNotificationStore.isAutoReplyInFlight("whatsapp", "Bareke"))
+
+        // Second message while first is still running -> returns false AND queues follow-up
+        assertFalse(com.example.overlay.DolphinNotificationStore.tryBeginAutoReply("whatsapp", "Bareke"))
+
+        // Completing first message releases lock and reports follow-up pending
+        assertTrue(com.example.overlay.DolphinNotificationStore.finishAutoReply("whatsapp", "Bareke", succeeded = true))
+        assertFalse(com.example.overlay.DolphinNotificationStore.isAutoReplyInFlight("whatsapp", "Bareke"))
+
+        // Cooldown is active right after a successful reply, and a rapid follow-up is queued rather than lost
+        assertTrue(com.example.overlay.DolphinNotificationStore.remainingCooldownMs("whatsapp", "Bareke") > 0L)
+        assertFalse(com.example.overlay.DolphinNotificationStore.tryBeginAutoReply("whatsapp", "Bareke"))
+
+        com.example.overlay.DolphinNotificationStore.clearAll(context)
+        assertEquals(0L, com.example.overlay.DolphinNotificationStore.remainingCooldownMs("whatsapp", "Bareke"))
+    }
+
+    @Test
+    fun `location trail 12h offline session persists countdown and offline html makes zero tile requests`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        com.example.location.LocationTrailStore.endSession(context)
+        assertEquals(0L, com.example.location.LocationTrailStore.remainingSessionMs())
+
+        val expires = com.example.location.LocationTrailStore.startSession(context, preserveActiveExpiry = false)
+        val remaining = com.example.location.LocationTrailStore.remainingSessionMs()
+        assertTrue(expires > System.currentTimeMillis())
+        assertTrue(remaining in (11L * 60L * 60L * 1000L)..com.example.location.LocationTrailStore.SESSION_DURATION_MS)
+        assertTrue(com.example.location.LocationTrailStore.formatRemainingDuration(11L * 60L * 60L * 1000L + 58L * 60L * 1000L) == "11h 58m")
+
+        com.example.location.LocationTrailStore.setMapMode(context, com.example.location.LocationTrailStore.MAP_MODE_OFFLINE)
+        assertEquals(com.example.location.LocationTrailStore.MAP_MODE_OFFLINE, com.example.location.LocationTrailStore.getMapMode(context))
+
+        val offlineHtml = com.example.location.LocationTrailStore.buildTrailMapHtml(
+            trail = listOf(com.example.location.LocationPoint(lat = -3.3822, lng = 29.3644)),
+            satellite = false,
+            offlineOnly = true,
+            initialZoom = 17,
+        )
+        assertTrue(offlineHtml.contains("OFFLINE GPS"))
+        assertTrue(offlineHtml.contains("pinchDist"))
+        assertTrue(offlineHtml.contains("fitTrail()"))
+        assertFalse(offlineHtml.contains("arcgisonline.com"))
+        assertFalse(offlineHtml.contains("tile.openstreetmap.org"))
+
+        com.example.location.LocationTrailStore.endSession(context)
+        assertEquals(0L, com.example.location.LocationTrailStore.remainingSessionMs())
+    }
+
+    @Test
+    fun `phone ai agent routes phone commands and ignores general knowledge questions`() {
+        val fbPhotosPrompt = "ja kuri Facebook yanje unzanire amafoto yanje abiri"
+        assertTrue(com.example.ai.PhoneAiAgentExecutor.isFacebookPhotosFetchCommand(fbPhotosPrompt))
+        assertTrue(com.example.ai.PhoneAiAgentExecutor.isPhoneRelatedCommand(fbPhotosPrompt))
+        assertFalse(com.example.planner.SocialAppActionHelper.isFacebookPhotoShareCommand(fbPhotosPrompt))
+
+        // Standard phone commands route to the AI Agent
+        assertTrue(com.example.ai.PhoneAiAgentExecutor.isPhoneRelatedCommand("fungura YouTube"))
+        assertTrue(com.example.ai.PhoneAiAgentExecutor.isPhoneRelatedCommand("shiraho alarme 06:30"))
+        assertTrue(com.example.ai.PhoneAiAgentExecutor.isPhoneRelatedCommand("reba aho ndi kuri GPS"))
+        assertTrue(com.example.ai.PhoneAiAgentExecutor.isPhoneRelatedCommand("reba batiri ya phone"))
+        assertTrue(com.example.ai.PhoneAiAgentExecutor.isPhoneRelatedCommand("fetch 2 photos from my facebook"))
+
+        // General knowledge & creative prompts stay on normal chat/image pipeline
+        assertFalse(com.example.ai.PhoneAiAgentExecutor.isPhoneRelatedCommand("Sobanura amateka y'isi"))
+        assertFalse(com.example.ai.PhoneAiAgentExecutor.isPhoneRelatedCommand("What is photosynthesis?"))
+        assertFalse(com.example.ai.PhoneAiAgentExecutor.isPhoneRelatedCommand("Nkorera ifoto y'intare"))
+    }
+
+    @Test
+    fun `phone ai agent extracts requested photo count across languages`() {
+        assertEquals(2, com.example.ai.PhoneAiAgentExecutor.extractRequestedPhotoCount("unzanire amafoto yanje abiri"))
+        assertEquals(2, com.example.ai.PhoneAiAgentExecutor.extractRequestedPhotoCount("unzanire amafo yanje abiri"))
+        assertEquals(2, com.example.ai.PhoneAiAgentExecutor.extractRequestedPhotoCount("apporte deux photos de facebook"))
+        assertEquals(3, com.example.ai.PhoneAiAgentExecutor.extractRequestedPhotoCount("bring me 3 photos from facebook"))
+        assertEquals(2, com.example.ai.PhoneAiAgentExecutor.extractRequestedPhotoCount("bring me two photos from facebook"))
+        assertEquals(1, com.example.ai.PhoneAiAgentExecutor.extractRequestedPhotoCount("niletee picha moja kutoka facebook"))
+        assertEquals(2, com.example.ai.PhoneAiAgentExecutor.extractRequestedPhotoCount("nyereka amafoto yanje kuri facebook"))
+    }
+
+    @Test
+    fun `phone ai agent never fabricates personal facebook photos when backend is unavailable`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        AgentTaskRunner.clearPlans(context)
+
+        val result = kotlinx.coroutines.runBlocking {
+            com.example.ai.PhoneAiAgentExecutor.executePhoneGoal(
+                context = context,
+                rawPrompt = "ja kuri Facebook yanje unzanire amafoto yanje abiri",
+                settingsStore = null,
+                socialClient = null,
+                isOnline = false,
+                language = "rn",
+            )
+        }
+
+        // Must NEVER fabricate photos or falsely mark the Facebook fetch step as COMPLETED
+        assertTrue(result.returnedPhotos.isEmpty())
+        assertEquals(AgentTaskStatus.FAILED, result.plan.steps[0].status)
+        assertTrue(result.replyText.contains("Meta/Facebook"))
+        assertEquals(1, AgentTaskRunner.loadPlans(context).size)
+    }
+
+    @Test
+    fun `phone ai agent gates sensitive actions inside multi step phone prompts`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        AgentTaskRunner.clearPlans(context)
+
+        val result = kotlinx.coroutines.runBlocking {
+            com.example.ai.PhoneAiAgentExecutor.executePhoneGoal(
+                context = context,
+                rawPrompt = "reba batiri ya phone hama siba amakuru yose",
+                settingsStore = null,
+                socialClient = null,
+                isOnline = false,
+                language = "rn",
+            )
+        }
+
+        assertEquals(2, result.plan.steps.size)
+        assertEquals(AgentTaskStatus.COMPLETED, result.plan.steps[0].status)
+        assertEquals(AgentTaskStatus.REQUIRES_AUTHORIZATION, result.plan.steps[1].status)
+        assertEquals(AgentTaskStatus.REQUIRES_AUTHORIZATION, result.report.overallStatus)
+        assertTrue(result.replyText.contains("⏸"))
+    }
 }

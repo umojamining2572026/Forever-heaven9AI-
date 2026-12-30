@@ -60,6 +60,7 @@ class DolphinNotificationListener : NotificationListenerService() {
         runCatching {
             requestRebind(ComponentName(this, DolphinNotificationListener::class.java))
         }
+        DolphinAlwaysOnHelper.scheduleWatchdog(this, 15_000L)
     }
 
     override fun onDestroy() {
@@ -98,9 +99,18 @@ class DolphinNotificationListener : NotificationListenerService() {
         captureNonReplyable: Boolean = false,
     ): Boolean {
         val nowCheck = System.currentTimeMillis()
+        DolphinNotificationStore.hydrate(this)
+        val isScreenInteractive = runCatching {
+            getSystemService(PowerManager::class.java)?.isInteractive == true
+        }.getOrDefault(true)
         if (!DolphinNotificationStore.overlayRunning.value && nowCheck - lastServiceReviveMs > 120_000L) {
             lastServiceReviveMs = nowCheck
-            DolphinAlwaysOnHelper.ensureRunning(this)
+            if (isScreenInteractive) {
+                DolphinAlwaysOnHelper.ensureRunning(this)
+            } else {
+                // Avoid triggering Android 12-16 background FGS blocks when screen is off
+                DolphinAlwaysOnHelper.scheduleWatchdog(this, 60_000L)
+            }
         }
         val notification = sbn.notification ?: return false
         val pkg = sbn.packageName.orEmpty()
@@ -180,10 +190,6 @@ class DolphinNotificationListener : NotificationListenerService() {
         // When scanning existing active notifications, skip non-replyable items unless capturing for the all-social reconnect briefing
         val isSocialPkg = classifySocialAppKey(pkg) != "other" || MESSAGING_PACKAGES.any { pkg.contains(it, ignoreCase = true) }
         if (fromActiveScan && replyHandle == null && !(captureNonReplyable && isSocialPkg)) return false
-        // Only suppress duplicates when we actually have a reply handle so failed/partial notifications can retry
-        if (!fromActiveScan && replyHandle != null && DolphinNotificationStore.isDuplicateIncoming(appKey, senderName, text)) {
-            return false
-        }
 
         val appLabel = runCatching {
             val ai = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -290,6 +296,10 @@ class DolphinNotificationListener : NotificationListenerService() {
             replyHandle != null &&
             text.isNotBlank()
         ) {
+            // Suppress exact duplicate incoming notifications only for messages actively eligible for auto-reply
+            if (!fromActiveScan && DolphinNotificationStore.isDuplicateIncoming(appKey, senderName, text)) {
+                return false
+            }
             if (DolphinNotificationStore.tryBeginAutoReply(appKey, captured.senderTitle)) {
                 try {
                     launchAutoReplyJob(
@@ -300,13 +310,19 @@ class DolphinNotificationListener : NotificationListenerService() {
                     )
                 } catch (err: Throwable) {
                     DolphinNotificationStore.finishAutoReply(appKey, captured.senderTitle, succeeded = false)
+                    DolphinNotificationStore.clearDuplicateIncoming(appKey, captured.senderTitle)
                     DolphinNotificationStore.setAutoReplyDiagnostic("Auto-reply launch error: ${err.javaClass.simpleName}")
                 }
                 return true
             } else {
+                val waitMs = DolphinNotificationStore.remainingCooldownMs(appKey, captured.senderTitle)
+                val inFlight = DolphinNotificationStore.isAutoReplyInFlight(appKey, captured.senderTitle)
                 val msg = "Iri ku murongo wo gusubiza ${captured.senderTitle}..."
                 DolphinNotificationStore.updateAutoReplyStatus(this, captured.id, msg)
                 DolphinNotificationStore.setAutoReplyDiagnostic(msg)
+                if (!inFlight && waitMs > 0L) {
+                    scheduleFollowUpRetry(appKey, captured.senderTitle, settingsStore, waitMs + 250L)
+                }
                 return true
             }
         }
@@ -315,6 +331,7 @@ class DolphinNotificationListener : NotificationListenerService() {
 
         val now = System.currentTimeMillis()
         if (
+            isScreenInteractive &&
             settings.proactiveOverlayEnabled &&
             appAllowed &&
             (needsReply || isCommitment) &&
@@ -332,6 +349,42 @@ class DolphinNotificationListener : NotificationListenerService() {
         return needsReply
     }
 
+    private fun scheduleFollowUpRetry(
+        appKey: String,
+        senderTitle: String,
+        settingsStore: AppSettingsStore,
+        delayMs: Long,
+    ) {
+        val pm = getSystemService(PowerManager::class.java)
+        val wakeLock = runCatching {
+            pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DolphinAI:AutoReplyRetryWake")?.apply {
+                setReferenceCounted(false)
+                acquire((delayMs + 5_000L).coerceAtMost(15_000L))
+            }
+        }.getOrNull()
+        serviceScope.launch {
+            try {
+                delay(delayMs.coerceIn(350L, 4_000L))
+                val latestPending = DolphinNotificationStore.notifications.value.firstOrNull {
+                    it.appKey == appKey &&
+                        it.senderTitle.equals(senderTitle, ignoreCase = true) &&
+                        !it.wasAutoReplied &&
+                        DolphinNotificationStore.hasReplyHandle(it.id)
+                }
+                if (latestPending != null && DolphinNotificationStore.tryBeginAutoReply(appKey, latestPending.senderTitle)) {
+                    launchAutoReplyJob(
+                        captured = latestPending,
+                        appLabel = latestPending.appLabel,
+                        appKey = latestPending.appKey,
+                        settingsStore = settingsStore,
+                    )
+                }
+            } finally {
+                runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
+            }
+        }
+    }
+
     private fun launchAutoReplyJob(
         captured: CapturedNotification,
         appLabel: String,
@@ -345,15 +398,16 @@ class DolphinNotificationListener : NotificationListenerService() {
             maxTurns = 14,
             context = this,
         )
+        // Acquire WakeLock IMMEDIATELY before coroutine launch so Doze cannot stall execution with screen off
+        val pm = getSystemService(PowerManager::class.java)
+        val wakeLock = runCatching {
+            pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DolphinAI:AutoReplyWake")?.apply {
+                setReferenceCounted(false)
+                acquire(35_000L)
+            }
+        }.getOrNull()
         serviceScope.launch {
             val settings = settingsStore.current()
-            val pm = getSystemService(PowerManager::class.java)
-            val wakeLock = runCatching {
-                pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DolphinAI:AutoReplyWake")?.apply {
-                    setReferenceCounted(false)
-                    acquire(28_000L)
-                }
-            }.getOrNull()
             var sent = false
             var hasFollowUp = false
             try {
@@ -389,7 +443,8 @@ class DolphinNotificationListener : NotificationListenerService() {
                             userText = "$appLabel / ${captured.senderTitle}: ${captured.messageText}",
                             assistantText = replyText,
                         )
-                        if (settings.proactiveOverlayEnabled && DolphinPermissionsHelper.canDrawOverlays(this@DolphinNotificationListener)) {
+                        val interactiveNow = runCatching { pm?.isInteractive == true }.getOrDefault(false)
+                        if (interactiveNow && settings.proactiveOverlayEnabled && DolphinPermissionsHelper.canDrawOverlays(this@DolphinNotificationListener)) {
                             DolphinPermissionsHelper.showProactivePopup(
                                 this@DolphinNotificationListener,
                                 "Nasubije ${captured.senderTitle} kuri $appLabel: \"$replyText\"",
@@ -410,12 +465,11 @@ class DolphinNotificationListener : NotificationListenerService() {
 
             // If another message arrived from the same contact while replying, process it too!
             if (hasFollowUp) {
-                delay(1_800L)
+                delay(1_200L)
                 val latestPending = DolphinNotificationStore.notifications.value.firstOrNull {
                     it.appKey == appKey &&
                         it.senderTitle.equals(captured.senderTitle, ignoreCase = true) &&
                         !it.wasAutoReplied &&
-                        !it.handled &&
                         DolphinNotificationStore.hasReplyHandle(it.id)
                 }
                 if (latestPending != null && DolphinNotificationStore.tryBeginAutoReply(appKey, latestPending.senderTitle)) {
@@ -585,26 +639,32 @@ class DolphinNotificationListener : NotificationListenerService() {
             put("isAutoReply", true)
             put("model", settingsStore.current().defaultAiModelId)
         }
-        // Allow enough time (15s) for Render + Gemini to generate a genuine conversational reply
-        return try {
-            val raw = backendClient.postJson(
-                endpointPath = RenderBackendClient.CHAT_ENDPOINT,
-                payload = payload,
-                readTimeoutMs = 15_000,
-            )
-            val extracted = RenderBackendClient.extractTextFromResponse(raw).trim().trim('"').take(500)
-            val cleaned = ChatIntentDetector.sanitizeHumanReply(extracted)
-            if (cleaned.isBlank() || cleaned.equals("Vyakozwe.", ignoreCase = true) || cleaned.split(Regex("""\s+""")).size < 2) {
-                null
-            } else {
-                cleaned
+        // Allow enough time + 1 quick transient retry for mobile radio waking from Doze with screen off
+        for (attempt in 0..1) {
+            try {
+                val raw = backendClient.postJson(
+                    endpointPath = RenderBackendClient.CHAT_ENDPOINT,
+                    payload = payload,
+                    readTimeoutMs = if (attempt == 0) 14_000 else 12_000,
+                )
+                val extracted = RenderBackendClient.extractTextFromResponse(raw).trim().trim('"').take(500)
+                val cleaned = ChatIntentDetector.sanitizeHumanReply(extracted)
+                return if (cleaned.isBlank() || cleaned.equals("Vyakozwe.", ignoreCase = true) || cleaned.split(Regex("""\s+""")).size < 2) {
+                    null
+                } else {
+                    cleaned
+                }
+            } catch (_: BackendNotConfiguredException) {
+                return null
+            } catch (err: Exception) {
+                if (attempt == 0) {
+                    delay(800L)
+                } else {
+                    Log.w(TAG, "Auto-reply backend call failed after retry; using natural conversational fallback", err)
+                }
             }
-        } catch (_: BackendNotConfiguredException) {
-            null
-        } catch (err: Exception) {
-            Log.w(TAG, "Auto-reply backend call failed; using natural conversational fallback", err)
-            null
         }
+        return null
     }
 
     /**

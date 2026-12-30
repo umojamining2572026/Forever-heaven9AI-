@@ -1569,6 +1569,56 @@ app.get("/api/social/facebook/analytics", async (_req: Request, res: Response) =
   }
 });
 
+app.get("/api/social/facebook/photos", async (req: Request, res: Response) => {
+  const rawLimit = Number(req.query.limit ?? 2);
+  const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.round(rawLimit), 1), 10) : 2;
+  if (!FB_PAGE_ID || !FB_ACCESS_TOKEN) {
+    res.json({
+      connected: false,
+      photos: [],
+      message:
+        "Facebook Page is not connected. Meta blocks automatic access to personal Facebook profiles. Set FB_PAGE_ID and FB_ACCESS_TOKEN on Render to fetch Page photos automatically.",
+    });
+    return;
+  }
+  try {
+    const url = `https://graph.facebook.com/${FB_GRAPH_VERSION}/${encodeURIComponent(FB_PAGE_ID)}/photos?type=uploaded&fields=id,name,images,source,link,created_time&limit=${limit}&access_token=${encodeURIComponent(FB_ACCESS_TOKEN)}`;
+    const r = await fetch(url);
+    const data = (await r.json()) as any;
+    if (!r.ok || data?.error) {
+      throw new Error(data?.error?.message || `Facebook Graph API HTTP ${r.status}`);
+    }
+    const items = Array.isArray(data?.data) ? data.data : [];
+    const photos = items
+      .map((p: any) => {
+        const imgs = Array.isArray(p?.images) ? p.images : [];
+        const bestImg = imgs.find((im: any) => typeof im?.source === "string" && im.source.startsWith("https://"))?.source || "";
+        const sourceUrl = typeof p?.source === "string" && p.source.startsWith("https://") ? p.source : "";
+        const imageUrl = bestImg || sourceUrl;
+        if (!imageUrl) return null;
+        return {
+          id: String(p?.id || ""),
+          title: String(p?.name || "Facebook Page Photo").slice(0, 120),
+          imageUrl,
+          pageUrl: typeof p?.link === "string" ? p.link : "",
+          createdTime: String(p?.created_time || ""),
+          source: "Facebook Page",
+        };
+      })
+      .filter(Boolean);
+    res.json({
+      connected: true,
+      pageId: FB_PAGE_ID,
+      photos,
+      count: photos.length,
+    });
+  } catch (err: any) {
+    const message = err?.message || "Failed loading Facebook Page photos.";
+    addLog("facebook", message, "error");
+    res.status(502).json({ connected: false, photos: [], error: message });
+  }
+});
+
 app.post("/api/social/facebook/post", async (req: Request, res: Response) => {
   if (!FB_PAGE_ID || !FB_ACCESS_TOKEN) {
     res.status(400).json({

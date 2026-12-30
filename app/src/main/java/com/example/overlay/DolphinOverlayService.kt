@@ -54,6 +54,7 @@ import com.example.ai.BackendNotConfiguredException
 import com.example.ai.ChatIntentDetector
 import com.example.ai.GeneratedImageAspect
 import com.example.ai.NewsAndMediaClient
+import com.example.ai.PhoneAiAgentExecutor
 import com.example.ai.RenderBackendClient
 import com.example.audio.DolphinVoiceEngine
 import com.example.auth.IntruderGuardStore
@@ -61,9 +62,6 @@ import com.example.data.AppSettingsStore
 import com.example.data.DolphinMemoryStore
 import com.example.data.PhoneFavoritesStore
 import com.example.music.PhoneMusicRepository
-import com.example.planner.AppCommandLauncher
-import com.example.planner.PhoneSettingsController
-import com.example.planner.SocialAppActionHelper
 import com.example.social.SocialBackendClient
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
@@ -99,6 +97,7 @@ class DolphinOverlayService : Service() {
     private var replyInputView: EditText? = null
     private var sendBtnView: Button? = null
     private var callMapWindow: DolphinCallMapWindow? = null
+    private var trailMapWindow: DolphinFloatingTrailMapWindow? = null
 
     private var lastMessageText: String = "Mwaramutse! Ntegeka ico ushaka hano canke fyonda akadirisha k'ijwi."
     private var lastActionUrl: String = ""
@@ -131,9 +130,10 @@ class DolphinOverlayService : Service() {
                     DolphinAlwaysOnHelper.markAlive(applicationContext)
                 }
                 Intent.ACTION_SCREEN_OFF -> {
-                    // Keep service alive behind the lock screen and schedule watchdog recovery
+                    // Keep listener & service alive behind the lock screen and schedule Doze-safe watchdog
+                    rebindListenerIfNeeded()
                     DolphinAlwaysOnHelper.markAlive(applicationContext)
-                    DolphinAlwaysOnHelper.scheduleWatchdog(applicationContext)
+                    DolphinAlwaysOnHelper.scheduleWatchdog(applicationContext, 3L * 60L * 1000L)
                 }
             }
         }
@@ -303,6 +303,17 @@ class DolphinOverlayService : Service() {
                 }
             }
 
+            ACTION_SHOW_TRAIL_MAP -> {
+                if (Settings.canDrawOverlays(this)) {
+                    val win = trailMapWindow ?: DolphinFloatingTrailMapWindow(this, windowManager).also { trailMapWindow = it }
+                    win.show()
+                }
+            }
+
+            ACTION_HIDE_TRAIL_MAP -> {
+                trailMapWindow?.dismiss()
+            }
+
             ACTION_SHOW_MESSAGE -> {
                 val msg = intent.getStringExtra(EXTRA_MESSAGE)?.takeIf { it.isNotBlank() }
                 if (msg != null) lastMessageText = msg
@@ -352,6 +363,8 @@ class DolphinOverlayService : Service() {
         removeCard()
         callMapWindow?.dismiss()
         callMapWindow = null
+        trailMapWindow?.dismiss()
+        trailMapWindow = null
         DolphinNotificationStore.setOverlayRunning(false)
         if (!stoppedByUser && !IntruderGuardStore.isEmergencyStopActive(applicationContext)) {
             val settings = settingsStore.current()
@@ -373,6 +386,12 @@ class DolphinOverlayService : Service() {
                 DolphinAlwaysOnHelper.markAlive(applicationContext)
                 DolphinAlwaysOnHelper.scheduleWatchdog(applicationContext)
                 rebindListenerIfNeeded()
+                if (
+                    settingsStore.current().autoReplyWhileAwayEnabled &&
+                    DolphinNotificationStore.listenerConnected.value
+                ) {
+                    runCatching { DolphinNotificationListener.triggerActiveInboxScan(captureNonReplyable = false) }
+                }
                 if (!networkCallbackRegistered) {
                     mainHandler.post { registerNetworkMonitor() }
                 }
@@ -1247,33 +1266,24 @@ class DolphinOverlayService : Service() {
 
         serviceScope.launch {
             try {
-                // Support chained multi-step commands like "fungura WhatsApp hama uhamagare Zerubabel"
-                val chainSteps = prompt
-                    .split(Regex("""\s+(?:hama|hanyuma|then|alafu|and\s+then)\s+""", RegexOption.IGNORE_CASE))
-                    .map { it.trim() }
-                    .filter { it.isNotBlank() }
-                if (chainSteps.size > 1) {
-                    val summaries = mutableListOf<String>()
-                    for (step in chainSteps) {
-                        val stepResult = runLocalPhoneAction(step)
-                        if (stepResult != null) {
-                            summaries.add(stepResult.first)
-                        } else if (!silentVoice) {
-                            summaries.add("Sinashoboye \"$step\" ubwonyene.")
-                        }
+                // Automatically route every phone-related command (single or multi-step, including
+                // Facebook photos/news, WhatsApp/calls, Settings, GPS, battery/storage, apps, VidMate)
+                // through the unified AI Agent with truthful step-by-step reporting.
+                if (PhoneAiAgentExecutor.isPhoneRelatedCommand(prompt)) {
+                    val agentResult = PhoneAiAgentExecutor.executePhoneGoal(
+                        context = this@DolphinOverlayService,
+                        rawPrompt = prompt,
+                        settingsStore = settingsStore,
+                        socialClient = socialClient,
+                        isOnline = hasActiveInternet(),
+                        language = settingsStore.current().appLanguage,
+                    )
+                    if (agentResult.shouldNotifyConfirmation) {
+                        val title = if (agentResult.didSendDirect) "Dolphin AI · Byarungitswe" else "Dolphin AI · Facebook / Messenger"
+                        postActionConfirmationNotification(title, agentResult.replyText, agentResult.actionUrl)
                     }
-                    // When invoked by voice, execute silently without writing the spoken words on screen
                     if (!silentVoice) {
-                        updateBubbleReply(summaries.joinToString("\n"), speak = speakResult)
-                    }
-                    return@launch
-                }
-
-                // Single-step local phone action (WhatsApp, Facebook, Settings, Brightness, Troubleshooting, Apps, VidMate)
-                val localAction = runLocalPhoneAction(prompt)
-                if (localAction != null) {
-                    if (!silentVoice) {
-                        updateBubbleReply(localAction.first, localAction.second, speak = speakResult)
+                        updateBubbleReply(agentResult.replyText, agentResult.actionUrl, speak = speakResult)
                     }
                     return@launch
                 }
@@ -1391,82 +1401,7 @@ class DolphinOverlayService : Service() {
         }
     }
 
-    private suspend fun runLocalPhoneAction(rawPrompt: String): Pair<String, String>? {
-        val prompt = rawPrompt.trim()
-        if (prompt.isBlank()) return null
 
-        // 1. Facebook news/updates
-        if (SocialAppActionHelper.isFacebookNewsCommand(prompt)) {
-            DolphinNotificationStore.hydrate(this@DolphinOverlayService)
-            val fbNotifs = DolphinNotificationStore.notifications.value.filter {
-                val key = it.appKey.lowercase(Locale.ROOT)
-                val pkg = it.packageName.lowercase(Locale.ROOT)
-                key == "facebook" || key == "messenger" || pkg.contains("facebook") || pkg.contains("orca")
-            }.take(4)
-            val sb = StringBuilder()
-            val analytics = runCatching { socialClient.fetchFacebookAnalytics().getOrNull() }.getOrNull()
-            if (analytics != null && analytics.connected) {
-                sb.append("${analytics.pageName}: ${analytics.followers} followers · ${analytics.likes} likes.\n")
-                analytics.recentPosts.take(2).forEach { post ->
-                    sb.append("• ${post.message.ifBlank { "Post" }.take(80)}\n")
-                }
-            }
-            if (fbNotifs.isNotEmpty()) {
-                fbNotifs.forEach { n ->
-                    sb.append("• ${n.senderTitle}: ${n.messageText.take(80)}\n")
-                }
-            } else if (sb.isEmpty()) {
-                sb.append("Nta butumwa bushasha bwa Facebook bubitswe ubu. Ndagufunguriye Facebook!")
-                SocialAppActionHelper.openFacebookApp(this@DolphinOverlayService)
-            }
-            return sb.toString().trim() to "https://m.facebook.com"
-        }
-
-        // 2. WhatsApp voice/video call, WhatsApp/Facebook/Messenger message, and phone call by contact name
-        val contactAction = SocialAppActionHelper.parseContactAction(prompt)
-        if (contactAction != null) {
-            val callRes = SocialAppActionHelper.executeContactAction(this@DolphinOverlayService, contactAction)
-            if (callRes.shouldNotifyConfirmation) {
-                val plainConfirm = callRes.replyText.replace("**", "")
-                val title = if (callRes.didSendDirect) "Dolphin AI · Byarungitswe" else "Dolphin AI · Facebook / Messenger"
-                postActionConfirmationNotification(title, plainConfirm, callRes.actionUrl)
-            }
-            return callRes.replyText.replace("**", "") to callRes.actionUrl
-        }
-
-        // 3. Device Settings, Brightness, Hardware Controls, Kirundi Phone Helper & Dolphin Settings
-        if (PhoneSettingsController.looksLikeSettingsCommand(prompt)) {
-            val settingsRes = PhoneSettingsController.tryExecute(this@DolphinOverlayService, prompt, settingsStore)
-            if (settingsRes != null) {
-                return settingsRes.replyText to settingsRes.actionUrl
-            }
-        }
-
-        // 4. Contextual follow-up ("kwiyo program ugurura X") / VidMate / Installed Apps Launcher / Camera / Dialer
-        val isDownload = AppCommandLauncher.isDownloadOrVidmateCommand(prompt)
-        if (isDownload || AppCommandLauncher.looksLikePhoneCommand(prompt)) {
-            val cmdRes = AppCommandLauncher.tryExecutePhoneCommand(this@DolphinOverlayService, prompt)
-            if (cmdRes != null) {
-                // Before saying "Sinabonye application yitwa X", check if X is a WhatsApp/Facebook contact (e.g. "Zerubaber")!
-                if (cmdRes.replyText.startsWith("Sinabonye application yitwa")) {
-                    val contactMatch = SocialAppActionHelper.tryOpenContactOrNotificationTarget(this@DolphinOverlayService, prompt)
-                    if (contactMatch != null) {
-                        return contactMatch.replyText.replace("**", "") to contactMatch.actionUrl
-                    }
-                }
-                return cmdRes.replyText to ""
-            }
-        }
-
-        // 5. Friendly reminder command ("nyibutsa ivyo nkunda" / "favorites")
-        val low = prompt.lowercase(Locale.ROOT)
-        if (low.contains("nyibutsa") || low.contains("ivyo nkunda") || low.contains("favorites")) {
-            val rem = PhoneFavoritesStore.buildReminderMessage(this@DolphinOverlayService)
-            return (rem ?: "Shiramwo ivyo ukunda muri Social → Ivyo Nkunda kuri Telefone kugira ngume ndakwibutsa!") to ""
-        }
-
-        return null
-    }
 
     private fun removeBubbles() {
         textBubbleView?.let { runCatching { windowManager.removeView(it) } }
@@ -1548,6 +1483,8 @@ class DolphinOverlayService : Service() {
         const val ACTION_VOICE_STATE = "com.example.overlay.VOICE_STATE"
         const val ACTION_SECURITY_WARNING = "com.example.overlay.SECURITY_WARNING"
         const val ACTION_SHOW_CALL_MAP = "com.example.overlay.SHOW_CALL_MAP"
+        const val ACTION_SHOW_TRAIL_MAP = "com.example.overlay.SHOW_TRAIL_MAP"
+        const val ACTION_HIDE_TRAIL_MAP = "com.example.overlay.HIDE_TRAIL_MAP"
         const val ACTION_STOP = "com.example.overlay.STOP"
         const val EXTRA_MESSAGE = "extra_message"
         const val EXTRA_EXPAND = "extra_expand"
@@ -1588,6 +1525,28 @@ class DolphinOverlayService : Service() {
             }
             runCatching {
                 ContextCompat.startForegroundService(context, intent)
+            }
+        }
+
+        fun showFloatingTrailMapPopup(context: Context): Boolean {
+            if (!Settings.canDrawOverlays(context)) return false
+            val intent = Intent(context, DolphinOverlayService::class.java).apply {
+                action = ACTION_SHOW_TRAIL_MAP
+            }
+            return runCatching {
+                ContextCompat.startForegroundService(context, intent)
+                true
+            }.getOrDefault(false)
+        }
+
+        fun hideFloatingTrailMapPopup(context: Context) {
+            val intent = Intent(context, DolphinOverlayService::class.java).apply {
+                action = ACTION_HIDE_TRAIL_MAP
+            }
+            runCatching {
+                if (DolphinNotificationStore.overlayRunning.value) {
+                    context.startService(intent)
+                }
             }
         }
     }

@@ -81,6 +81,7 @@ object SocialAppActionHelper {
     fun isFacebookPhotoShareCommand(rawText: String): Boolean {
         val low = rawText.trim().lowercase(Locale.ROOT)
         if (!low.contains("facebook") && !low.contains(" fb")) return false
+        if (com.example.ai.PhoneAiAgentExecutor.isFacebookPhotosFetchCommand(rawText)) return false
         val photoCues = listOf(
             "ifoto", "iyifoto", "iyi foto", "profile", "profil", "photo", "picture", "image",
             "picha", "post this", "upload", "shira kuri", "uyishire", "weka", "share to facebook",

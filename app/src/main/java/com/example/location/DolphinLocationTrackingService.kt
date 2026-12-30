@@ -16,6 +16,7 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.util.Log
@@ -25,13 +26,29 @@ import com.example.MainActivity
 import com.example.R
 
 /**
- * Play-policy compliant opt-in foreground location tracker.
- * Runs ONLY when the user explicitly taps "Tangura Gukurikirana" and stops immediately on "Hagarika".
+ * Play-policy compliant opt-in 12-hour offline foreground GPS route tracker.
+ * Runs purely off phone GPS satellites (zero internet required) ONLY when the user explicitly
+ * taps "Tangura" and automatically stops after 12 hours or immediately when user taps "Hagarika".
  */
 class DolphinLocationTrackingService : Service(), LocationListener {
 
     private var locationManager: LocationManager? = null
     private var updatesRegistered = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val sessionTicker = object : Runnable {
+        override fun run() {
+            val remaining = LocationTrailStore.remainingSessionMs()
+            if (remaining <= 0L) {
+                Log.i(TAG, "12-hour offline GPS session completed — stopping cleanly")
+                stopTrackingCleanly()
+                stopForegroundCleanly()
+                stopSelf()
+                return
+            }
+            updateOngoingNotification(remaining)
+            mainHandler.postDelayed(this, minOf(NOTIF_REFRESH_MS, remaining.coerceAtLeast(1_000L)))
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -56,8 +73,16 @@ class DolphinLocationTrackingService : Service(), LocationListener {
             stopSelf()
             return START_NOT_STICKY
         }
+        val preserveExpiry = intent?.action != ACTION_START || LocationTrailStore.remainingSessionMs() > 0L
+        LocationTrailStore.startSession(applicationContext, preserveActiveExpiry = preserveExpiry)
         startLocationUpdates()
+        startSessionCountdown()
         return START_STICKY
+    }
+
+    private fun startSessionCountdown() {
+        mainHandler.removeCallbacks(sessionTicker)
+        mainHandler.post(sessionTicker)
     }
 
     @SuppressLint("MissingPermission")
@@ -65,19 +90,13 @@ class DolphinLocationTrackingService : Service(), LocationListener {
         val lm = locationManager ?: return
         if (updatesRegistered) return
         val fineGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        // Always prioritize GPS_PROVIDER because it works 100% offline using satellites (no internet required).
         val providers = buildList {
-            if (fineGranted && runCatching { lm.isProviderEnabled(LocationManager.GPS_PROVIDER) }.getOrDefault(false)) {
-                add(LocationManager.GPS_PROVIDER)
-            }
+            if (fineGranted) add(LocationManager.GPS_PROVIDER)
             if (runCatching { lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) }.getOrDefault(false)) {
                 add(LocationManager.NETWORK_PROVIDER)
             }
-            if (isEmpty() && fineGranted) {
-                add(LocationManager.GPS_PROVIDER)
-            }
-            if (isEmpty()) {
-                add(LocationManager.NETWORK_PROVIDER)
-            }
+            if (isEmpty()) add(LocationManager.NETWORK_PROVIDER)
         }
 
         // Capture last known position right away so the map immediately centers on the user
@@ -118,6 +137,7 @@ class DolphinLocationTrackingService : Service(), LocationListener {
         updatesRegistered = attachedAny
         LocationTrailStore.setTracking(attachedAny)
         if (!attachedAny) {
+            LocationTrailStore.endSession(applicationContext)
             stopForegroundCleanly()
             stopSelf()
         }
@@ -143,26 +163,33 @@ class DolphinLocationTrackingService : Service(), LocationListener {
     override fun onProviderDisabled(provider: String) = Unit
 
     override fun onDestroy() {
-        stopTrackingCleanly()
+        mainHandler.removeCallbacks(sessionTicker)
+        if (updatesRegistered) {
+            runCatching { locationManager?.removeUpdates(this) }
+            updatesRegistered = false
+        }
+        LocationTrailStore.setTracking(false)
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun stopTrackingCleanly() {
+        mainHandler.removeCallbacks(sessionTicker)
         if (updatesRegistered) {
             runCatching { locationManager?.removeUpdates(this) }
             updatesRegistered = false
         }
-        LocationTrailStore.setTracking(false)
+        LocationTrailStore.endSession(applicationContext)
     }
 
-    private fun startForegroundSafe(): Boolean {
+    private fun buildOngoingNotification(remainingMs: Long): Notification {
         val openIntent = PendingIntent.getActivity(
             this,
             0,
             Intent(this, MainActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
+                putExtra(MainActivity.EXTRA_OPEN_LOCATION_TRACKER, true)
             },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
@@ -172,17 +199,31 @@ class DolphinLocationTrackingService : Service(), LocationListener {
             Intent(this, DolphinLocationTrackingService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val notif: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
+        val leftLabel = LocationTrailStore.formatRemainingDuration(remainingMs)
+        val count = LocationTrailStore.points.value.size
+        return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification_fh)
-            .setContentTitle("Dolphin GPS · Inzira Yawe")
-            .setContentText("Ndiko ndakurikirana aho ugiye (kuri telefone yawe gusa).")
+            .setContentTitle("Dolphin GPS · Offline ($leftLabel)")
+            .setContentText("Ahantu $count — idakoresha internet (kuri telefone yawe gusa).")
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(openIntent)
             .addAction(0, "Hagarika", stopIntent)
             .build()
+    }
 
+    private fun updateOngoingNotification(remainingMs: Long) {
+        runCatching {
+            getSystemService(NotificationManager::class.java)
+                ?.notify(NOTIF_ID, buildOngoingNotification(remainingMs))
+        }
+    }
+
+    private fun startForegroundSafe(): Boolean {
+        val initialRemaining = LocationTrailStore.remainingSessionMs()
+            .takeIf { it > 0L } ?: LocationTrailStore.SESSION_DURATION_MS
+        val notif = buildOngoingNotification(initialRemaining)
         return runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
@@ -209,7 +250,7 @@ class DolphinLocationTrackingService : Service(), LocationListener {
                     "Dolphin GPS Route Tracker",
                     NotificationManager.IMPORTANCE_LOW,
                 ).apply {
-                    description = "Ongoing notification while Dolphin records your personal route."
+                    description = "Ongoing notification while Dolphin records your 12h offline route."
                     setShowBadge(false)
                 }
             )
@@ -222,6 +263,7 @@ class DolphinLocationTrackingService : Service(), LocationListener {
         private const val NOTIF_ID = 9077
         private const val UPDATE_INTERVAL_MS = 10_000L
         private const val UPDATE_MIN_DISTANCE_M = 15f
+        private const val NOTIF_REFRESH_MS = 60_000L
 
         const val ACTION_START = "com.example.location.ACTION_START"
         const val ACTION_STOP = "com.example.location.ACTION_STOP"
@@ -248,7 +290,7 @@ class DolphinLocationTrackingService : Service(), LocationListener {
                 action = ACTION_STOP
             }
             runCatching { context.stopService(intent) }
-            LocationTrailStore.setTracking(false)
+            LocationTrailStore.endSession(context)
         }
     }
 }

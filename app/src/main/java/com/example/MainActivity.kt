@@ -45,6 +45,7 @@ import kotlinx.coroutines.delay
 class MainActivity : ComponentActivity() {
     private var openPlannerRequested by mutableStateOf(false)
     private var openLearnRequested by mutableStateOf(false)
+    private var openLocationTrackerRequested by mutableStateOf(false)
     private var sideButtonPressCount by mutableIntStateOf(0)
     private var recorderSideButtonActive = false
 
@@ -71,6 +72,7 @@ class MainActivity : ComponentActivity() {
         ensureOverlayRunningThrottled()
         openPlannerRequested = intent?.getBooleanExtra(DailyPlannerNotifications.EXTRA_OPEN_PLANNER, false) == true
         openLearnRequested = intent?.getBooleanExtra(DailyPlannerNotifications.EXTRA_OPEN_LEARN, false) == true
+        openLocationTrackerRequested = intent?.getBooleanExtra(EXTRA_OPEN_LOCATION_TRACKER, false) == true
         handleLocationPermissionIntent(intent)
 
         // STEP 3: Enable edge-to-edge rendering.
@@ -86,6 +88,8 @@ class MainActivity : ComponentActivity() {
                     onPlannerLaunchHandled = { openPlannerRequested = false },
                     openLearnOnLaunch = openLearnRequested,
                     onLearnLaunchHandled = { openLearnRequested = false },
+                    openLocationTrackerOnLaunch = openLocationTrackerRequested,
+                    onLocationTrackerLaunchHandled = { openLocationTrackerRequested = false },
                     sideButtonPressCount = sideButtonPressCount,
                     onRecorderSideButtonActive = { active -> recorderSideButtonActive = active },
                 )
@@ -120,6 +124,8 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        const val EXTRA_OPEN_LOCATION_TRACKER = "extra_open_location_tracker"
+
         @Volatile
         private var crashRecorderInstalled = false
     }
@@ -132,6 +138,9 @@ class MainActivity : ComponentActivity() {
         }
         if (intent.getBooleanExtra(DailyPlannerNotifications.EXTRA_OPEN_LEARN, false)) {
             openLearnRequested = true
+        }
+        if (intent.getBooleanExtra(EXTRA_OPEN_LOCATION_TRACKER, false)) {
+            openLocationTrackerRequested = true
         }
         handleLocationPermissionIntent(intent)
     }
@@ -167,6 +176,8 @@ private fun AppContent(
     onPlannerLaunchHandled: () -> Unit,
     openLearnOnLaunch: Boolean,
     onLearnLaunchHandled: () -> Unit,
+    openLocationTrackerOnLaunch: Boolean,
+    onLocationTrackerLaunchHandled: () -> Unit,
     sideButtonPressCount: Int,
     onRecorderSideButtonActive: (Boolean) -> Unit,
 ) {
@@ -245,6 +256,8 @@ private fun AppContent(
             onPlannerLaunchHandled = onPlannerLaunchHandled,
             openLearnOnLaunch = openLearnOnLaunch,
             onLearnLaunchHandled = onLearnLaunchHandled,
+            openLocationTrackerOnLaunch = openLocationTrackerOnLaunch,
+            onLocationTrackerLaunchHandled = onLocationTrackerLaunchHandled,
             sideButtonPressCount = sideButtonPressCount,
             onRecorderSideButtonActive = onRecorderSideButtonActive,
         )

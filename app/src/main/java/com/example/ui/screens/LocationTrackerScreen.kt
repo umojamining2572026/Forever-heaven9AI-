@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.GpsFixed
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.MyLocation
+import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AlertDialog
@@ -81,7 +82,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.location.DolphinLocationTrackingService
 import com.example.location.LocationPoint
 import com.example.location.LocationTrailStore
+import com.example.overlay.DolphinOverlayService
+import com.example.overlay.DolphinPermissionsHelper
 import com.example.overlay.WhatsAppCallLocationHelper
+import kotlinx.coroutines.delay
 import com.example.ui.theme.Cyan400
 import com.example.ui.theme.Emerald400
 import com.example.ui.theme.Obsidian800
@@ -106,13 +110,27 @@ fun LocationTrackerScreen(
 
     val trail by LocationTrailStore.points.collectAsStateWithLifecycle()
     val isTracking by LocationTrailStore.isTracking.collectAsStateWithLifecycle()
+    val sessionExpiresAtMs by LocationTrailStore.sessionExpiresAtMs.collectAsStateWithLifecycle()
 
-    var satelliteMode by remember { mutableStateOf(LocationTrailStore.isSatelliteMode(context)) }
+    var mapMode by remember { mutableStateOf(LocationTrailStore.getMapMode(context)) }
+    val satelliteMode = mapMode == LocationTrailStore.MAP_MODE_SATELLITE
+    val offlineMode = mapMode == LocationTrailStore.MAP_MODE_OFFLINE
     var hasLocation by remember { mutableStateOf(WhatsAppCallLocationHelper.hasLocationPermission(context)) }
     var hasFineLocation by remember { mutableStateOf(WhatsAppCallLocationHelper.hasFineLocationPermission(context)) }
     var showClearConfirm by remember { mutableStateOf(false) }
     var pendingAutoStart by remember { mutableStateOf(false) }
+    var nowClockMs by remember { mutableStateOf(System.currentTimeMillis()) }
 
+    LaunchedEffect(isTracking, sessionExpiresAtMs) {
+        while (isTracking || sessionExpiresAtMs > System.currentTimeMillis()) {
+            nowClockMs = System.currentTimeMillis()
+            delay(20_000L)
+        }
+    }
+
+    val remainingMs = remember(sessionExpiresAtMs, nowClockMs) {
+        (sessionExpiresAtMs - nowClockMs).coerceAtLeast(0L)
+    }
     val totalDistanceMeters = remember(trail) { LocationTrailStore.computeTotalDistanceMeters(trail) }
     val latestPoint = trail.lastOrNull()
 
@@ -192,8 +210,12 @@ fun LocationTrackerScreen(
         ).show()
     }
 
-    val mapHtml = remember(trail.size, latestPoint?.timestampMs, satelliteMode) {
-        LocationTrailStore.buildTrailMapHtml(trail, satelliteMode)
+    val mapHtml = remember(trail.size, latestPoint?.timestampMs, mapMode) {
+        LocationTrailStore.buildTrailMapHtml(
+            trail = trail,
+            satellite = satelliteMode,
+            offlineOnly = offlineMode,
+        )
     }
 
     Scaffold(
@@ -231,7 +253,12 @@ fun LocationTrackerScreen(
                                     .background(if (isTracking) Emerald400 else GoldAccent),
                             )
                             Text(
-                                text = if (isTracking) "Iriko irakurikirana ubu" else "Yahagaze — fyonda Tangura",
+                                text = when {
+                                    isTracking && remainingMs > 0L ->
+                                        "12h Offline GPS · Hasigaye ${LocationTrailStore.formatRemainingDuration(remainingMs)}"
+                                    isTracking -> "Iriko irakurikirana ubu (Offline GPS)"
+                                    else -> "Yahagaze — fyonda Tangura (12h Offline)"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (isTracking) Emerald400 else GoldAccent,
                             )
@@ -300,56 +327,98 @@ fun LocationTrackerScreen(
                         modifier = Modifier.weight(1f),
                     )
                     TrailMetricCard(
-                        label = "GPS",
-                        value = when {
-                            hasFineLocation -> "Precision"
-                            hasLocation -> "Coarse"
-                            else -> "Off"
+                        label = "Igihe",
+                        value = if (isTracking && remainingMs > 0L) {
+                            LocationTrailStore.formatRemainingDuration(remainingMs)
+                        } else {
+                            "12h"
                         },
-                        accent = if (hasLocation) Cyan400 else Rose400,
+                        accent = if (isTracking) Cyan400 else GoldAccent,
                         modifier = Modifier.weight(1f),
                     )
                 }
             }
 
-            // 3. Primary Start / Stop Tracking Button
+            // 3. Primary Start / Stop 12h Offline Tracking Button + Floating Mini-Map Window Button
             item {
-                Button(
-                    onClick = {
-                        if (isTracking) {
-                            DolphinLocationTrackingService.stop(context)
-                            Toast.makeText(context, "Gukurikirana inzira vyahagaze.", Toast.LENGTH_SHORT).show()
-                        } else if (!hasLocation) {
-                            requestPermissionsAndStart()
-                        } else {
-                            val ok = DolphinLocationTrackingService.start(context)
-                            Toast.makeText(
-                                context,
-                                if (ok) "Dolphin yatangiye gukurikirana inzira yawe!" else "Ntivyashoboye gutangura GPS.",
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (isTracking) Color(0xFF9F1239) else GoldAccent,
-                        contentColor = if (isTracking) Color.White else Color(0xFF041336),
-                    ),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 52.dp)
-                        .testTag("toggle_location_tracking_button"),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(
-                        imageVector = if (isTracking) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
-                        contentDescription = null,
-                        modifier = Modifier.size(22.dp),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = if (isTracking) "Hagarika Gukurikirana" else "Tangura Gukurikirana Inzira Yanje",
-                        fontWeight = FontWeight.Bold,
-                    )
+                    Button(
+                        onClick = {
+                            if (isTracking) {
+                                DolphinLocationTrackingService.stop(context)
+                                Toast.makeText(context, "Gukurikirana inzira vyahagaze.", Toast.LENGTH_SHORT).show()
+                            } else if (!hasLocation) {
+                                requestPermissionsAndStart()
+                            } else {
+                                val ok = DolphinLocationTrackingService.start(context)
+                                Toast.makeText(
+                                    context,
+                                    if (ok) "Dolphin yatangiye (12h Offline GPS)!" else "Ntivyashoboye gutangura GPS.",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isTracking) Color(0xFF9F1239) else GoldAccent,
+                            contentColor = if (isTracking) Color.White else Color(0xFF041336),
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 52.dp)
+                            .testTag("toggle_location_tracking_button"),
+                    ) {
+                        Icon(
+                            imageVector = if (isTracking) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (isTracking) "Hagarika" else "Tangura (12h)",
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            if (!DolphinPermissionsHelper.canDrawOverlays(context)) {
+                                Toast.makeText(
+                                    context,
+                                    "Emera 'Display over other apps' kugira akadirisha ka Maps gakareremba.",
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                                DolphinPermissionsHelper.openOverlayPermissionSettings(context)
+                            } else {
+                                val ok = DolphinOverlayService.showFloatingTrailMapPopup(context)
+                                Toast.makeText(
+                                    context,
+                                    if (ok) "Akadirisha ka Dolphin GPS kafunguwe (Offline + Zoom)!" else "Ntivyashoboye gufungura akadirisha.",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Sapphire900,
+                            contentColor = Cyan400,
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .heightIn(min = 52.dp)
+                            .border(1.2.dp, Cyan400, RoundedCornerShape(14.dp))
+                            .testTag("open_floating_trail_map_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PictureInPictureAlt,
+                            contentDescription = "Fungura akadirisha ka Maps",
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Akadirisha", fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
                 }
             }
 
@@ -373,8 +442,13 @@ fun LocationTrackerScreen(
                     }
                     OutlinedButton(
                         onClick = {
-                            satelliteMode = !satelliteMode
-                            LocationTrailStore.setSatelliteMode(context, satelliteMode)
+                            val next = when (mapMode) {
+                                LocationTrailStore.MAP_MODE_OFFLINE -> LocationTrailStore.MAP_MODE_SATELLITE
+                                LocationTrailStore.MAP_MODE_SATELLITE -> LocationTrailStore.MAP_MODE_MAP
+                                else -> LocationTrailStore.MAP_MODE_OFFLINE
+                            }
+                            mapMode = next
+                            LocationTrailStore.setMapMode(context, next)
                         },
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
@@ -384,7 +458,15 @@ fun LocationTrackerScreen(
                     ) {
                         Icon(Icons.Rounded.Layers, contentDescription = null, tint = GoldAccent, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text(if (satelliteMode) "Map" else "Satellite", maxLines = 1, color = GoldAccent)
+                        Text(
+                            text = when (mapMode) {
+                                LocationTrailStore.MAP_MODE_OFFLINE -> "Offline"
+                                LocationTrailStore.MAP_MODE_SATELLITE -> "Satellite"
+                                else -> "Map"
+                            },
+                            maxLines = 1,
+                            color = GoldAccent,
+                        )
                     }
                     OutlinedButton(
                         onClick = {
@@ -412,7 +494,7 @@ fun LocationTrackerScreen(
                 }
             }
 
-            // 5. Privacy Note
+            // 5. Privacy & Offline Note
             item {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -420,7 +502,7 @@ fun LocationTrackerScreen(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        text = "Umutekano: Iyi nzira ibikwa kuri telefone yawe gusa (ntihabwa uwundi muntu). Itangura gusa iyo ufyinze 'Tangura' kandi ihagarara ako kanya ufyinze 'Hagarika'.",
+                        text = "Offline 12h: GPS irakora amasaha 12 ata internet ikoreshwa (satellites za telefone). Urahindura zoom na +, − canke intoki zibiri (pinch). Akadirisha kagaragara hejuru y'izindi apps. Inzira yawe ibikwa kuri telefone yawe gusa.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(10.dp),

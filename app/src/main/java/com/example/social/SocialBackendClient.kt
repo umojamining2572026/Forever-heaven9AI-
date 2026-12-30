@@ -1,7 +1,14 @@
 package com.example.social
 
 import com.example.ai.RenderBackendClient
+import com.example.ai.WebPhotoItem
 import org.json.JSONObject
+
+data class FacebookPhotosResult(
+    val connected: Boolean = false,
+    val photos: List<WebPhotoItem> = emptyList(),
+    val message: String = "",
+)
 
 data class FacebookPageStatus(
     val connected: Boolean = false,
@@ -89,6 +96,33 @@ class SocialBackendClient(
             shares = obj.optInt("shares"),
             views = obj.optInt("views"),
             recentPosts = posts,
+        )
+    }
+
+    suspend fun fetchFacebookPhotos(limit: Int = 2): Result<FacebookPhotosResult> = runCatching {
+        val safeLimit = limit.coerceIn(1, 10)
+        val raw = backendClient.getJson("/api/social/facebook/photos?limit=$safeLimit")
+        val obj = JSONObject(raw)
+        val arr = obj.optJSONArray("photos")
+        val photos = if (arr != null) {
+            (0 until arr.length()).mapNotNull { i ->
+                val p = arr.optJSONObject(i) ?: return@mapNotNull null
+                val imageUrl = p.optString("imageUrl").trim()
+                if (!imageUrl.startsWith("https://")) return@mapNotNull null
+                WebPhotoItem(
+                    title = p.optString("title").trim().ifBlank { "Facebook Page Photo" },
+                    imageUrl = imageUrl,
+                    pageUrl = p.optString("pageUrl").trim(),
+                    source = p.optString("source").trim().ifBlank { "Facebook Page" },
+                )
+            }
+        } else {
+            emptyList()
+        }
+        FacebookPhotosResult(
+            connected = obj.optBoolean("connected"),
+            photos = photos,
+            message = obj.optString("message").ifBlank { obj.optString("error") },
         )
     }
 

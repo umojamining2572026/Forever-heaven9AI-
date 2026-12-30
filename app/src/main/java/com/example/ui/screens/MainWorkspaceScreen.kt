@@ -133,6 +133,8 @@ fun MainWorkspaceScreen(
     onPlannerLaunchHandled: () -> Unit = {},
     openLearnOnLaunch: Boolean = false,
     onLearnLaunchHandled: () -> Unit = {},
+    openLocationTrackerOnLaunch: Boolean = false,
+    onLocationTrackerLaunchHandled: () -> Unit = {},
     sideButtonPressCount: Int = 0,
     onRecorderSideButtonActive: (Boolean) -> Unit = {},
 ) {
@@ -181,6 +183,13 @@ fun MainWorkspaceScreen(
             showHomeGrid = false
             activeTab = WorkspaceTab.LEARN
             onLearnLaunchHandled()
+        }
+    }
+
+    LaunchedEffect(openLocationTrackerOnLaunch) {
+        if (openLocationTrackerOnLaunch) {
+            showLocationTracker = true
+            onLocationTrackerLaunchHandled()
         }
     }
 

@@ -43,9 +43,10 @@ object DolphinNotificationStore {
     private const val MAX_ITEMS = 120
     private const val MAX_THREAD_TURNS_PER_CONTACT = 24
     private const val MAX_SAVED_CONTACTS = 60
-    private const val AUTO_REPLY_COOLDOWN_MS = 1_500L
+    private const val AUTO_REPLY_COOLDOWN_MS = 800L
+    private const val STALE_INFLIGHT_MS = 35_000L
     private const val SELF_REPLY_ECHO_WINDOW_MS = 35_000L
-    private const val DUPLICATE_INCOMING_WINDOW_MS = 15_000L
+    private const val DUPLICATE_INCOMING_WINDOW_MS = 6_000L
 
     private val _notifications = MutableStateFlow<List<CapturedNotification>>(emptyList())
     val notifications: StateFlow<List<CapturedNotification>> = _notifications.asStateFlow()
@@ -69,7 +70,7 @@ object DolphinNotificationStore {
     private val replyHandles = ConcurrentHashMap<String, ReplyActionHandle>()
     private val replyHandlesByContact = ConcurrentHashMap<String, ReplyActionHandle>()
     private val lastAutoReplyBySender = ConcurrentHashMap<String, Long>()
-    private val inFlightAutoReplyBySender = ConcurrentHashMap<String, Boolean>()
+    private val inFlightAutoReplyBySender = ConcurrentHashMap<String, Long>()
     private val pendingFollowUpBySender = ConcurrentHashMap<String, Boolean>()
     private val lastSentReplyByContact = ConcurrentHashMap<String, Pair<String, Long>>()
     private val lastIncomingByContact = ConcurrentHashMap<String, Pair<String, Long>>()
@@ -191,17 +192,40 @@ object DolphinNotificationStore {
         lastIncomingByContact.remove(contactKey(appKey, senderTitle))
     }
 
+    fun remainingCooldownMs(appKey: String, senderTitle: String): Long {
+        val key = contactKey(appKey, senderTitle)
+        val last = lastAutoReplyBySender[key] ?: return 0L
+        return (AUTO_REPLY_COOLDOWN_MS - (System.currentTimeMillis() - last)).coerceAtLeast(0L)
+    }
+
+    fun isAutoReplyInFlight(appKey: String, senderTitle: String): Boolean {
+        val key = contactKey(appKey, senderTitle)
+        val started = inFlightAutoReplyBySender[key] ?: return false
+        return (System.currentTimeMillis() - started) < STALE_INFLIGHT_MS
+    }
+
     fun tryBeginAutoReply(appKey: String, senderTitle: String): Boolean {
         val key = contactKey(appKey, senderTitle)
-        val last = lastAutoReplyBySender[key] ?: 0L
         val now = System.currentTimeMillis()
-        if (inFlightAutoReplyBySender.putIfAbsent(key, true) != null) {
-            // Mark follow-up so a newer message arriving during generation is NOT dropped
+        val existingStart = inFlightAutoReplyBySender[key]
+        if (existingStart != null) {
+            if (now - existingStart < STALE_INFLIGHT_MS) {
+                // Mark follow-up so a newer message arriving during generation is NOT dropped
+                pendingFollowUpBySender[key] = true
+                return false
+            }
+            // Recover automatically if a previous coroutine stalled/died during Doze
+            inFlightAutoReplyBySender.remove(key, existingStart)
+        }
+        val last = lastAutoReplyBySender[key] ?: 0L
+        if (now - last < AUTO_REPLY_COOLDOWN_MS) {
+            // Queue follow-up instead of silently dropping rapid back-to-back messages
             pendingFollowUpBySender[key] = true
             return false
         }
-        if (now - last < AUTO_REPLY_COOLDOWN_MS) {
-            inFlightAutoReplyBySender.remove(key)
+        val race = inFlightAutoReplyBySender.putIfAbsent(key, now)
+        if (race != null) {
+            pendingFollowUpBySender[key] = true
             return false
         }
         return true
@@ -529,6 +553,8 @@ object DolphinNotificationStore {
         refreshHandleCount()
         lastSentReplyByContact.clear()
         lastIncomingByContact.clear()
+        lastAutoReplyBySender.clear()
+        inFlightAutoReplyBySender.clear()
         pendingFollowUpBySender.clear()
         _notifications.value = emptyList()
         _lastIncomingSummary.value = ""

@@ -168,9 +168,9 @@ object DolphinAlwaysOnHelper {
 
         val started = DolphinPermissionsHelper.startAlwaysOnService(appContext)
         if (!started) {
-            // Retry sooner if Android temporarily blocked background foreground-service start
-            Log.w(TAG, "Foreground service start deferred — retrying watchdog soon")
-            scheduleWatchdog(appContext, 60_000L)
+            // Retry cleanly without aggressive wakeups if Android blocked background FGS start
+            Log.w(TAG, "Foreground service start deferred — retrying watchdog in 3 minutes")
+            scheduleWatchdog(appContext, 3L * 60L * 1000L)
         }
     }
 

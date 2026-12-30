@@ -14,6 +14,7 @@ import com.example.ai.ChatIntentDetector
 import com.example.ai.ForeverHeavenAgent
 import com.example.ai.GeneratedImageAspect
 import com.example.ai.NewsAndMediaClient
+import com.example.ai.PhoneAiAgentExecutor
 import com.example.ai.RenderBackendClient
 import com.example.ai.RichMediaPayload
 import com.example.ai.SimpleMathEvaluator
@@ -379,9 +380,10 @@ class WorkspaceViewModel(
         val text = rawPrompt.trim()
         if ((text.isEmpty() && attachmentUri == null) || _agentThinking.value) return
 
-        // Check Facebook photo share/profile upload BEFORE image generation so attached or requested photos go straight to Facebook
-        val isFbPhotoShare = SocialAppActionHelper.isFacebookPhotoShareCommand(text)
-        if (!isFbPhotoShare) {
+        // Check Facebook photo fetch vs share/profile upload BEFORE image generation
+        val isFbPhotosFetch = attachmentUri == null && PhoneAiAgentExecutor.isFacebookPhotosFetchCommand(text)
+        val isFbPhotoShare = !isFbPhotosFetch && SocialAppActionHelper.isFacebookPhotoShareCommand(text)
+        if (!isFbPhotoShare && !isFbPhotosFetch) {
             // Route natural-language image requests directly to image creation (e.g. "Nkorera ifoto mpagaze kumubumbe wisi")
             val autoImagePrompt = ChatIntentDetector.extractImageGenerationPrompt(
                 rawText = text,
@@ -421,26 +423,21 @@ class WorkspaceViewModel(
                 _activeConversationId.value = targetConvId
             }
 
-            val isFbNews = attachmentUri == null && !isFbPhotoShare &&
-                SocialAppActionHelper.isFacebookNewsCommand(text)
-            val contactAction = if (attachmentUri == null && !isFbPhotoShare && !isFbNews) {
-                SocialAppActionHelper.parseContactAction(text)
-            } else null
-            val isDownloadFirst = attachmentUri == null && !isFbPhotoShare && !isFbNews && contactAction == null &&
+            val isDownloadFirst = attachmentUri == null && !isFbPhotoShare && !isFbPhotosFetch &&
                 AppCommandLauncher.isDownloadOrVidmateCommand(text)
-            val isSettingsCmd = attachmentUri == null && !isFbPhotoShare && !isFbNews && contactAction == null && !isDownloadFirst &&
-                PhoneSettingsController.looksLikeSettingsCommand(text)
-            val musicQuery = if (attachmentUri == null && !isFbPhotoShare && !isFbNews && contactAction == null && !isDownloadFirst && !isSettingsCmd) {
+            val musicQuery = if (attachmentUri == null && !isFbPhotoShare && !isFbPhotosFetch && !isDownloadFirst &&
+                !PhoneAiAgentExecutor.isPhoneRelatedCommand(text)
+            ) {
                 PhoneMusicRepository.extractMusicQuery(text)
             } else null
-            val isPhoneCommand = attachmentUri == null && !isFbPhotoShare && !isFbNews && contactAction == null && musicQuery == null &&
-                (isDownloadFirst || isSettingsCmd || AppCommandLauncher.looksLikePhoneCommand(text))
-            val newsQuery = if (attachmentUri == null && !isFbPhotoShare && !isFbNews && contactAction == null && musicQuery == null && !isPhoneCommand) {
+            val isPhoneAgentTask = attachmentUri == null && !isFbPhotoShare && musicQuery == null &&
+                (isFbPhotosFetch || isDownloadFirst || PhoneAiAgentExecutor.isPhoneRelatedCommand(text))
+            val newsQuery = if (attachmentUri == null && !isFbPhotoShare && musicQuery == null && !isPhoneAgentTask) {
                 ChatIntentDetector.extractNewsQuery(text)
             } else null
 
             val online = isOnline.value
-            val handledLocally = isFbPhotoShare || isFbNews || contactAction != null || musicQuery != null || isPhoneCommand
+            val handledLocally = isFbPhotoShare || musicQuery != null || isPhoneAgentTask
             val msgStatus = if (online || handledLocally) "sent" else "queued_offline"
             val existingHistory = (activeMessages.value as? UiState.Success)?.data.orEmpty()
             val updateTitle = if (isNewConv || existingHistory.isEmpty()) displayPrompt.take(44) else null
@@ -474,56 +471,40 @@ class WorkspaceViewModel(
                 return@launch
             }
 
-            if (isFbNews) {
-                handleFacebookNewsCommand(targetConvId, online)
-                return@launch
-            }
-
-            if (contactAction != null) {
-                val res = SocialAppActionHelper.executeContactAction(appContext, contactAction)
-                if (res.needsContactsPermission) {
-                    pendingContactAction = contactAction
-                    _requestContactsPermissionEvent.value += 1
-                }
-                _bannerMessage.value = res.replyText.take(120)
-                repository.addAiMessage(
-                    conversationId = targetConvId,
-                    role = "assistant",
-                    text = res.replyText,
-                    status = "delivered",
-                    model = "Dolphin Call",
-                )
-                return@launch
-            }
-
-            if (isSettingsCmd) {
-                val settingsResult = PhoneSettingsController.tryExecute(appContext, text, appSettingsStore)
-                if (settingsResult != null) {
-                    _bannerMessage.value = settingsResult.replyText.take(120)
+            if (isPhoneAgentTask) {
+                _agentThinking.value = true
+                try {
+                    val agentResult = PhoneAiAgentExecutor.executePhoneGoal(
+                        context = appContext,
+                        rawPrompt = text,
+                        settingsStore = appSettingsStore,
+                        socialClient = socialClient,
+                        isOnline = online,
+                        language = appSettings.value.appLanguage,
+                    )
+                    if (agentResult.needsContactsPermission && agentResult.pendingContactAction != null) {
+                        pendingContactAction = agentResult.pendingContactAction
+                        _requestContactsPermissionEvent.value += 1
+                    }
+                    _bannerMessage.value = agentResult.replyText.take(120)
+                    val codeBlocks = if (agentResult.returnedPhotos.isNotEmpty()) {
+                        listOf(RichMediaPayload(images = agentResult.returnedPhotos).toCodeBlockMap())
+                    } else {
+                        emptyList()
+                    }
                     repository.addAiMessage(
                         conversationId = targetConvId,
                         role = "assistant",
-                        text = settingsResult.replyText,
+                        text = agentResult.replyText,
                         status = "delivered",
-                        model = "Dolphin Settings",
+                        model = "Dolphin AI Agent (${agentResult.plan.overallStatus.displayLabel})",
+                        toolCalls = agentResult.toolCalls,
+                        codeBlocks = codeBlocks,
                     )
-                    return@launch
+                } finally {
+                    _agentThinking.value = false
                 }
-            }
-
-            if (isDownloadFirst || (attachmentUri == null && musicQuery == null && isPhoneCommand)) {
-                val cmdResult = AppCommandLauncher.tryExecutePhoneCommand(appContext, text)
-                if (cmdResult != null) {
-                    _bannerMessage.value = cmdResult.replyText.take(120)
-                    repository.addAiMessage(
-                        conversationId = targetConvId,
-                        role = "assistant",
-                        text = cmdResult.replyText,
-                        status = "delivered",
-                        model = "Dolphin Phone",
-                    )
-                    return@launch
-                }
+                return@launch
             }
 
             if (musicQuery != null) {
