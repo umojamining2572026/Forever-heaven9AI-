@@ -101,8 +101,10 @@ class DolphinOverlayService : Service() {
 
     private var lastMessageText: String = "Mwaramutse! Ntegeka ico ushaka hano canke fyonda akadirisha k'ijwi."
     private var lastActionUrl: String = ""
+    private var lastActionLabel: String = "Soma Inkuru"
     private var pendingUnlockPopupMessage: String? = null
     private var pendingUnlockActionUrl: String = ""
+    private var pendingUnlockActionLabel: String = "Soma Inkuru"
     private var screenReceiverRegistered = false
     private var stoppedByUser = false
     private var heartbeatStarted = false
@@ -119,8 +121,10 @@ class DolphinOverlayService : Service() {
                         if (!pending.isNullOrBlank()) {
                             lastMessageText = pending
                             lastActionUrl = pendingUnlockActionUrl
+                            lastActionLabel = pendingUnlockActionLabel
                             pendingUnlockPopupMessage = null
                             pendingUnlockActionUrl = ""
+                            pendingUnlockActionLabel = "Soma Inkuru"
                             showPopupCard()
                         }
                     }
@@ -621,6 +625,7 @@ class DolphinOverlayService : Service() {
             val effectiveBriefing = refreshedBriefing.ifBlank { allSocialBriefing }
             var newsBlock = ""
             var actionUrl = ""
+            var actionLabel = "Soma Inkuru"
             if (includeWifiNews && settings.autoWifiNewsBriefingEnabled) {
                 val newsQuery = when (lang) {
                     "en" -> "Burundi Africa world news today"
@@ -640,8 +645,11 @@ class DolphinOverlayService : Service() {
                             }
                         }.trim()
                     } else ""
-                actionUrl = topArticles.firstOrNull()?.url?.takeIf { it.startsWith("http") }
-                    ?: newsRes?.media?.videoSearchUrl.orEmpty()
+                if (newsRes != null) {
+                    val (resolvedUrl, resolvedLabel) = NewsAndMediaClient.resolvePrimaryAction(newsRes.media)
+                    actionUrl = resolvedUrl
+                    if (resolvedLabel.isNotBlank()) actionLabel = resolvedLabel
+                }
             }
 
             if (effectiveBriefing == allSocialBriefing && newsBlock.isBlank()) {
@@ -680,10 +688,12 @@ class DolphinOverlayService : Service() {
             if (isDeviceLocked()) {
                 pendingUnlockPopupMessage = finalMessage
                 pendingUnlockActionUrl = actionUrl
+                pendingUnlockActionLabel = actionLabel
             } else if (Settings.canDrawOverlays(this@DolphinOverlayService) && settings.proactiveOverlayEnabled) {
                 ensureBubbles()
                 lastMessageText = finalMessage
                 lastActionUrl = actionUrl
+                lastActionLabel = actionLabel
                 showPopupCard()
             }
         }
@@ -1106,7 +1116,7 @@ class DolphinOverlayService : Service() {
 
         // Dynamic action button
         val actionBtn = Button(this).apply {
-            text = "Reba Video / Soma"
+            text = lastActionLabel
             setTextColor(Color.parseColor("#F0F6FF"))
             textSize = 12f
             isAllCaps = false
@@ -1218,10 +1228,17 @@ class DolphinOverlayService : Service() {
         }
     }
 
-    private fun updateBubbleReply(text: String, actionUrl: String = "", speak: Boolean = false) {
+    private fun updateBubbleReply(
+        text: String,
+        actionUrl: String = "",
+        speak: Boolean = false,
+        actionLabel: String = "Soma Inkuru",
+    ) {
         lastMessageText = text
         lastActionUrl = actionUrl
+        lastActionLabel = actionLabel
         messageTextView?.text = text
+        actionBtnView?.text = actionLabel
         actionBtnView?.visibility = if (actionUrl.isNotBlank()) View.VISIBLE else View.GONE
         if (speak) speakShort(text)
     }
@@ -1256,13 +1273,24 @@ class DolphinOverlayService : Service() {
             }
             return
         }
+        // Capture real previous context BEFORE replacing message text with the loading status!
+        val rawPrev = lastMessageText.trim()
+        val previousContext = if (
+            rawPrev.startsWith("Ndiriko ndabikora") ||
+            rawPrev.startsWith("Ndiriko ndagukorera") ||
+            rawPrev.startsWith("Mwaramutse! Ntegeka") ||
+            rawPrev.startsWith("Ikosa:")
+        ) {
+            ""
+        } else {
+            rawPrev
+        }
         if (!silentVoice) {
             sendBtnView?.isEnabled = false
             replyInputView?.setText("")
             hideKeyboard(replyInputView)
             if (!speakResult) updateBubbleReply("Ndiriko ndabikora...")
         }
-        val previousContext = lastMessageText
 
         serviceScope.launch {
             try {
@@ -1324,45 +1352,54 @@ class DolphinOverlayService : Service() {
                     return@launch
                 }
 
-                // 7. Live News with summary + Video/Article button
+                // 7. Live News / Stories with exact matched article URL first (never unrelated YouTube search!)
                 val newsQuery = ChatIntentDetector.extractNewsQuery(prompt)
                 if (newsQuery != null) {
                     val newsRes = newsClient.fetchNewsWithMedia(
                         query = newsQuery,
                         preferredLanguage = settingsStore.current().appLanguage,
                     )
-                    val firstUrl = newsRes.media.videoSearchUrl
-                        .ifBlank { newsRes.media.articles.firstOrNull()?.url.orEmpty() }
+                    val (actionUrl, actionLabel) = NewsAndMediaClient.resolvePrimaryAction(newsRes.media)
+                    val cleanSummary = newsRes.summary.trim().let { full ->
+                        if (full.length <= 700) full
+                        else full.substring(0, 700).substringBeforeLast('\n').ifBlank { full.take(700) }
+                    }
                     if (!silentVoice) {
                         updateBubbleReply(
-                            ChatIntentDetector.sanitizeHumanReply(newsRes.summary).take(600),
-                            firstUrl,
+                            text = cleanSummary,
+                            actionUrl = actionUrl,
                             speak = speakResult,
+                            actionLabel = actionLabel.ifBlank { "Soma Inkuru" },
                         )
                     }
                     return@launch
                 }
 
-                // 8. Fast natural-language chat reply (never discloses being AI/bot)
-                // If spoken via silent voice and no phone action matched, answer without echoing spoken text.
+                // 8. Direct assistant answer for the owner inside the floating bubble
                 val settings = settingsStore.current()
-                val langName = when (settings.appLanguage.lowercase(Locale.ROOT)) {
-                    "fr" -> "French"
-                    "en" -> "English"
-                    "sw" -> "Swahili"
-                    else -> "Kirundi"
+                val langDirective = when (settings.appLanguage.lowercase(Locale.ROOT)) {
+                    "fr" -> "French (unless the user explicitly wrote in another language, then match their language)"
+                    "en" -> "English (unless the user explicitly wrote in another language, then match their language)"
+                    "sw" -> "Swahili (unless the user explicitly wrote in another language, then match their language)"
+                    "auto" -> "the exact same language the user just wrote in (default to Kirundi if unclear)"
+                    else -> "natural Kirundi (unless the user explicitly wrote in another language, then match their language)"
                 }
-                val memoryContext = DolphinMemoryStore.buildContextPrompt(this@DolphinOverlayService)
+                val memoryContext = DolphinMemoryStore.buildContextPrompt(this@DolphinOverlayService, prompt)
                 val raw = backendClient.postJson(
                     endpointPath = RenderBackendClient.CHAT_ENDPOINT,
                     payload = JSONObject().apply {
                         put("prompt", prompt)
                         put("model", settings.defaultAiModelId)
-                        put("isAutoReply", true)
+                        put("isAutoReply", false)
                         put(
                             "systemPrompt",
                             buildString {
-                                append("You are replying directly and warmly for Delphine. NEVER say you are an AI, bot, or language model. Reply briefly and helpfully in $langName. Previous context: ${previousContext.take(240)}")
+                                append("You are Dolphin, Delphine's intelligent, accurate, and warm personal assistant inside a compact floating bubble. ")
+                                append("Answer the user's actual question directly, accurately, and concisely in $langDirective. ")
+                                append("Do NOT fabricate news, facts, or stories. If the user asks about a current event you cannot verify, say so honestly.")
+                                if (previousContext.isNotBlank()) {
+                                    append("\nRecent bubble message (use ONLY if relevant to the new question): ${previousContext.take(220)}")
+                                }
                                 if (memoryContext.isNotBlank()) {
                                     append("\n")
                                     append(memoryContext.take(600))
@@ -1371,9 +1408,8 @@ class DolphinOverlayService : Service() {
                         )
                     },
                 )
-                val reply = ChatIntentDetector.sanitizeHumanReply(
-                    RenderBackendClient.extractTextFromResponse(raw).ifBlank { "Vyakiriwe." }
-                )
+                val reply = RenderBackendClient.extractTextFromResponse(raw).trim()
+                    .ifBlank { "Sinashoboye kuronka igisubizo ubu. Subira ugerageze." }
                 if (!silentVoice) {
                     DolphinMemoryStore.recordConversationMemory(
                         context = this@DolphinOverlayService,

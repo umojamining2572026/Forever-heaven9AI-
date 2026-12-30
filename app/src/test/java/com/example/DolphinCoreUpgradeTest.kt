@@ -640,4 +640,77 @@ class DolphinCoreUpgradeTest {
         assertEquals(AgentTaskStatus.REQUIRES_AUTHORIZATION, result.report.overallStatus)
         assertTrue(result.replyText.contains("⏸"))
     }
+
+    @Test
+    fun `news query extraction strips kirundi noise and routes biographies away from rss`() {
+        assertEquals("Gaza", com.example.ai.ChatIntentDetector.extractNewsQuery("Mbwira amakuru ajanye na Gaza"))
+        assertEquals("Messi", com.example.ai.ChatIntentDetector.extractNewsQuery("Ndagusaba umbwire inkuru ya Messi"))
+        assertNull(com.example.ai.ChatIntentDetector.extractNewsQuery("Amakuru yawe"))
+        assertNull(com.example.ai.ChatIntentDetector.extractNewsQuery("Inkuru y'ubuzima bwa Nelson Mandela"))
+
+        // Visual query must NOT corrupt words starting with y + vowel
+        val ytQuery = com.example.ai.ChatIntentDetector.extractVisualSearchQuery("Sobanura YouTube")
+        assertTrue(ytQuery?.contains("YouTube", ignoreCase = true) == true)
+        val yaoundeQuery = com.example.ai.ChatIntentDetector.extractVisualSearchQuery("Mbwira kuri Yaounde")
+        assertTrue(yaoundeQuery?.contains("Yaounde", ignoreCase = true) == true)
+    }
+
+    @Test
+    fun `news photo relevance filter rejects junk and unrelated wikipedia thumbnails`() {
+        assertTrue(
+            com.example.ai.NewsAndMediaClient.isRelevantPhoto(
+                query = "Lionel Messi",
+                candidateTitle = "Lionel Messi",
+                imageUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/b/b4/Lionel-Messi-Argentina-2022.jpg/640px-Lionel-Messi-Argentina-2022.jpg",
+            )
+        )
+        // Unrelated page title must be rejected
+        assertFalse(
+            com.example.ai.NewsAndMediaClient.isRelevantPhoto(
+                query = "Lionel Messi",
+                candidateTitle = "Saint-Denis commune",
+                imageUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/1/12/Saint-Denis.jpg/640px-Saint-Denis.jpg",
+            )
+        )
+        // SVG logos, flags, and locator maps must be rejected even if title matches
+        assertFalse(
+            com.example.ai.NewsAndMediaClient.isRelevantPhoto(
+                query = "Burundi",
+                candidateTitle = "Flag of Burundi",
+                imageUrl = "https://upload.wikimedia.org/wikipedia/commons/5/50/Flag_of_Burundi.svg",
+            )
+        )
+        assertFalse(
+            com.example.ai.NewsAndMediaClient.isRelevantPhoto(
+                query = "Burundi",
+                candidateTitle = "Burundi location map",
+                imageUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/a/a1/Burundi_location_map.png/640px-Burundi_location_map.png",
+            )
+        )
+    }
+
+    @Test
+    fun `bubble primary action prefers matched article url over generic youtube search`() {
+        val withArticle = com.example.ai.RichMediaPayload(
+            articles = listOf(
+                com.example.ai.NewsArticleItem(
+                    title = "Gaza ceasefire talks update",
+                    source = "BBC World",
+                    url = "https://www.bbc.com/news/world-middle-east-123456",
+                )
+            ),
+            videoSearchUrl = "https://www.youtube.com/results?search_query=Gaza+news",
+        )
+        val (url1, label1) = com.example.ai.NewsAndMediaClient.resolvePrimaryAction(withArticle)
+        assertEquals("https://www.bbc.com/news/world-middle-east-123456", url1)
+        assertEquals("Soma Inkuru", label1)
+
+        val videoOnly = com.example.ai.RichMediaPayload(
+            articles = emptyList(),
+            videoSearchUrl = "https://www.youtube.com/results?search_query=Gaza",
+        )
+        val (url2, label2) = com.example.ai.NewsAndMediaClient.resolvePrimaryAction(videoOnly)
+        assertEquals("https://www.youtube.com/results?search_query=Gaza", url2)
+        assertEquals("Reba kuri YouTube", label2)
+    }
 }

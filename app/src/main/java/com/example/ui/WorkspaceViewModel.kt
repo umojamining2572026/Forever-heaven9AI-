@@ -889,8 +889,15 @@ class WorkspaceViewModel(
                     autoModelRouting = settingsSnap.autoModelRouting,
                     streamingEnabled = settingsSnap.streamingEnabled,
                 )
-                val photos = if (result.webImages.size >= 3) {
-                    result.webImages.take(4)
+                val filteredResultImages = if (visualQuery != null) {
+                    result.webImages.filter {
+                        NewsAndMediaClient.isRelevantPhoto(visualQuery, it.title, it.imageUrl)
+                    }
+                } else {
+                    result.webImages
+                }
+                val photos = if (filteredResultImages.size >= 3) {
+                    filteredResultImages.take(4)
                 } else if (visualQuery != null) {
                     val fetched = runCatching {
                         newsMediaClient.fetchRelatedPhotos(
@@ -899,9 +906,9 @@ class WorkspaceViewModel(
                             limit = 4,
                         )
                     }.getOrDefault(emptyList())
-                    (result.webImages + fetched).distinctBy { it.imageUrl }.take(4)
+                    (filteredResultImages + fetched).distinctBy { it.imageUrl }.take(4)
                 } else {
-                    result.webImages
+                    filteredResultImages
                 }
                 val mergedBlocks = if (photos.isNotEmpty()) {
                     val mediaBlock = RichMediaPayload(images = photos).toCodeBlockMap()

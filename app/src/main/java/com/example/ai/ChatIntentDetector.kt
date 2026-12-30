@@ -25,11 +25,11 @@ object ChatIntentDetector {
     )
 
     private val NEWS_TRIGGER_REGEX = Regex(
-        """(?i)\b(amakuru\s+agezweho|amakuru\s+mashya|amakuru\s+ya\s+none|amakuru\s+y'uyu\s+munsi|amakuru\s+yuyu\s+munsi|amakuru\s+y'ejo|amakuru\s+mu|amakuru\s+kuri|amakuru\s+yo|amakuru|latest\s+news|breaking\s+news|today'?s?\s+news|world\s+news|news\s+about|news\s+in|actualit[eé]s?|nouvelles\s+du\s+jour|derni[eè]res\s+nouvelles|habari\s+mpya|habari\s+za\s+leo|habari)\b"""
+        """(?i)\b(amakuru\s+agezweho|amakuru\s+mashya|amakuru\s+ya\s+none|amakuru\s+y'uyu\s+munsi|amakuru\s+yuyu\s+munsi|amakuru\s+y'ejo|amakuru\s+mu|amakuru\s+kuri|amakuru\s+yo|amakuru|inkuru\s+nshya|inkuru\s+ishasha|inkuru\s+zagezweho|inkuru\s+z'uyu\s+munsi|inkuru\s+ya|inkuru\s+kuri|inkuru\s+mu|latest\s+news|breaking\s+news|today'?s?\s+news|world\s+news|news\s+about|news\s+in|actualit[eé]s?|nouvelles\s+du\s+jour|derni[eè]res\s+nouvelles|habari\s+mpya|habari\s+za\s+leo|habari)\b"""
     )
 
     private val NEWS_NOISE_REGEX = Regex(
-        """(?i)\b(mbwira|nyereka|nsangira|nzana|zanira|duhe|ndasaba|show\s+me|tell\s+me|give\s+me|fetch|search|find|donne[- ]moi|montre[- ]moi|amakuru\s+agezweho|amakuru\s+mashya|amakuru\s+ya\s+none|amakuru\s+y'uyu\s+munsi|amakuru\s+yuyu\s+munsi|amakuru|latest\s+news|breaking\s+news|today'?s?\s+news|world\s+news|news|actualit[eé]s?|derni[eè]res\s+nouvelles|habari\s+mpya|habari\s+za\s+leo|habari|arikumwe|hamwe|n'?amafoto|namafoto|n'?amavideo|namavideo|nama\s+video|na\s+foto|yayo|ya|yo|y'|kuri|mu|muri|uyu\s+munsi|none|please|about|on|in|for|the|of|sur|du|de|des|la|le|les|et|with|photos?|videos?)\b"""
+        """(?i)\b(ndagusaba|mbwira|umbwire|mbwire|nyereka|nsangira|nzana|zanira|unzanire|nzanire|mpere|duhe|ndasaba|nshaka|ndabe|urabe|ndabire|kuraba|show\s+me|tell\s+me|give\s+me|fetch|search|find|donne[- ]moi|montre[- ]moi|amakuru\s+agezweho|amakuru\s+mashya|amakuru\s+ya\s+none|amakuru\s+y'uyu\s+munsi|amakuru\s+yuyu\s+munsi|amakuru|inkuru\s+nshya|inkuru\s+ishasha|inkuru\s+zagezweho|inkuru\s+z'uyu\s+munsi|inkuru|latest\s+news|breaking\s+news|today'?s?\s+news|world\s+news|news|actualit[eé]s?|derni[eè]res\s+nouvelles|habari\s+mpya|habari\s+za\s+leo|habari|arikumwe|hamwe|n'?amafoto|namafoto|n'?amavideo|namavideo|nama\s+video|na\s+foto|amafoto|ifoto|ajanye|ijanye|bijanye|vyerekeye|ibyerekeye|vyabaye|biriho|agezweho|mashya|yayo|ya|yo|y'|za|z'|rya|rwa|vya|vy'|bw'|by'|kwa|kuri|mu|muri|uyu\s+munsi|none|ubu|ejo|canke|please|about|on|in|for|the|of|sur|du|de|des|la|le|les|et|with|photos?|videos?|na|no|ku|ko|ngo)\b"""
     )
 
     private val GREETING_OR_SKIP_WORDS = setOf(
@@ -134,14 +134,21 @@ object ChatIntentDetector {
         if (low.startsWith("amakuru yawe") || low.startsWith("amakuru yanyu")) {
             return null
         }
+        // Historical / biography / general story queries like "inkuru y'ubuzima bwa Nelson Mandela" belong to AI chat + visual search, not breaking RSS news
+        val isHistoryOrBio = listOf("amateka", "ubuzima bwa", "history of", "biography", "histoire de", "biographie", "historia ya", "maisha ya")
+            .any { low.contains(it) }
+        if (isHistoryOrBio && !low.contains("amakuru") && !low.contains("news") && !low.contains("actualit")) {
+            return null
+        }
         if (!NEWS_TRIGGER_REGEX.containsMatchIn(text)) return null
 
         val stripped = NEWS_NOISE_REGEX.replace(text, " ")
             .replace(Regex("""[?!.,:;]+"""), " ")
+            .replace(Regex("""\b[a-zA-Z]{1,2}\b"""), " ")
             .replace(Regex("""\s+"""), " ")
             .trim()
 
-        return if (stripped.length >= 3) stripped else "Burundi Africa world news"
+        return if (stripped.length >= 3) normalizeVisualTopic(stripped) else "Burundi Africa world news"
     }
 
     /**
@@ -168,10 +175,10 @@ object ChatIntentDetector {
         // Clean common question, history, and story prefixes across Kirundi, English, French, Swahili
         val cleaned = text
             .replace(
-                Regex("""(?i)\b(ni\s+iki|niki|mbwira|sobanura|nsobanurira|nyereka|impa|mpa|umpa|nzana|zanira|duhe|nshaka|ni\s+ande|ni\s+hehe|amateka|inkuru|ubuzima|ibyerekeye|ijanye|ajanye|namafoto|n'?amafoto|amafoto|ifoto|ishiramo|ushiramwo|hamwe|arikumwe|what\s+is|who\s+is|where\s+is|tell\s+me\s+about|explain|show\s+me|give\s+me|history\s+of|story\s+of|biography\s+of|with\s+photos?|with\s+images?|c'est\s+quoi|qui\s+est|parle[- ]moi\s+de|explique|histoire\s+de|histoire\s+d'|vie\s+de|biographie\s+de|avec\s+photos?|ni\s+nini|nieleze|eleza|historia\s+ya|hadithi\s+ya|maisha\s+ya|kuhusu|about|kuri|ibijyanye\s+na|iby'|ibya|vy'|vya|y'|bwa|bya|wa|w'|ya|yo|yu|la|le|les|de|du|des)\b"""),
+                Regex("""(?i)\b(ni\s+iki|niki|ndagusaba|mbwira|umbwire|mbwire|sobanura|nsobanurira|nyereka|impa|mpa|umpa|nzana|zanira|unzanire|nzanire|duhe|nshaka|ndabe|urabe|kuraba|ni\s+ande|ni\s+hehe|amateka|inkuru|ubuzima|ibyerekeye|vyerekeye|ijanye|ajanye|bijanye|namafoto|n'?amafoto|amafoto|ifoto|ishiramo|ushiramwo|hamwe|arikumwe|what\s+is|who\s+is|where\s+is|tell\s+me\s+about|explain|show\s+me|give\s+me|history\s+of|story\s+of|biography\s+of|with\s+photos?|with\s+images?|c'est\s+quoi|qui\s+est|parle[- ]moi\s+de|explique|histoire\s+de|histoire\s+d'|vie\s+de|biographie\s+de|avec\s+photos?|ni\s+nini|nieleze|eleza|historia\s+ya|hadithi\s+ya|maisha\s+ya|kuhusu|about|kuri|ibijyanye\s+na|iby'|ibya|vy'|vya|y'|bw'|by'|bwa|bya|rya|rwa|wa|w'|ya|yo|yu|za|z'|ku|mu|muri|na|no|ngo|ko|kuko|ubu|none|ejo|canke|ariko|gusa|la|le|les|de|du|des|et|the|for|and|from)\b"""),
                 " "
             )
-            .replace(Regex("""(?i)\by(?=[aeiou][a-z]{3,})"""), "")
+            .replace(Regex("""(?i)\by(?=(?:ubuzima|amateka|umubumbe|isi|ukwezi|izuba|inyenyeri|ikiyaga|afrika|afurika|amerika|iburundi|irwanda)\b)"""), "")
             .replace(Regex("""[?!.,;:"'()]+"""), " ")
             .replace(Regex("""\s+"""), " ")
             .trim()

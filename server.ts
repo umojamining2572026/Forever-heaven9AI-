@@ -187,27 +187,72 @@ interface NewsArticle {
   videoUrl: string;
 }
 
+const PHOTO_STOPWORDS = new Set([
+  "news", "today", "latest", "actualites", "actualite", "aujourd", "habari", "amakuru", "inkuru",
+  "world", "the", "and", "for", "from", "with", "about", "that", "this", "what", "who",
+  "des", "les", "une", "sur", "dans", "pour", "avec", "par", "qui", "que",
+  "kuri", "muri", "hamwe", "vya", "rya", "rwa", "photo", "photos", "image", "images", "amafoto", "ifoto", "video",
+]);
+
+const JUNK_IMAGE_PATTERNS = [
+  ".svg", "commons-logo", "wikimedia-logo", "wiki-logo", "wikinews", "disambig",
+  "question_book", "coat_of_arms", "coat of arms", "emblem", "seal_of", "signature",
+  "flag_of", "flag of", "drapeau", "pictogram", "icon", "logo", "placeholder",
+  "blank", "1x1", "pixel", "sprite", "avatar", "chart", "graph", "diagram",
+  "location_map", "locator_map", "relief_map", "blank_map",
+];
+
+function extractTopicTokens(rawQuery: string): string[] {
+  return String(rawQuery || "")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 3 && !PHOTO_STOPWORDS.has(t));
+}
+
+function isRelevantServerPhoto(query: string, title: string, imageUrl: string): boolean {
+  const cleanUrl = String(imageUrl || "").trim();
+  if (!cleanUrl.startsWith("https://")) return false;
+  const combined = `${title} ${cleanUrl}`.toLowerCase();
+  if (JUNK_IMAGE_PATTERNS.some((pat) => combined.includes(pat))) return false;
+  const tokens = extractTopicTokens(query);
+  if (tokens.length === 0) return true;
+  const lowTitle = String(title || "").toLowerCase();
+  return tokens.some((tok) => new RegExp(`\\b${tok.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`).test(lowTitle));
+}
+
 async function queryWikiPhotos(host: string, query: string, limit = 4): Promise<WebPhoto[]> {
   try {
-    const url = `https://${host}/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(query)}&gsrlimit=${limit}&prop=pageimages|info&inprop=url&piprop=thumbnail&pithumbsize=720&format=json&origin=*`;
+    const searchLimit = Math.min(12, Math.max(6, limit * 3));
+    const url = `https://${host}/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(query)}&gsrlimit=${searchLimit}&prop=pageimages|info&inprop=url&piprop=thumbnail&pithumbsize=720&format=json&origin=*`;
     const r = await fetchWithTimeout(url, 4500);
     if (!r.ok) return [];
     const data = (await r.json()) as any;
     const pages = data?.query?.pages;
     if (!pages || typeof pages !== "object") return [];
-    const out: WebPhoto[] = [];
+    const tokens = extractTopicTokens(query);
+    const out: Array<{ score: number; photo: WebPhoto }> = [];
     for (const key of Object.keys(pages)) {
       const p = pages[key];
       const src = String(p?.thumbnail?.source || "").trim();
-      if (!src.startsWith("https://")) continue;
+      const title = String(p?.title || "").trim();
+      if (!isRelevantServerPhoto(query, title, src)) continue;
+      const lowTitle = title.toLowerCase();
+      const hits = tokens.filter((t) => lowTitle.includes(t)).length;
+      const exactBonus = lowTitle === query.trim().toLowerCase() ? 5 : 0;
       out.push({
-        title: String(p?.title || "").trim(),
-        imageUrl: src,
-        pageUrl: String(p?.fullurl || "").trim(),
-        source: "Wikipedia",
+        score: hits * 10 + exactBonus,
+        photo: {
+          title,
+          imageUrl: src,
+          pageUrl: String(p?.fullurl || "").trim(),
+          source: "Wikipedia",
+        },
       });
     }
-    return out.slice(0, limit);
+    return out
+      .sort((a, b) => b.score - a.score)
+      .map((entry) => entry.photo)
+      .slice(0, limit);
   } catch {
     return [];
   }
@@ -239,7 +284,8 @@ async function fetchNewsArticlesWithMedia(query: string, language = "rn"): Promi
       const linkRegex = /<link>([\s\S]*?)<\/link>/;
       const pubDateRegex = /<pubDate>([\s\S]*?)<\/pubDate>/;
       const sourceRegex = /<source[^>]*>([\s\S]*?)<\/source>/;
-      const imgRegex = /(?:url|src)=["'](https:\/\/[^"']+\.(?:jpg|jpeg|png|webp)[^"']*)["']/i;
+      const mediaImgRegex = /<(?:media:thumbnail|media:content|enclosure)[^>]*url=["'](https:\/\/[^"']+)["']/gi;
+      const imgRegex = /src=["'](https:\/\/[^"']+\.(?:jpg|jpeg|png|webp)[^"']*)["']/i;
       let match: RegExpExecArray | null;
       while ((match = itemRegex.exec(xml)) !== null && articles.length < 6) {
         const block = match[1];
@@ -248,7 +294,22 @@ async function fetchNewsArticlesWithMedia(query: string, language = "rn"): Promi
         const url = decodeXml(linkRegex.exec(block)?.[1] || "").trim();
         const publishedAt = decodeXml(pubDateRegex.exec(block)?.[1] || "").trim().slice(0, 22);
         const source = decodeXml(sourceRegex.exec(block)?.[1] || "").trim();
-        const imageUrl = (imgRegex.exec(block)?.[1] || "").trim();
+        let imageUrl = "";
+        let imgMatch: RegExpExecArray | null;
+        mediaImgRegex.lastIndex = 0;
+        while ((imgMatch = mediaImgRegex.exec(block)) !== null) {
+          const candidate = decodeXml(imgMatch[1] || "").trim();
+          if (candidate.startsWith("https://") && !candidate.toLowerCase().includes(".svg")) {
+            imageUrl = candidate;
+            break;
+          }
+        }
+        if (!imageUrl) {
+          const fallbackImg = decodeXml(imgRegex.exec(block)?.[1] || "").trim();
+          if (fallbackImg.startsWith("https://") && !fallbackImg.toLowerCase().includes(".svg")) {
+            imageUrl = fallbackImg;
+          }
+        }
         articles.push({
           title,
           source,
@@ -263,18 +324,7 @@ async function fetchNewsArticlesWithMedia(query: string, language = "rn"): Promi
     console.warn("Google News RSS fetch failed:", err);
   }
 
-  // Enrich top 4 articles missing thumbnails with real Wikipedia images in parallel
-  await Promise.all(
-    articles.slice(0, 4).map(async (art) => {
-      if (art.imageUrl.startsWith("https://")) return;
-      const topic = (art.title.split(" - ")[0] || art.title).slice(0, 75);
-      const thumbs = await fetchRelatedPhotos(topic, language, 1);
-      if (thumbs[0]?.imageUrl) {
-        art.imageUrl = thumbs[0].imageUrl;
-      }
-    })
-  );
-
+  // Only fetch strictly topic-relevant photos (never blind Wikipedia guesses on full news headlines!)
   const topicPhotos = await fetchRelatedPhotos(clean, language, 4);
   const articlePhotos: WebPhoto[] = articles
     .filter((a) => a.imageUrl.startsWith("https://"))
