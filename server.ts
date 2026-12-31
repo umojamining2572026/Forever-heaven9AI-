@@ -817,8 +817,8 @@ app.post("/api/chat", async (req: Request, res: Response) => {
           systemInstruction: { parts: [{ text: String(systemPrompt || DEFAULT_SYSTEM_PROMPT) }] },
           contents,
           generationConfig: {
-            maxOutputTokens: fastTokens,
-            temperature: 0.7,
+            maxOutputTokens: isAutoReply ? 140 : fastTokens,
+            temperature: isAutoReply ? 0.35 : 0.7,
           },
         },
         false,
@@ -920,8 +920,8 @@ app.post("/api/chat/stream", async (req: Request, res: Response) => {
         systemInstruction: { parts: [{ text: String(systemPrompt || DEFAULT_SYSTEM_PROMPT) }] },
         contents,
         generationConfig: {
-          maxOutputTokens: reasoningMode ? 2048 : 900,
-          temperature: 0.7,
+          maxOutputTokens: isAutoReply ? 140 : (reasoningMode ? 2048 : 900),
+          temperature: isAutoReply ? 0.35 : 0.7,
         },
       }),
       signal: controller.signal,

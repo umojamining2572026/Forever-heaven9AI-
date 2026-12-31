@@ -29,6 +29,31 @@ class DolphinBootReceiver : BroadcastReceiver() {
 
         Log.i(TAG, "Received $action — checking Dolphin 24/7 watchdog")
         DolphinAlwaysOnHelper.ensureRunning(context)
+        if (action == Intent.ACTION_MY_PACKAGE_REPLACED &&
+            DolphinPermissionsHelper.isNotificationListenerEnabled(context)
+        ) {
+            val appCtx = context.applicationContext
+            val pending = goAsync()
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                runCatching {
+                    if (!DolphinNotificationListener.isConnected()) {
+                        DolphinNotificationListener.requestListenerRebind(appCtx)
+                    }
+                }.also {
+                    pending.finish()
+                }
+            }, 3_000L)
+        } else if (action == Intent.ACTION_BOOT_COMPLETED || action == ACTION_QUICKBOOT_POWERON) {
+            val appCtx = context.applicationContext
+            val pending = goAsync()
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                runCatching {
+                    DolphinPermissionsHelper.triggerWakeSocialCheck(appCtx, reason = "boot")
+                }.also {
+                    pending.finish()
+                }
+            }, 6_000L)
+        }
     }
 
     companion object {
@@ -155,7 +180,7 @@ object DolphinAlwaysOnHelper {
 
         if (
             DolphinPermissionsHelper.isNotificationListenerEnabled(appContext) &&
-            !DolphinNotificationStore.listenerConnected.value
+            !DolphinNotificationListener.isConnected()
         ) {
             runCatching {
                 NotificationListenerService.requestRebind(

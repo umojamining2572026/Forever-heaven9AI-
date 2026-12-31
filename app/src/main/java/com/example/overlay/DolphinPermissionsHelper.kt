@@ -193,12 +193,26 @@ object DolphinPermissionsHelper {
         }
     }
 
-    fun startOverlay(context: Context, initialMessage: String? = null, expand: Boolean = true) {
+    fun startOverlay(
+        context: Context,
+        initialMessage: String? = null,
+        expand: Boolean = true,
+        actionUrl: String = "",
+        actionLabel: String = "",
+        targetPackage: String = "",
+        openSocialTab: Boolean = false,
+        openNotifSettings: Boolean = false,
+    ) {
         if (!canDrawOverlays(context)) return
         val intent = Intent(context, DolphinOverlayService::class.java).apply {
             action = DolphinOverlayService.ACTION_SHOW_MESSAGE
             if (!initialMessage.isNullOrBlank()) putExtra(DolphinOverlayService.EXTRA_MESSAGE, initialMessage)
             putExtra(DolphinOverlayService.EXTRA_EXPAND, expand)
+            putExtra(DolphinOverlayService.EXTRA_ACTION_URL, actionUrl)
+            putExtra(DolphinOverlayService.EXTRA_ACTION_LABEL, actionLabel)
+            putExtra(DolphinOverlayService.EXTRA_TARGET_PKG, targetPackage)
+            putExtra(DolphinOverlayService.EXTRA_OPEN_SOCIAL_TAB, openSocialTab)
+            putExtra(DolphinOverlayService.EXTRA_OPEN_NOTIF_SETTINGS, openNotifSettings)
         }
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -280,8 +294,41 @@ object DolphinPermissionsHelper {
         }
     }
 
-    fun showProactivePopup(context: Context, message: String) {
-        startOverlay(context, initialMessage = message, expand = true)
+    fun triggerWakeSocialCheck(context: Context, reason: String = "boot") {
+        val intent = Intent(context, DolphinOverlayService::class.java).apply {
+            action = DolphinOverlayService.ACTION_WAKE_CHECK_SOCIAL
+            putExtra(DolphinOverlayService.EXTRA_WAKE_REASON, reason)
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }.onFailure {
+            runCatching { context.startService(intent) }
+        }
+    }
+
+    fun showProactivePopup(
+        context: Context,
+        message: String,
+        actionUrl: String = "",
+        actionLabel: String = "",
+        targetPackage: String = "",
+        openSocialTab: Boolean = false,
+        openNotifSettings: Boolean = false,
+    ) {
+        startOverlay(
+            context = context,
+            initialMessage = message,
+            expand = true,
+            actionUrl = actionUrl,
+            actionLabel = actionLabel,
+            targetPackage = targetPackage,
+            openSocialTab = openSocialTab,
+            openNotifSettings = openNotifSettings,
+        )
     }
 
     fun stopOverlay(context: Context) {

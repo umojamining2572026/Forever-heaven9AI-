@@ -135,6 +135,8 @@ fun MainWorkspaceScreen(
     onLearnLaunchHandled: () -> Unit = {},
     openLocationTrackerOnLaunch: Boolean = false,
     onLocationTrackerLaunchHandled: () -> Unit = {},
+    openSocialOnLaunch: Boolean = false,
+    onSocialLaunchHandled: () -> Unit = {},
     sideButtonPressCount: Int = 0,
     onRecorderSideButtonActive: (Boolean) -> Unit = {},
 ) {
@@ -145,6 +147,7 @@ fun MainWorkspaceScreen(
             when {
                 openLearnOnLaunch -> WorkspaceTab.WEATHER
                 openPlannerOnLaunch -> WorkspaceTab.PLAN
+                openSocialOnLaunch -> WorkspaceTab.SOCIAL
                 else -> WorkspaceTab.CONSOLE
             }
         )
@@ -152,7 +155,7 @@ fun MainWorkspaceScreen(
     var studioSubTab by rememberSaveable { mutableStateOf(0) } // 0 = AI Video, 1 = Indirimbo, 2 = Recorder
     var planSubTab by rememberSaveable { mutableStateOf(0) } // 0 = Ejo, 1 = Tasks, 2 = Mods
     var showHomeGrid by rememberSaveable {
-        mutableStateOf(!openLearnOnLaunch && !openPlannerOnLaunch)
+        mutableStateOf(!openLearnOnLaunch && !openPlannerOnLaunch && !openSocialOnLaunch)
     }
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var showOwnerDashboard by rememberSaveable { mutableStateOf(false) }
@@ -190,6 +193,14 @@ fun MainWorkspaceScreen(
         if (openLocationTrackerOnLaunch) {
             showLocationTracker = true
             onLocationTrackerLaunchHandled()
+        }
+    }
+
+    LaunchedEffect(openSocialOnLaunch) {
+        if (openSocialOnLaunch) {
+            showHomeGrid = false
+            activeTab = WorkspaceTab.SOCIAL
+            onSocialLaunchHandled()
         }
     }
 

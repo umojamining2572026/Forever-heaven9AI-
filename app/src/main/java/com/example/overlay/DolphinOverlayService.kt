@@ -97,6 +97,7 @@ class DolphinOverlayService : Service() {
     private var cardView: View? = null
     private var messageTextView: TextView? = null
     private var actionBtnView: Button? = null
+    private var actionsContainerView: LinearLayout? = null
     private var replyInputView: EditText? = null
     private var sendBtnView: Button? = null
     private var expandBtnView: Button? = null
@@ -104,17 +105,30 @@ class DolphinOverlayService : Service() {
     private var trailMapWindow: DolphinFloatingTrailMapWindow? = null
     private var youtubeWindow: DolphinFloatingYouTubeWindow? = null
 
+    private data class MiniCardAction(
+        val label: String,
+        val url: String = "",
+        val targetPackage: String = "",
+        val openSocialTab: Boolean = false,
+        val openNotifSettings: Boolean = false,
+        val openAccessibilitySettings: Boolean = false,
+    )
+
     private var lastMessageText: String = "Mwaramutse! Ntegeka ico ushaka hano canke fyonda akadirisha k'ijwi."
     private var lastActionUrl: String = ""
     private var lastActionLabel: String = "Soma Inkuru"
+    private var lastActions: List<MiniCardAction> = emptyList()
     private var cardExpanded: Boolean = false
     private val miniHistory = ArrayDeque<Pair<String, String>>()
     private var pendingUnlockPopupMessage: String? = null
     private var pendingUnlockActionUrl: String = ""
     private var pendingUnlockActionLabel: String = "Soma Inkuru"
+    private var pendingUnlockActions: List<MiniCardAction> = emptyList()
     private var screenReceiverRegistered = false
     private var stoppedByUser = false
     private var heartbeatStarted = false
+    @Volatile
+    private var autonomousLoopCancelRequested = false
 
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent?) {
@@ -124,16 +138,22 @@ class DolphinOverlayService : Service() {
                     rebindListenerIfNeeded()
                     if (Settings.canDrawOverlays(this@DolphinOverlayService) && settingsStore.current().proactiveOverlayEnabled) {
                         ensureBubbles()
-                        val pending = pendingUnlockPopupMessage
-                        if (!pending.isNullOrBlank()) {
-                            lastMessageText = pending
-                            lastActionUrl = pendingUnlockActionUrl
-                            lastActionLabel = pendingUnlockActionLabel
-                            pendingUnlockPopupMessage = null
-                            pendingUnlockActionUrl = ""
-                            pendingUnlockActionLabel = "Soma Inkuru"
+                    }
+                    val pending = pendingUnlockPopupMessage
+                    if (!pending.isNullOrBlank()) {
+                        lastMessageText = pending
+                        lastActionUrl = pendingUnlockActionUrl
+                        lastActionLabel = pendingUnlockActionLabel
+                        lastActions = pendingUnlockActions
+                        pendingUnlockPopupMessage = null
+                        pendingUnlockActionUrl = ""
+                        pendingUnlockActionLabel = "Soma Inkuru"
+                        pendingUnlockActions = emptyList()
+                        if (Settings.canDrawOverlays(this@DolphinOverlayService) && settingsStore.current().proactiveOverlayEnabled) {
                             showPopupCard()
                         }
+                    } else {
+                        runPhoneWakeSocialCheck(reason = "unlock", force = false)
                     }
                 }
                 Intent.ACTION_SCREEN_ON -> {
@@ -232,9 +252,19 @@ class DolphinOverlayService : Service() {
                     if (Settings.canDrawOverlays(this)) {
                         lastMessageText = offlineMsg
                         lastActionUrl = ""
+                        lastActionLabel = ""
+                        lastActions = emptyList()
                         showPopupCard()
                     }
                 }
+            }
+
+            ACTION_WAKE_CHECK_SOCIAL -> {
+                val reason = intent.getStringExtra(EXTRA_WAKE_REASON).orEmpty().ifBlank { "boot" }
+                if (Settings.canDrawOverlays(this) && settingsStore.current().proactiveOverlayEnabled) {
+                    ensureBubbles()
+                }
+                runPhoneWakeSocialCheck(reason = reason, force = (reason == "boot" || reason == "manual"))
             }
 
             ACTION_VOICE_STATE -> {
@@ -250,12 +280,17 @@ class DolphinOverlayService : Service() {
                 setVoiceBubbleListening(listening)
                 if (transcript.isNotBlank() && Settings.canDrawOverlays(this)) {
                     lastMessageText = transcript
+                    if (listening) {
+                        lastActionUrl = ""
+                        lastActionLabel = ""
+                        lastActions = emptyList()
+                    }
                     if (cardView == null) {
                         showPopupCard()
                     } else {
                         messageTextView?.text = formatMiniCardText()
                         if (listening) {
-                            actionBtnView?.visibility = View.GONE
+                            refreshActionButtons()
                         }
                     }
                 }
@@ -357,6 +392,35 @@ class DolphinOverlayService : Service() {
             ACTION_SHOW_MESSAGE -> {
                 val msg = intent.getStringExtra(EXTRA_MESSAGE)?.takeIf { it.isNotBlank() }
                 if (msg != null) lastMessageText = msg
+                val actionUrl = intent.getStringExtra(EXTRA_ACTION_URL).orEmpty().trim()
+                val actionLabel = intent.getStringExtra(EXTRA_ACTION_LABEL).orEmpty().trim()
+                val targetPkg = intent.getStringExtra(EXTRA_TARGET_PKG).orEmpty().trim()
+                val openSocialTab = intent.getBooleanExtra(EXTRA_OPEN_SOCIAL_TAB, false)
+                val openNotifSettings = intent.getBooleanExtra(EXTRA_OPEN_NOTIF_SETTINGS, false)
+                // Always replace (or clear!) prior action buttons so tapping never opens an old unrelated item.
+                lastActionUrl = actionUrl
+                lastActionLabel = actionLabel.ifBlank {
+                    when {
+                        actionUrl.isNotBlank() -> "Soma Inkuru"
+                        targetPkg.isNotBlank() -> "Fungura App"
+                        openNotifSettings -> "Emera Notification Access"
+                        openSocialTab -> "Reba Social"
+                        else -> ""
+                    }
+                }
+                lastActions = if (actionUrl.isNotBlank() || targetPkg.isNotBlank() || openSocialTab || openNotifSettings) {
+                    listOf(
+                        MiniCardAction(
+                            label = lastActionLabel,
+                            url = actionUrl,
+                            targetPackage = targetPkg,
+                            openSocialTab = openSocialTab,
+                            openNotifSettings = openNotifSettings,
+                        )
+                    )
+                } else {
+                    emptyList()
+                }
                 val autoExpand = intent.getBooleanExtra(EXTRA_EXPAND, true)
                 if (Settings.canDrawOverlays(this)) {
                     ensureBubbles()
@@ -443,7 +507,7 @@ class DolphinOverlayService : Service() {
     private fun rebindListenerIfNeeded() {
         if (
             DolphinPermissionsHelper.isNotificationListenerEnabled(applicationContext) &&
-            !DolphinNotificationStore.listenerConnected.value
+            !DolphinNotificationListener.isConnected()
         ) {
             runCatching {
                 NotificationListenerService.requestRebind(
@@ -645,19 +709,30 @@ class DolphinOverlayService : Service() {
         // (or the user tapped manually) — prevents repeating the same greeting every reconnect!
         if (hasNewSocialDigest) {
             val immediateTitle = if (pendingCount > 0) "Dolphin AI · Ku mbuga zawe ($pendingCount)" else "Dolphin AI · Ku mbuga zawe"
-            postGreetingNotification(immediateTitle, initialGreeting, "")
+            val socialActions = listOf(MiniCardAction(label = "Reba Social", openSocialTab = true))
+            postGreetingNotification(
+                title = immediateTitle,
+                message = initialGreeting,
+                actionUrl = "",
+                openSocialTab = true,
+                actionLabel = "Reba Social",
+            )
             if (isDeviceLocked()) {
                 pendingUnlockPopupMessage = initialGreeting
                 pendingUnlockActionUrl = ""
+                pendingUnlockActionLabel = "Reba Social"
+                pendingUnlockActions = socialActions
             } else if (Settings.canDrawOverlays(this) && settings.proactiveOverlayEnabled) {
                 ensureBubbles()
                 lastMessageText = initialGreeting
                 lastActionUrl = ""
+                lastActionLabel = "Reba Social"
+                lastActions = socialActions
                 showPopupCard()
             }
         }
 
-        // Refresh after async inbox scan finishes AND fetch ONLY fresh, unseen, varied news stories!
+        // Refresh after async inbox scan finishes AND fetch ONLY fresh, unseen, varied news stories in Kirundi!
         serviceScope.launch {
             kotlinx.coroutines.delay(900L)
             val refreshedBriefing = DolphinNotificationStore.buildAllSocialBriefing(
@@ -671,15 +746,18 @@ class DolphinOverlayService : Service() {
 
             var newsBlock = ""
             var actionUrl = ""
-            var actionLabel = "Soma Inkuru"
+            var actionLabel = ""
+            var newsActions: List<MiniCardAction> = emptyList()
             var freshArticleCount = 0
             if (includeWifiNews && settings.autoWifiNewsBriefingEnabled) {
                 val seenKeys = SeenNewsHistoryStore.loadSeenKeys(this@DolphinOverlayService)
-                val newsQuery = SeenNewsHistoryStore.nextRotatedQuery(this@DolphinOverlayService, lang)
+                // Always fetch and summarize automatic news briefings in Kirundi as requested by the owner.
+                val newsLang = "rn"
+                val newsQuery = SeenNewsHistoryStore.nextRotatedQuery(this@DolphinOverlayService, newsLang)
                 val newsRes = runCatching {
                     newsClient.fetchNewsWithMedia(
                         query = newsQuery,
-                        preferredLanguage = lang,
+                        preferredLanguage = newsLang,
                         excludeArticleKeys = seenKeys,
                         maxArticles = 6,
                     )
@@ -688,35 +766,52 @@ class DolphinOverlayService : Service() {
                 if (freshArticles.isNotEmpty()) {
                     freshArticleCount = freshArticles.size
                     SeenNewsHistoryStore.markSeen(this@DolphinOverlayService, freshArticles)
-                    newsBlock = buildString {
-                        freshArticles.forEachIndexed { idx, art ->
-                            val src = if (art.source.isNotBlank()) " [${art.source}]" else ""
-                            appendLine("${idx + 1}. ${art.title}$src")
+                    val summaryText = newsRes?.summary?.trim().orEmpty()
+                    val hasKirundiAiSummary = newsRes?.modelUsed?.contains("kirundi-ai") == true ||
+                        (summaryText.isNotBlank() &&
+                            !summaryText.startsWith("Amakuru agezweho avuye") &&
+                            !summaryText.startsWith("Sinashoboye kuronka"))
+                    newsBlock = if (hasKirundiAiSummary && summaryText.isNotBlank()) {
+                        summaryText.take(900)
+                    } else {
+                        buildString {
+                            appendLine("(AI ntirashobora gusobanura ubu — amakuru avuye ku binyamakuru:)")
+                            freshArticles.forEachIndexed { idx, art ->
+                                val src = if (art.source.isNotBlank()) " [${art.source}]" else ""
+                                appendLine("${idx + 1}. ${art.title}$src")
+                            }
+                        }.trim()
+                    }
+                    newsActions = freshArticles
+                        .filter { it.url.startsWith("https://") || it.url.startsWith("http://") }
+                        .take(4)
+                        .mapIndexed { idx, art ->
+                            val shortSrc = if (art.source.isNotBlank()) "[${art.source}] " else ""
+                            val shortTitle = art.title.substringBefore(" - ").trim().take(34)
+                            MiniCardAction(
+                                label = "${idx + 1}. Soma: $shortSrc$shortTitle",
+                                url = art.url,
+                            )
                         }
-                    }.trim()
-                    val (resolvedUrl, resolvedLabel) = NewsAndMediaClient.resolvePrimaryAction(
-                        newsRes!!.media.copy(articles = freshArticles)
-                    )
-                    actionUrl = resolvedUrl
-                    if (resolvedLabel.isNotBlank()) actionLabel = resolvedLabel
+                    val firstAction = newsActions.firstOrNull()
+                    if (firstAction != null) {
+                        actionUrl = firstAction.url
+                        actionLabel = firstAction.label
+                    }
                 }
             }
 
             // Never spam identical/already-shown news notifications!
             if (freshArticleCount == 0 && !socialChanged) {
                 if (isManualRequest && includeWifiNews) {
-                    val noFreshMsg = when (lang) {
-                        "en" -> "No brand-new unseen headlines right now — you're already caught up! Try again shortly."
-                        "fr" -> "Aucune nouvelle actualité inédite pour le moment — vous êtes déjà à jour ! Réessayez bientôt."
-                        "sw" -> "Hakuna habari mpya ambazo hujaziona sasa hivi — umeshazipata zote! Jaribu tena baadaye."
-                        else -> "Nta nkuru nshasha zidasubirwa zibonetse ubu — izigezweho wari wamaze kuzibona! Subira ugerageze mu kanya."
-                    }
+                    val noFreshMsg = "Nta nkuru nshasha zidasubirwa zibonetse ubu — izigezweho wari wamaze kuzibona! Subira ugerageze mu kanya."
                     postGreetingNotification("Dolphin AI · Amakuru", noFreshMsg, "")
                     if (!isDeviceLocked() && Settings.canDrawOverlays(this@DolphinOverlayService) && settings.proactiveOverlayEnabled) {
                         ensureBubbles()
                         lastMessageText = noFreshMsg
                         lastActionUrl = ""
                         lastActionLabel = ""
+                        lastActions = emptyList()
                         showPopupCard()
                     }
                 }
@@ -725,14 +820,7 @@ class DolphinOverlayService : Service() {
 
             val finalMessage = buildString {
                 if (freshArticleCount > 0) {
-                    appendLine(
-                        when (lang) {
-                            "en" -> "🆕 $freshArticleCount fresh news stories:"
-                            "fr" -> "🆕 $freshArticleCount nouvelles actualités :"
-                            "sw" -> "🆕 Habari $freshArticleCount mpya:"
-                            else -> "🆕 Amakuru mashasha ($freshArticleCount) y'uyu mwanya:"
-                        }
-                    )
+                    appendLine("🆕 Amakuru mashasha ($freshArticleCount) mu Kirundi:")
                     append(newsBlock)
                 }
                 if (socialChanged) {
@@ -746,20 +834,24 @@ class DolphinOverlayService : Service() {
             }.trim()
 
             val notifTitle = if (freshArticleCount > 0) {
-                when (lang) {
-                    "en" -> "Dolphin AI · $freshArticleCount Fresh Stories"
-                    "fr" -> "Dolphin AI · $freshArticleCount Nouvelles Infos"
-                    "sw" -> "Dolphin AI · Habari $freshArticleCount Mpya"
-                    else -> "Dolphin AI · Amakuru mashasha ($freshArticleCount)"
-                }
+                "Dolphin AI · Amakuru mashasha ($freshArticleCount)"
             } else {
                 "Dolphin AI · Ubutumwa bushasha"
             }
+
+            val resolvedActions = when {
+                newsActions.isNotEmpty() -> newsActions
+                socialChanged -> listOf(MiniCardAction(label = "Reba Social", openSocialTab = true))
+                else -> emptyList()
+            }
+            val openSocialFallback = newsActions.isEmpty() && socialChanged
 
             postGreetingNotification(
                 title = notifTitle,
                 message = finalMessage,
                 actionUrl = actionUrl,
+                openSocialTab = openSocialFallback,
+                actionLabel = actionLabel.ifBlank { if (openSocialFallback) "Reba Social" else "" },
                 notificationId = if (freshArticleCount > 0) {
                     NEWS_NOTIF_BASE_ID + ((System.currentTimeMillis() / 1000L) % 50L).toInt()
                 } else {
@@ -771,12 +863,171 @@ class DolphinOverlayService : Service() {
                 pendingUnlockPopupMessage = finalMessage
                 pendingUnlockActionUrl = actionUrl
                 pendingUnlockActionLabel = actionLabel
+                pendingUnlockActions = resolvedActions
             } else if (Settings.canDrawOverlays(this@DolphinOverlayService) && settings.proactiveOverlayEnabled) {
                 ensureBubbles()
                 lastMessageText = finalMessage
                 lastActionUrl = actionUrl
                 lastActionLabel = actionLabel
+                lastActions = resolvedActions
                 showPopupCard()
+            }
+        }
+    }
+
+    /**
+     * Automatically checks ALL social apps (WhatsApp, Messenger, Facebook, Instagram, SMS, Telegram)
+     * whenever the user turns on / unlocks the phone: replies to waiting replyable messages,
+     * OR explicitly notifies the user that no new messages are currently visible.
+     */
+    private fun runPhoneWakeSocialCheck(reason: String, force: Boolean = false) {
+        if (IntruderGuardStore.isEmergencyStopActive(this)) return
+        val prefs = getSharedPreferences(PREFS_GREETING, Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        if (!force && now - prefs.getLong(KEY_LAST_WAKE_CHECK_MS, 0L) < WAKE_CHECK_COOLDOWN_MS) {
+            return
+        }
+        prefs.edit().putLong(KEY_LAST_WAKE_CHECK_MS, now).apply()
+
+        serviceScope.launch(Dispatchers.IO) {
+            val accessGranted = DolphinPermissionsHelper.isNotificationListenerEnabled(applicationContext)
+            if (!accessGranted) {
+                val msg = "Sinashoboye gusuzuma ubutumwa bwa WhatsApp/Facebook kuko uruhusha rwa Notification Access rutaraboneka."
+                val actions = listOf(MiniCardAction(label = "Emera Notification Access", openNotifSettings = true))
+                mainHandler.post {
+                    postGreetingNotification(
+                        title = "Dolphin AI · Suzuma Imbuga",
+                        message = msg,
+                        actionUrl = "",
+                        openNotifSettings = true,
+                        actionLabel = "Emera Access",
+                        notificationId = WAKE_CHECK_NOTIF_ID,
+                    )
+                    if (!isDeviceLocked() && Settings.canDrawOverlays(this@DolphinOverlayService) && settingsStore.current().proactiveOverlayEnabled) {
+                        ensureBubbles()
+                        lastMessageText = msg
+                        lastActionUrl = ""
+                        lastActionLabel = "Emera Notification Access"
+                        lastActions = actions
+                        showPopupCard()
+                    }
+                }
+                return@launch
+            }
+
+            if (!DolphinNotificationListener.isConnected()) {
+                DolphinNotificationListener.requestListenerRebind(applicationContext)
+                var tries = 0
+                while (!DolphinNotificationListener.isConnected() && tries < 6) {
+                    kotlinx.coroutines.delay(450L)
+                    tries += 1
+                }
+            }
+
+            if (!DolphinNotificationListener.isConnected()) {
+                val msg = "Sinashoboye gusuzuma imbuga zawe ($reason) kuko Listener yavuyeko. Zimya \"Dolphin AI Notification Tracker\" wongere uyicane."
+                val actions = listOf(MiniCardAction(label = "Emera Notification Access", openNotifSettings = true))
+                mainHandler.post {
+                    postGreetingNotification(
+                        title = "Dolphin AI · Listener Yavuyeko",
+                        message = msg,
+                        actionUrl = "",
+                        openNotifSettings = true,
+                        actionLabel = "Huza Listener",
+                        notificationId = WAKE_CHECK_NOTIF_ID,
+                    )
+                    if (!isDeviceLocked() && Settings.canDrawOverlays(this@DolphinOverlayService) && settingsStore.current().proactiveOverlayEnabled) {
+                        ensureBubbles()
+                        lastMessageText = msg
+                        lastActionUrl = ""
+                        lastActionLabel = "Emera Notification Access"
+                        lastActions = actions
+                        showPopupCard()
+                    }
+                }
+                return@launch
+            }
+
+            DolphinNotificationStore.hydrate(applicationContext)
+            val beforeRepliedCount = DolphinNotificationStore.notifications.value.count { it.wasAutoReplied }
+            // 1. Trigger auto-reply for any waiting replyable notifications across all social apps.
+            val queuedReplies = DolphinNotificationListener.triggerActiveInboxScan(captureNonReplyable = false)
+            kotlinx.coroutines.delay(1_200L)
+            // 2. Also capture non-replyable social alerts (e.g. Facebook/Instagram notifications without RemoteInput).
+            val socialAlerts = DolphinNotificationListener.triggerActiveInboxScan(captureNonReplyable = true)
+            val afterList = DolphinNotificationStore.notifications.value
+            val newlyReplied = (afterList.count { it.wasAutoReplied } - beforeRepliedCount).coerceAtLeast(0)
+            val activeUnreplied = afterList.filter { it.needsReply && !it.handled && !it.wasAutoReplied }
+            val recentSocial = DolphinNotificationStore.buildAllSocialBriefing(
+                context = applicationContext,
+                maxPerApp = 2,
+                maxTotal = 6,
+            )
+
+            val hasAnything = queuedReplies > 0 || socialAlerts > 0 || newlyReplied > 0 || activeUnreplied.isNotEmpty()
+            val message: String
+            val title: String
+            val actions: List<MiniCardAction>
+            var notifTargetPkg = ""
+            var notifOpenSocial = false
+
+            if (hasAnything && (recentSocial.isNotBlank() || newlyReplied > 0 || activeUnreplied.isNotEmpty())) {
+                val newest = activeUnreplied.maxByOrNull { it.timestampMs }
+                    ?: afterList.filter { it.appKey != "other" }.maxByOrNull { it.timestampMs }
+                title = if (activeUnreplied.isNotEmpty()) {
+                    "Dolphin AI · Ubutumwa (${activeUnreplied.size})"
+                } else {
+                    "Dolphin AI · Nasuzumye imbuga zawe"
+                }
+                message = buildString {
+                    append("Nasuzumye imbuga zawe (WhatsApp, Messenger, Facebook, Instagram, SMS, Telegram).")
+                    if (newlyReplied > 0) append(" Naciye nishura ubutumwa $newlyReplied!")
+                    else if (queuedReplies > 0) append(" Ndi gusubiza ubutumwa $queuedReplies...")
+                    if (recentSocial.isNotBlank()) {
+                        append("\n\n")
+                        append(recentSocial)
+                    }
+                }.trim()
+                if (newest != null && newest.packageName.isNotBlank()) {
+                    notifTargetPkg = newest.packageName
+                    actions = listOf(
+                        MiniCardAction(label = "Fungura ${newest.appLabel.ifBlank { "App" }}", targetPackage = newest.packageName),
+                        MiniCardAction(label = "Reba Social", openSocialTab = true),
+                    )
+                } else {
+                    notifOpenSocial = true
+                    actions = listOf(MiniCardAction(label = "Reba Social", openSocialTab = true))
+                }
+            } else {
+                title = "Dolphin AI · Nta butumwa bushasha"
+                message = "Nasuzumye imbuga zawe zose (WhatsApp, Messenger, Facebook, Instagram, SMS, Telegram) — nta butumwa bushasha buraboneka ubu."
+                notifOpenSocial = true
+                actions = listOf(MiniCardAction(label = "Reba Social", openSocialTab = true))
+            }
+
+            mainHandler.post {
+                postGreetingNotification(
+                    title = title,
+                    message = message,
+                    actionUrl = "",
+                    targetPackage = notifTargetPkg,
+                    openSocialTab = notifOpenSocial,
+                    actionLabel = actions.firstOrNull()?.label.orEmpty(),
+                    notificationId = WAKE_CHECK_NOTIF_ID,
+                )
+                if (isDeviceLocked()) {
+                    pendingUnlockPopupMessage = message
+                    pendingUnlockActionUrl = ""
+                    pendingUnlockActionLabel = actions.firstOrNull()?.label.orEmpty()
+                    pendingUnlockActions = actions
+                } else if (Settings.canDrawOverlays(this@DolphinOverlayService) && settingsStore.current().proactiveOverlayEnabled) {
+                    ensureBubbles()
+                    lastMessageText = message
+                    lastActionUrl = ""
+                    lastActionLabel = actions.firstOrNull()?.label.orEmpty()
+                    lastActions = actions
+                    showPopupCard()
+                }
             }
         }
     }
@@ -786,32 +1037,55 @@ class DolphinOverlayService : Service() {
         message: String,
         actionUrl: String,
         notificationId: Int = GREETING_NOTIF_ID,
+        targetPackage: String = "",
+        openSocialTab: Boolean = false,
+        openNotifSettings: Boolean = false,
+        actionLabel: String = "",
     ) {
         val canPostNotif = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         if (!canPostNotif) return
 
-        val contentIntent = if (actionUrl.startsWith("https://") || actionUrl.startsWith("http://")) {
-            PendingIntent.getActivity(
-                this,
-                notificationId,
+        val targetIntent: Intent = when {
+            actionUrl.startsWith("https://") || actionUrl.startsWith("http://") -> {
                 Intent(Intent.ACTION_VIEW, android.net.Uri.parse(actionUrl)).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                },
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            )
-        } else {
-            PendingIntent.getActivity(
-                this,
-                2,
+                }
+            }
+            targetPackage.isNotBlank() -> {
+                packageManager.getLaunchIntentForPackage(targetPackage)?.apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+                } ?: Intent(this, MainActivity::class.java).apply {
+                    putExtra(MainActivity.EXTRA_OPEN_SOCIAL, true)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                }
+            }
+            openNotifSettings -> {
+                Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            openSocialTab -> {
+                Intent(this, MainActivity::class.java).apply {
+                    putExtra(MainActivity.EXTRA_OPEN_SOCIAL, true)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                }
+            }
+            else -> {
                 Intent(this, MainActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                },
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            )
+                }
+            }
         }
 
-        val greetingNotif = NotificationCompat.Builder(this, GREETING_CHANNEL_ID)
+        val contentIntent = PendingIntent.getActivity(
+            this,
+            notificationId,
+            targetIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+
+        val builder = NotificationCompat.Builder(this, GREETING_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification_fh)
             .setContentTitle(title)
             .setContentText(message)
@@ -821,9 +1095,11 @@ class DolphinOverlayService : Service() {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(contentIntent)
-            .build()
+        if (actionLabel.isNotBlank()) {
+            builder.addAction(0, actionLabel.take(28), contentIntent)
+        }
         runCatching {
-            getSystemService(NotificationManager::class.java)?.notify(notificationId, greetingNotif)
+            getSystemService(NotificationManager::class.java)?.notify(notificationId, builder.build())
         }
     }
 
@@ -1172,7 +1448,7 @@ class DolphinOverlayService : Service() {
         }
         val stopSpeakBtn = Button(this).apply {
             text = "⏹"
-            contentDescription = "Hagarika ijwi"
+            contentDescription = "Hagarika ijwi canke ibikorwa vyikora"
             setTextColor(Color.parseColor("#FBBF24"))
             textSize = 13f
             isAllCaps = false
@@ -1183,7 +1459,10 @@ class DolphinOverlayService : Service() {
             setPadding(dp(8), dp(4), dp(8), dp(4))
             setBackgroundColor(Color.TRANSPARENT)
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(48))
-            setOnClickListener { voiceEngine?.stop() }
+            setOnClickListener {
+                autonomousLoopCancelRequested = true
+                voiceEngine?.stop()
+            }
         }
         val expandBtn = Button(this).apply {
             text = if (cardExpanded) "−" else "+"
@@ -1284,31 +1563,18 @@ class DolphinOverlayService : Service() {
         card.addView(scroll)
         messageTextView = msgView
 
-        // Dynamic action button
-        val actionBtn = Button(this).apply {
-            text = lastActionLabel
-            setTextColor(Color.parseColor("#F0F6FF"))
-            textSize = 12f
-            isAllCaps = false
-            visibility = if (lastActionUrl.isNotBlank()) View.VISIBLE else View.GONE
-            background = GradientDrawable().apply {
-                cornerRadius = dp(8).toFloat()
-                setColor(Color.parseColor("#0052CC"))
-                setStroke(dp(1), Color.parseColor("#00E5FF"))
-            }
+        // Dynamic exact action buttons (1 button per story/app — never stale or misleading)
+        val actionsContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(48),
-            ).apply { bottomMargin = dp(8) }
-            setOnClickListener {
-                if (lastActionUrl.isNotBlank()) {
-                    NewsAndMediaClient.openExternalUrl(this@DolphinOverlayService, lastActionUrl)
-                    removeCard()
-                }
-            }
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
         }
-        card.addView(actionBtn)
-        actionBtnView = actionBtn
+        card.addView(actionsContainer)
+        actionsContainerView = actionsContainer
+        actionBtnView = null
+        refreshActionButtons()
 
         // Reply input row
         val inputRow = LinearLayout(this).apply {
@@ -1428,20 +1694,100 @@ class DolphinOverlayService : Service() {
         }
     }
 
+    private fun executeMiniCardAction(action: MiniCardAction) {
+        when {
+            action.url.startsWith("https://") || action.url.startsWith("http://") -> {
+                NewsAndMediaClient.openExternalUrl(this, action.url)
+                removeCard()
+            }
+            action.targetPackage.isNotBlank() -> {
+                val launch = packageManager.getLaunchIntentForPackage(action.targetPackage)?.apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+                }
+                if (launch != null) {
+                    runCatching { startActivity(launch) }
+                } else {
+                    val openSocial = Intent(this, MainActivity::class.java).apply {
+                        putExtra(MainActivity.EXTRA_OPEN_SOCIAL, true)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    }
+                    runCatching { startActivity(openSocial) }
+                }
+                removeCard()
+            }
+            action.openNotifSettings -> {
+                DolphinPermissionsHelper.openNotificationListenerSettings(this)
+                removeCard()
+            }
+            action.openAccessibilitySettings -> {
+                com.example.agent.DolphinAccessibilityService.openAccessibilitySettings(this)
+                removeCard()
+            }
+            action.openSocialTab -> {
+                val openSocial = Intent(this, MainActivity::class.java).apply {
+                    putExtra(MainActivity.EXTRA_OPEN_SOCIAL, true)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                }
+                runCatching { startActivity(openSocial) }
+                removeCard()
+            }
+        }
+    }
+
+    private fun refreshActionButtons() {
+        val container = actionsContainerView ?: return
+        container.removeAllViews()
+        if (lastActions.isEmpty()) {
+            container.visibility = View.GONE
+            actionBtnView = null
+            return
+        }
+        container.visibility = View.VISIBLE
+        lastActions.take(4).forEach { act ->
+            val btn = Button(this).apply {
+                text = act.label
+                setTextColor(Color.parseColor("#F0F6FF"))
+                textSize = 11.5f
+                isAllCaps = false
+                maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                setPadding(dp(12), dp(6), dp(12), dp(6))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(8).toFloat()
+                    setColor(Color.parseColor("#0052CC"))
+                    setStroke(dp(1), Color.parseColor("#00E5FF"))
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dp(48),
+                ).apply { bottomMargin = dp(6) }
+                setOnClickListener { executeMiniCardAction(act) }
+            }
+            container.addView(btn)
+            if (actionBtnView == null) actionBtnView = btn
+        }
+    }
+
     private fun updateBubbleReply(
         text: String,
         actionUrl: String = "",
         speak: Boolean = false,
         forceSpeak: Boolean = false,
         actionLabel: String = "Soma Inkuru",
+        extraActions: List<MiniCardAction> = emptyList(),
     ) {
         lastMessageText = text
         lastActionUrl = actionUrl
         lastActionLabel = actionLabel
+        lastActions = when {
+            extraActions.isNotEmpty() -> extraActions
+            actionUrl.isNotBlank() -> listOf(MiniCardAction(label = actionLabel.ifBlank { "Soma Inkuru" }, url = actionUrl))
+            else -> emptyList()
+        }
         ensurePopupCardOpen()
         messageTextView?.text = formatMiniCardText()
-        actionBtnView?.text = actionLabel
-        actionBtnView?.visibility = if (actionUrl.isNotBlank()) View.VISIBLE else View.GONE
+        refreshActionButtons()
         if (speak) speakShort(text, forceSpeak = forceSpeak)
     }
 
@@ -1482,8 +1828,11 @@ class DolphinOverlayService : Service() {
             }
             return
         }
+        // Reset stop flag on every new owner instruction.
+        autonomousLoopCancelRequested = false
         // Snapshot the real underlying app screen BEFORE we show or update our own overlay card!
         val isScreenReq = com.example.agent.DolphinScreenAgent.isScreenContextRequest(prompt)
+        val isAutoGoal = com.example.agent.DolphinScreenAgent.isMultiStepAutonomousGoal(prompt)
         val directMechanicalAction = com.example.agent.DolphinAccessibilityService.parseEyesOrHandsAction(prompt)
         val screenSnapshotBeforeCard = if (com.example.agent.DolphinAccessibilityService.isRunning()) {
             com.example.agent.DolphinAccessibilityService.readVisibleScreen()
@@ -1541,6 +1890,44 @@ class DolphinOverlayService : Service() {
                     // fall through cleanly to full conversational AI instead of giving a robotic refusal!
                     val wasUnhandledLocal = agentResult.toolCalls == listOf("local_agent") &&
                         agentResult.plan.overallStatus == com.example.ai.AgentTaskStatus.FAILED
+                    val needsToggleFollowThrough =
+                        com.example.planner.PhoneSettingsController.wantsScreenToggleFollowThrough(prompt) &&
+                            com.example.agent.DolphinAccessibilityService.isRunning() &&
+                            hasActiveInternet()
+                    if (needsToggleFollowThrough) {
+                        kotlinx.coroutines.delay(950L)
+                        val langDir = when (settingsStore.current().appLanguage.lowercase(Locale.ROOT)) {
+                            "fr" -> "French (unless the user spoke/wrote in another language, then match their language)"
+                            "en" -> "English (unless the user spoke/wrote in another language, then match their language)"
+                            "sw" -> "Swahili (unless the user spoke/wrote in another language, then match their language)"
+                            "auto" -> "the exact same language the user just spoke/wrote in (default to Kirundi if unclear)"
+                            else -> "natural Kirundi (unless the user spoke/wrote in another language, then match their language)"
+                        }
+                        val runResult = com.example.agent.DolphinAutonomousLoop.runGoal(
+                            context = this@DolphinOverlayService,
+                            goal = prompt,
+                            settingsStore = settingsStore,
+                            backendClient = backendClient,
+                            languageDirective = langDir,
+                            isCancelled = { autonomousLoopCancelRequested },
+                            onProgress = { _, _, statusText ->
+                                if (!silentVoice) {
+                                    mainHandler.post { updateBubbleReply(statusText, speak = false) }
+                                }
+                            },
+                        )
+                        recordMiniTurn(prompt, runResult.summary)
+                        if (!silentVoice) {
+                            DolphinMemoryStore.recordConversationMemory(
+                                context = this@DolphinOverlayService,
+                                userText = prompt,
+                                assistantText = runResult.summary,
+                            )
+                            val displayText = if (showUserLine) "Wewe: $prompt\n\n${runResult.summary}" else runResult.summary
+                            updateBubbleReply(displayText, speak = speakResult, forceSpeak = forceSpeak)
+                        }
+                        return@launch
+                    }
                     if (!wasUnhandledLocal) {
                         if (agentResult.shouldNotifyConfirmation) {
                             val title = if (agentResult.didSendDirect) "Dolphin AI · Byarungitswe" else "Dolphin AI · Facebook / Messenger"
@@ -1560,20 +1947,27 @@ class DolphinOverlayService : Service() {
                     }
                 }
 
-                // 2. Explicit screen question/request when Accessibility Eyes & Hands isn't enabled yet
-                if (isScreenReq && !com.example.agent.DolphinAccessibilityService.isRunning()) {
+                // 2. Explicit screen question or hands-free multi-step goal when Accessibility Eyes & Hands isn't enabled yet
+                if ((isScreenReq || isAutoGoal) && !com.example.agent.DolphinAccessibilityService.isRunning()) {
                     val enabledInSettings = com.example.agent.DolphinAccessibilityService.isEnabledInSettings(this@DolphinOverlayService)
-                    if (!enabledInSettings) {
-                        com.example.agent.DolphinAccessibilityService.openAccessibilitySettings(this@DolphinOverlayService)
-                    }
                     val gateMsg = if (enabledInSettings) {
-                        "Dolphin AI Eyes & Hands iracanye ariko serivisi ntirafata — subira muri Accessibility Settings uyizimye hama uyicane kugira isome ekrani."
+                        "Dolphin AI Eyes & Hands iracanye ariko serivisi ntirafata — fyonda buto iri hasi uyizimye hama uyicane kugira isome ekrani kandi ikore ubwayo."
                     } else {
-                        "Kugira Dolphin isome ekrani ya phone kandi ikore ivyo uyibwiye, cana \"Dolphin AI Eyes & Hands\" muri Accessibility Settings (nafunguye Settings ubu)."
+                        "Kugira Dolphin isome ekrani kandi ifyonde kumabuto ubwayo utarinze gukora kuri phone, fyonda buto iri hasi ucane \"Dolphin AI Eyes & Hands\" muri Accessibility Settings."
                     }
                     recordMiniTurn(prompt, gateMsg)
                     if (!silentVoice) {
-                        updateBubbleReply(gateMsg, speak = speakResult, forceSpeak = forceSpeak)
+                        updateBubbleReply(
+                            text = gateMsg,
+                            speak = speakResult,
+                            forceSpeak = forceSpeak,
+                            extraActions = listOf(
+                                MiniCardAction(
+                                    label = "Fungura Accessibility",
+                                    openAccessibilitySettings = true,
+                                )
+                            ),
+                        )
                     }
                     return@launch
                 }
@@ -1649,14 +2043,28 @@ class DolphinOverlayService : Service() {
                     return@launch
                 }
 
-                // 5. Live News / Stories with exact matched article URL first
+                // 5. Live News / Stories in Kirundi with exact per-article buttons
                 val newsQuery = ChatIntentDetector.extractNewsQuery(prompt)
                 if (newsQuery != null) {
                     val newsRes = newsClient.fetchNewsWithMedia(
                         query = newsQuery,
-                        preferredLanguage = settingsStore.current().appLanguage,
+                        preferredLanguage = "rn",
                     )
-                    val (actionUrl, actionLabel) = NewsAndMediaClient.resolvePrimaryAction(newsRes.media)
+                    val articleActions = newsRes.media.articles
+                        .filter { it.url.startsWith("https://") || it.url.startsWith("http://") }
+                        .take(3)
+                        .mapIndexed { idx, art ->
+                            val src = if (art.source.isNotBlank()) "[${art.source}] " else ""
+                            MiniCardAction(
+                                label = "${idx + 1}. Soma: $src${art.title.substringBefore(" - ").trim().take(34)}",
+                                url = art.url,
+                            )
+                        }
+                    val (actionUrl, actionLabel) = if (articleActions.isNotEmpty()) {
+                        articleActions.first().url to articleActions.first().label
+                    } else {
+                        NewsAndMediaClient.resolvePrimaryAction(newsRes.media)
+                    }
                     val cleanSummary = newsRes.summary.trim().let { full ->
                         if (full.length <= 700) full
                         else full.substring(0, 700).substringBeforeLast('\n').ifBlank { full.take(700) }
@@ -1669,6 +2077,7 @@ class DolphinOverlayService : Service() {
                             speak = speakResult,
                             forceSpeak = forceSpeak,
                             actionLabel = actionLabel.ifBlank { "Soma Inkuru" },
+                            extraActions = articleActions,
                         )
                     }
                     return@launch
@@ -1683,6 +2092,35 @@ class DolphinOverlayService : Service() {
                     "auto" -> "the exact same language the user just spoke/wrote in (default to Kirundi if unclear)"
                     else -> "natural Kirundi (unless the user spoke/wrote in another language, then match their language)"
                 }
+
+                // 5b. Explicit multi-step hands-free screen automation (Observe -> Decide -> Tap -> Verify loop)
+                if (isAutoGoal && com.example.agent.DolphinAccessibilityService.isRunning() && hasActiveInternet()) {
+                    val runResult = com.example.agent.DolphinAutonomousLoop.runGoal(
+                        context = this@DolphinOverlayService,
+                        goal = prompt,
+                        settingsStore = settingsStore,
+                        backendClient = backendClient,
+                        languageDirective = langDirective,
+                        isCancelled = { autonomousLoopCancelRequested },
+                        onProgress = { _, _, statusText ->
+                            if (!silentVoice) {
+                                mainHandler.post { updateBubbleReply(statusText, speak = false) }
+                            }
+                        },
+                    )
+                    recordMiniTurn(prompt, runResult.summary)
+                    if (!silentVoice) {
+                        DolphinMemoryStore.recordConversationMemory(
+                            context = this@DolphinOverlayService,
+                            userText = prompt,
+                            assistantText = runResult.summary,
+                        )
+                        val displayText = if (showUserLine) "Wewe: $prompt\n\n${runResult.summary}" else runResult.summary
+                        updateBubbleReply(displayText, speak = speakResult, forceSpeak = forceSpeak)
+                    }
+                    return@launch
+                }
+
                 val memoryContext = DolphinMemoryStore.buildContextPrompt(this@DolphinOverlayService, prompt)
                 val historyContext = if (miniHistory.isNotEmpty()) {
                     buildString {
@@ -1735,7 +2173,31 @@ class DolphinOverlayService : Service() {
                     null
                 }
                 val cleanReply = com.example.agent.DolphinScreenAgent.stripActionTags(rawReply)
-                val finalReply = if (plannedAction != null) {
+                val finalReply = if (
+                    com.example.agent.DolphinScreenAgent.isInteractiveUiAction(plannedAction) &&
+                    com.example.agent.DolphinAccessibilityService.isRunning()
+                ) {
+                    val runResult = com.example.agent.DolphinAutonomousLoop.runGoal(
+                        context = this@DolphinOverlayService,
+                        goal = prompt,
+                        settingsStore = settingsStore,
+                        backendClient = backendClient,
+                        languageDirective = langDirective,
+                        initialAction = plannedAction,
+                        initialNote = cleanReply,
+                        isCancelled = { autonomousLoopCancelRequested },
+                        onProgress = { _, _, statusText ->
+                            if (!silentVoice) {
+                                mainHandler.post { updateBubbleReply(statusText, speak = false) }
+                            }
+                        },
+                    )
+                    runResult.summary
+                } else if (plannedAction is com.example.agent.PlannedScreenAction.NeedConfirm) {
+                    plannedAction.question.ifBlank { cleanReply }
+                } else if (plannedAction is com.example.agent.PlannedScreenAction.Done) {
+                    plannedAction.summary.ifBlank { cleanReply }
+                } else if (plannedAction != null) {
                     val (_, actionNote) = com.example.agent.DolphinScreenAgent.executePlannedAction(plannedAction)
                     if (cleanReply.isNotBlank()) "$cleanReply\n\n• $actionNote" else actionNote
                 } else {
@@ -1793,6 +2255,7 @@ class DolphinOverlayService : Service() {
         cardView = null
         messageTextView = null
         actionBtnView = null
+        actionsContainerView = null
         replyInputView = null
         sendBtnView = null
         expandBtnView = null
@@ -1893,10 +2356,13 @@ class DolphinOverlayService : Service() {
         private const val NOTIF_ID = 8042
         private const val GREETING_NOTIF_ID = 8043
         private const val ACTION_CONFIRM_NOTIF_ID = 8044
+        private const val WAKE_CHECK_NOTIF_ID = 8045
         private const val NEWS_NOTIF_BASE_ID = 8200
         private const val PREFS_GREETING = "dolphin_online_greeting_prefs"
         private const val KEY_LAST_GREETING_MS = "last_greeting_ms"
+        private const val KEY_LAST_WAKE_CHECK_MS = "last_wake_check_ms"
         private const val GREETING_COOLDOWN_MS = 5 * 60 * 1000L
+        private const val WAKE_CHECK_COOLDOWN_MS = 10 * 60 * 1000L
         private const val PREFS_BUBBLE_POS = "dolphin_bubble_positions"
         private const val KEY_TEXT_BUBBLE_X = "text_bubble_x"
         private const val KEY_TEXT_BUBBLE_Y = "text_bubble_y"
@@ -1906,6 +2372,7 @@ class DolphinOverlayService : Service() {
         const val ACTION_SHOW_MESSAGE = "com.example.overlay.SHOW_MESSAGE"
         const val ACTION_KEEP_ALIVE = "com.example.overlay.KEEP_ALIVE"
         const val ACTION_WIFI_NEWS_NOW = "com.example.overlay.WIFI_NEWS_NOW"
+        const val ACTION_WAKE_CHECK_SOCIAL = "com.example.overlay.WAKE_CHECK_SOCIAL"
         const val ACTION_EXECUTE_VOICE_COMMAND = "com.example.overlay.EXECUTE_VOICE_COMMAND"
         const val ACTION_VOICE_STATE = "com.example.overlay.VOICE_STATE"
         const val ACTION_SECURITY_WARNING = "com.example.overlay.SECURITY_WARNING"
@@ -1917,6 +2384,12 @@ class DolphinOverlayService : Service() {
         const val ACTION_STOP = "com.example.overlay.STOP"
         const val EXTRA_MESSAGE = "extra_message"
         const val EXTRA_EXPAND = "extra_expand"
+        const val EXTRA_ACTION_URL = "extra_action_url"
+        const val EXTRA_ACTION_LABEL = "extra_action_label"
+        const val EXTRA_TARGET_PKG = "extra_target_pkg"
+        const val EXTRA_OPEN_SOCIAL_TAB = "extra_open_social_tab"
+        const val EXTRA_OPEN_NOTIF_SETTINGS = "extra_open_notif_settings"
+        const val EXTRA_WAKE_REASON = "extra_wake_reason"
         const val EXTRA_VOICE_TEXT = "extra_voice_text"
         const val EXTRA_VOICE_LISTENING = "extra_voice_listening"
         const val EXTRA_SPEAK_WARNING = "extra_speak_warning"

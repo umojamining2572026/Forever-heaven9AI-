@@ -14,10 +14,12 @@ class DolphinKeepAliveJobService : JobService() {
         Log.i(TAG, "Keep-alive job running — verifying Dolphin 24/7 health")
         runCatching {
             DolphinAlwaysOnHelper.ensureRunning(applicationContext)
-            DolphinNotificationListener.requestListenerRebind(applicationContext)
+            if (!DolphinNotificationListener.isConnected()) {
+                DolphinNotificationListener.requestListenerRebind(applicationContext)
+            }
             if (
                 com.example.data.AppSettingsStore(applicationContext).current().autoReplyWhileAwayEnabled &&
-                DolphinNotificationStore.listenerConnected.value
+                DolphinNotificationListener.isConnected()
             ) {
                 DolphinNotificationListener.triggerActiveInboxScan(captureNonReplyable = false)
             }

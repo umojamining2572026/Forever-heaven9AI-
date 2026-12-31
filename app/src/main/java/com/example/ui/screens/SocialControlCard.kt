@@ -373,8 +373,8 @@ fun SocialControlCard(
                                         DolphinNotificationListener.requestListenerRebind(context)
                                         var connected = DolphinNotificationListener.isConnected()
                                         var tries = 0
-                                        while (!connected && tries < 10) {
-                                            kotlinx.coroutines.delay(350L)
+                                        while (!connected && tries < 15) {
+                                            kotlinx.coroutines.delay(400L)
                                             connected = DolphinNotificationListener.isConnected()
                                             tries += 1
                                         }
@@ -472,6 +472,34 @@ fun SocialControlCard(
                             style = MaterialTheme.typography.labelSmall,
                             color = Amber400,
                         )
+                    } else if (!listenerConnected) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "Inama: Inyuma yo kuvugurura app canke battery killer (Tecno/Infinix/Xiaomi/Samsung), zimya \"Dolphin AI Notification Tracker\" wongere uyicane muri Notification Access.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Amber400,
+                            )
+                            TextButton(
+                                onClick = { DolphinPermissionsHelper.openAutoStartOrBatterySettings(context) },
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("open_autostart_battery_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.BatteryChargingFull,
+                                    contentDescription = "Auto-start / Battery",
+                                    tint = Cyan400,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "Fungura Auto-start / Battery",
+                                    color = Cyan400,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -502,6 +530,16 @@ fun SocialControlCard(
                                 }
                             },
                             label = { Text(label) },
+                            leadingIcon = if (selected) {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = "$label iremerewe",
+                                        tint = Cyan400,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            } else null,
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = Sapphire900,
                                 selectedLabelColor = Cyan400,

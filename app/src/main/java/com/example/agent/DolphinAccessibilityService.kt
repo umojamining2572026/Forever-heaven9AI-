@@ -156,8 +156,13 @@ class DolphinAccessibilityService : AccessibilityService() {
                 val parentLabel = node.parent?.let { collectCombinedLabel(it, maxDepth = 1) }.orEmpty()
                 val name = effectiveLabel.ifBlank { parentLabel }.take(50)
                 if (name.isNotBlank()) {
+                    val stateDesc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        node.stateDescription?.toString()?.trim().orEmpty()
+                    } else {
+                        ""
+                    }
                     @Suppress("DEPRECATION")
-                    val state = if (node.isChecked) "ON" else "OFF"
+                    val state = stateDesc.ifBlank { if (node.isChecked) "ON" else "OFF" }
                     toggles.add("$name: $state")
                 }
             }
@@ -193,21 +198,35 @@ class DolphinAccessibilityService : AccessibilityService() {
         return runCatching { dispatchGesture(gesture, null, null) }.getOrDefault(false)
     }
 
-    private fun performSwipe(forward: Boolean): Boolean {
+    private fun performSwipeDirectionInternal(direction: String): Boolean {
         val dm = resources.displayMetrics
         val w = dm.widthPixels.toFloat().coerceAtLeast(300f)
         val h = dm.heightPixels.toFloat().coerceAtLeast(600f)
-        val x = w * 0.5f
-        val startY = if (forward) h * 0.72f else h * 0.30f
-        val endY = if (forward) h * 0.28f else h * 0.74f
+        val (sx, sy, ex, ey) = when (direction.trim().lowercase(Locale.ROOT)) {
+            "left" -> listOf(w * 0.82f, h * 0.50f, w * 0.18f, h * 0.50f)
+            "right" -> listOf(w * 0.18f, h * 0.50f, w * 0.82f, h * 0.50f)
+            "down" -> listOf(w * 0.50f, h * 0.28f, w * 0.50f, h * 0.74f)
+            else -> listOf(w * 0.50f, h * 0.74f, w * 0.50f, h * 0.28f) // up / scroll forward
+        }
         val path = Path().apply {
-            moveTo(x, startY)
-            lineTo(x, endY)
+            moveTo(sx, sy)
+            lineTo(ex, ey)
         }
         val stroke = GestureDescription.StrokeDescription(path, 0L, 280L)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         return runCatching { dispatchGesture(gesture, null, null) }.getOrDefault(false)
     }
+
+    private fun performLongTapAt(x: Float, y: Float): Boolean {
+        if (x <= 0f || y <= 0f) return false
+        val path = Path().apply { moveTo(x, y) }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 650L)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        return runCatching { dispatchGesture(gesture, null, null) }.getOrDefault(false)
+    }
+
+    private fun performSwipe(forward: Boolean): Boolean =
+        performSwipeDirectionInternal(if (forward) "up" else "down")
 
     private fun clickByLabelInternal(targetLabel: String): Boolean {
         val root = findTargetAppRoot() ?: return false
@@ -261,6 +280,85 @@ class DolphinAccessibilityService : AccessibilityService() {
         matched.getBoundsInScreen(bounds)
         if (!bounds.isEmpty) {
             return performTapAt(bounds.exactCenterX(), bounds.exactCenterY())
+        }
+        return false
+    }
+
+    private fun longClickByLabelInternal(targetLabel: String): Boolean {
+        val root = findTargetAppRoot() ?: return false
+        val needle = targetLabel.trim().lowercase(Locale.ROOT)
+        if (needle.isBlank()) return false
+
+        var bestNode: AccessibilityNodeInfo? = null
+        var bestScore = 0
+        fun evaluate(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 20) return
+            if (!node.isPassword) {
+                val direct = extractNodeLabel(node).lowercase(Locale.ROOT)
+                val combined = if (direct.isBlank() && (node.isClickable || node.isLongClickable)) {
+                    collectCombinedLabel(node, maxDepth = 2).lowercase(Locale.ROOT)
+                } else {
+                    ""
+                }
+                val score = when {
+                    direct == needle -> 100
+                    combined == needle -> 90
+                    needle.length >= 2 && direct.startsWith(needle) -> 80
+                    needle.length >= 2 && direct.contains(needle) -> 70
+                    needle.length >= 3 && combined.contains(needle) -> 60
+                    else -> 0
+                } + (if (node.isLongClickable) 15 else 0)
+                if (score > bestScore) {
+                    bestScore = score
+                    bestNode = node
+                }
+            }
+            for (i in 0 until node.childCount) {
+                evaluate(node.getChild(i), depth + 1)
+            }
+        }
+        evaluate(root, 0)
+        val matched = bestNode ?: return false
+        var candidate: AccessibilityNodeInfo? = matched
+        var steps = 0
+        while (candidate != null && steps < 6) {
+            if (candidate.isLongClickable && candidate.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) {
+                return true
+            }
+            candidate = candidate.parent
+            steps += 1
+        }
+        val bounds = Rect()
+        matched.getBoundsInScreen(bounds)
+        if (!bounds.isEmpty) {
+            return performLongTapAt(bounds.exactCenterX(), bounds.exactCenterY())
+        }
+        return false
+    }
+
+    private fun pressImeEnterInternal(): Boolean {
+        val root = findTargetAppRoot() ?: return false
+        var focusedEditable: AccessibilityNodeInfo? = null
+        var firstEditable: AccessibilityNodeInfo? = null
+        fun scan(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 20) return
+            if (node.isEditable && !node.isPassword) {
+                if (node.isFocused) focusedEditable = node
+                if (firstEditable == null) firstEditable = node
+            }
+            for (i in 0 until node.childCount) {
+                scan(node.getChild(i), depth + 1)
+            }
+        }
+        scan(root, 0)
+        val target = focusedEditable ?: firstEditable
+        if (target != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val imeActionId = AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id
+            if (target.performAction(imeActionId)) return true
+        }
+        val submitLabels = listOf("send", "search", "go", "submit", "done", "next", "tuma", "rechercher", "envoyer", "rondera", "ohereza")
+        for (lbl in submitLabels) {
+            if (clickByLabelInternal(lbl)) return true
         }
         return false
     }
@@ -362,7 +460,9 @@ class DolphinAccessibilityService : AccessibilityService() {
         fun isRunning(): Boolean = instanceRef?.get() != null
 
         fun isEnabledInSettings(context: Context): Boolean {
-            val expected = ComponentName(context, DolphinAccessibilityService::class.java).flattenToString()
+            val expected = ComponentName(context, DolphinAccessibilityService::class.java)
+            val full = expected.flattenToString()
+            val short = expected.flattenToShortString()
             val enabled = Settings.Secure.getString(
                 context.contentResolver,
                 Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
@@ -370,8 +470,14 @@ class DolphinAccessibilityService : AccessibilityService() {
             val splitter = TextUtils.SimpleStringSplitter(':')
             splitter.setString(enabled)
             while (splitter.hasNext()) {
-                val s = splitter.next()
-                if (s.equals(expected, ignoreCase = true)) return true
+                val s = splitter.next().trim()
+                if (s.equals(full, ignoreCase = true) || s.equals(short, ignoreCase = true)) return true
+                val parsed = ComponentName.unflattenFromString(s)
+                if (
+                    parsed != null &&
+                    parsed.packageName.equals(expected.packageName, ignoreCase = true) &&
+                    parsed.className.equals(expected.className, ignoreCase = true)
+                ) return true
             }
             return false
         }
@@ -387,6 +493,15 @@ class DolphinAccessibilityService : AccessibilityService() {
 
         fun clickVisibleControl(label: String): Boolean = instanceRef?.get()?.clickByLabelInternal(label) == true
 
+        fun longClickVisibleControl(label: String): Boolean =
+            instanceRef?.get()?.longClickByLabelInternal(label) == true
+
+        fun swipeDirection(direction: String): Boolean =
+            instanceRef?.get()?.performSwipeDirectionInternal(direction) == true
+
+        fun pressImeEnter(): Boolean =
+            instanceRef?.get()?.pressImeEnterInternal() == true
+
         fun scrollScreen(forward: Boolean): Boolean = instanceRef?.get()?.scrollInternal(forward) == true
 
         fun typeText(text: String, fieldHint: String = ""): Boolean =
@@ -401,6 +516,8 @@ class DolphinAccessibilityService : AccessibilityService() {
         fun performRecents(): Boolean = instanceRef?.get()?.performGlobalAction(GLOBAL_ACTION_RECENTS) == true
 
         fun openNotifications(): Boolean = instanceRef?.get()?.performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS) == true
+
+        fun openQuickSettings(): Boolean = instanceRef?.get()?.performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS) == true
 
         /**
          * Detects explicit Dolphin Eyes / Hands natural-language commands in Kirundi, English, French, or Swahili.

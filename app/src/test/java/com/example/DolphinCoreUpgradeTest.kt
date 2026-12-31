@@ -1005,4 +1005,208 @@ class DolphinCoreUpgradeTest {
             ),
         )
     }
+
+    @Test
+    fun `auto reply trimmer keeps replies short natural and clean without cutting sentences awkwardly`() {
+        val longReply = "**Mwaramutse!** Ndi neza cane, urakoze kumbaza. Weho amakuru yawe uyu musi ni gute? Ndizera ko vyose biriko bigenda neza hamwe n'umuryango wawe wose mu rugo."
+        val trimmed = com.example.overlay.DolphinNotificationListener.trimToConciseHumanReply(longReply, maxWords = 20)
+        assertFalse(trimmed.contains("**"))
+        assertTrue(trimmed.split(" ").size <= 20)
+        assertTrue(trimmed.endsWith(".") || trimmed.endsWith("?"))
+        assertTrue(trimmed.contains("Mwaramutse!"))
+    }
+
+    @Test
+    fun `concise human fallback matches sender language and stays short without false promises`() {
+        val rnGreet = com.example.overlay.DolphinNotificationListener.buildConciseHumanFallback("Mwaramutse, umeze gute?", "", "rn")
+        val enWhere = com.example.overlay.DolphinNotificationListener.buildConciseHumanFallback("Hey where are you?", "", "rn")
+        val frThanks = com.example.overlay.DolphinNotificationListener.buildConciseHumanFallback("Merci beaucoup !", "", "rn")
+        val swQuestion = com.example.overlay.DolphinNotificationListener.buildConciseHumanFallback("Bei ni ngapi?", "", "rn")
+
+        assertTrue(rnGreet.split(" ").size in 4..18)
+        assertTrue(enWhere.split(" ").size in 4..18)
+        assertTrue(frThanks.split(" ").size in 4..18)
+        assertTrue(swQuestion.split(" ").size in 4..18)
+        assertTrue(rnGreet.contains("neza", ignoreCase = true))
+        assertFalse(enWhere.contains("exact spot", ignoreCase = true))
+        assertTrue(frThanks.contains("plaisir", ignoreCase = true))
+        assertTrue(swQuestion.contains("punde", ignoreCase = true))
+    }
+
+    @Test
+    fun `news selector prioritizes kirundi sources first when requested`() {
+        val articles = listOf(
+            com.example.ai.NewsArticleItem(
+                title = "World Summit Opens Today in Europe",
+                source = "BBC World",
+                publishedAt = "Wed, 31 Dec 2026 12:00:00 GMT",
+                url = "https://bbc.co.uk/world/summit",
+                imageUrl = "",
+                videoUrl = "",
+            ),
+            com.example.ai.NewsArticleItem(
+                title = "Amakuru y'uyu musi i Bujumbura mu Burundi",
+                source = "BBC Gahuza",
+                publishedAt = "Wed, 31 Dec 2026 10:00:00 GMT",
+                url = "https://bbc.com/gahuza/burundi",
+                imageUrl = "",
+                videoUrl = "",
+            ),
+            com.example.ai.NewsArticleItem(
+                title = "Iwacu: Ibikorwa bishasha mu gisagara",
+                source = "Iwacu Burundi",
+                publishedAt = "Wed, 31 Dec 2026 09:00:00 GMT",
+                url = "https://iwacu-burundi.org/gisagara",
+                imageUrl = "",
+                videoUrl = "",
+            ),
+        )
+        val selected = com.example.ai.NewsAndMediaClient.selectFreshVariedArticles(
+            candidates = articles,
+            seenKeys = emptySet(),
+            limit = 3,
+            preferKirundiSources = true,
+        )
+        assertEquals(3, selected.size)
+        assertEquals("BBC Gahuza", selected[0].source)
+        assertEquals("Iwacu Burundi", selected[1].source)
+        assertEquals("BBC World", selected[2].source)
+    }
+
+    @Test
+    fun `screen agent detects kirundi english french and swahili hands-free multi-step goals`() {
+        val agent = com.example.agent.DolphinScreenAgent
+        assertTrue(agent.isMultiStepAutonomousGoal("Soma icra uyikore ubwonyene ntayikozeko"))
+        assertTrue(agent.isMultiStepAutonomousGoal("Genda kuri Settings hama uzimye Bluetooth"))
+        assertTrue(agent.isMultiStepAutonomousGoal("Go to Bluetooth and turn off the switch"))
+        assertTrue(agent.isMultiStepAutonomousGoal("Va dans Paramètres puis désactive Wi-Fi"))
+        assertTrue(agent.isMultiStepAutonomousGoal("Nenda kwenye mipangilio kisha zima Bluetooth"))
+        assertFalse(agent.isMultiStepAutonomousGoal("Mwaramutse, umeze gute?"))
+    }
+
+    @Test
+    fun `screen agent dangerous action guardrail blocks payment delete reset and uninstall buttons`() {
+        val agent = com.example.agent.DolphinScreenAgent
+        assertTrue(agent.isDangerousActionLabel("Pay now"))
+        assertTrue(agent.isDangerousActionLabel("Send money"))
+        assertTrue(agent.isDangerousActionLabel("Tuma amafaranga"))
+        assertTrue(agent.isDangerousActionLabel("Siba vyose"))
+        assertTrue(agent.isDangerousActionLabel("Factory reset"))
+        assertTrue(agent.isDangerousActionLabel("Uninstall"))
+        assertTrue(agent.isDangerousActionLabel("Lipa sasa"))
+        assertFalse(agent.isDangerousActionLabel("Bluetooth"))
+        assertFalse(agent.isDangerousActionLabel("Next"))
+    }
+
+    @Test
+    fun `screen agent parses open app wait confirm and done tags cleanly`() {
+        val agent = com.example.agent.DolphinScreenAgent
+        assertEquals(
+            com.example.agent.PlannedScreenAction.OpenApp("WhatsApp"),
+            agent.extractScreenAction("Ngiye gufungura WhatsApp. [ACTION:OPEN_APP|WhatsApp]"),
+        )
+        assertEquals(
+            com.example.agent.PlannedScreenAction.Wait("Loading list"),
+            agent.extractScreenAction("Ndindiriye. [ACTION:WAIT|Loading list]"),
+        )
+        assertEquals(
+            com.example.agent.PlannedScreenAction.NeedConfirm("Urashaka koko gutuma amafaranga?"),
+            agent.extractScreenAction("[ACTION:CONFIRM|Urashaka koko gutuma amafaranga?]"),
+        )
+        assertEquals(
+            com.example.agent.PlannedScreenAction.Done("Bluetooth yazimye neza."),
+            agent.extractScreenAction("Byarangiye! [ACTION:DONE|Bluetooth yazimye neza.]"),
+        )
+        assertEquals("Byarangiye!", agent.stripActionTags("Byarangiye! [ACTION:DONE|Bluetooth yazimye neza.]"))
+        assertTrue(agent.isInteractiveUiAction(com.example.agent.PlannedScreenAction.OpenApp("Settings")))
+        assertFalse(agent.isInteractiveUiAction(com.example.agent.PlannedScreenAction.Done("OK")))
+        assertFalse(agent.isInteractiveUiAction(com.example.agent.PlannedScreenAction.NeedConfirm("Sure?")))
+    }
+
+    @Test
+    fun `screen fingerprint changes when toggles or visible controls change`() {
+        val agent = com.example.agent.DolphinScreenAgent
+        val s1 = com.example.agent.VisibleScreenSnapshot(
+            packageName = "com.android.settings",
+            visibleTexts = listOf("Bluetooth"),
+            clickableLabels = listOf("Bluetooth", "Pair new device"),
+            editableHints = emptyList(),
+            toggleStates = listOf("Bluetooth: ON"),
+        )
+        val s2 = s1.copy(toggleStates = listOf("Bluetooth: OFF"))
+        val s3 = s1.copy()
+        assertEquals(agent.screenFingerprint(s1), agent.screenFingerprint(s3))
+        assertTrue(agent.screenFingerprint(s1) != agent.screenFingerprint(s2))
+    }
+
+    @Test
+    fun `screen agent parses full device control actions safely`() {
+        val agent = com.example.agent.DolphinScreenAgent
+        assertEquals(
+            com.example.agent.PlannedScreenAction.OpenSetting("bluetooth"),
+            agent.extractScreenAction("Ngiye muri Bluetooth. [ACTION:OPEN_SETTING|bluetooth]"),
+        )
+        assertEquals(
+            com.example.agent.PlannedScreenAction.QuickSettings,
+            agent.extractScreenAction("[ACTION:QUICK_SETTINGS]"),
+        )
+        assertEquals(
+            com.example.agent.PlannedScreenAction.LongClick("Message"),
+            agent.extractScreenAction("[ACTION:LONG_CLICK|Message]"),
+        )
+        assertEquals(
+            com.example.agent.PlannedScreenAction.Swipe("left"),
+            agent.extractScreenAction("[ACTION:SWIPE|left]"),
+        )
+        assertEquals(
+            com.example.agent.PlannedScreenAction.Submit,
+            agent.extractScreenAction("[ACTION:SUBMIT]"),
+        )
+        assertEquals(
+            com.example.agent.PlannedScreenAction.Torch("on"),
+            agent.extractScreenAction("[ACTION:TORCH|on]"),
+        )
+        assertEquals(
+            com.example.agent.PlannedScreenAction.Volume("mute"),
+            agent.extractScreenAction("[ACTION:VOLUME|mute]"),
+        )
+        assertEquals(
+            com.example.agent.PlannedScreenAction.Brightness("80"),
+            agent.extractScreenAction("[ACTION:BRIGHTNESS|80]"),
+        )
+        assertEquals(
+            com.example.agent.PlannedScreenAction.SetAlarm("06:30|Akazi"),
+            agent.extractScreenAction("[ACTION:SET_ALARM|06:30|Akazi]"),
+        )
+        assertEquals(
+            com.example.agent.PlannedScreenAction.SetTimer("10"),
+            agent.extractScreenAction("[ACTION:SET_TIMER|10]"),
+        )
+        assertEquals(
+            com.example.agent.PlannedScreenAction.Dial("+25779123456"),
+            agent.extractScreenAction("[ACTION:DIAL|+25779123456]"),
+        )
+        assertEquals(
+            com.example.agent.PlannedScreenAction.Sms("+25779123456", "Mwaramutse"),
+            agent.extractScreenAction("[ACTION:SMS|+25779123456|Mwaramutse]"),
+        )
+        assertEquals(
+            com.example.agent.PlannedScreenAction.OpenUrl("https://bbc.com/gahuza"),
+            agent.extractScreenAction("[ACTION:OPEN_URL|https://bbc.com/gahuza]"),
+        )
+        assertNull(agent.extractScreenAction("[ACTION:OPEN_URL|javascript:alert(1)]"))
+        assertTrue(agent.isInteractiveUiAction(com.example.agent.PlannedScreenAction.QuickSettings))
+        assertTrue(agent.isInteractiveUiAction(com.example.agent.PlannedScreenAction.Torch("on")))
+    }
+
+    @Test
+    fun `phone settings controller detects restricted toggle requests needing AI screen follow-through`() {
+        val ctrl = com.example.planner.PhoneSettingsController
+        assertTrue(ctrl.wantsScreenToggleFollowThrough("Zimya Bluetooth"))
+        assertTrue(ctrl.wantsScreenToggleFollowThrough("Turn off Wi-Fi"))
+        assertTrue(ctrl.wantsScreenToggleFollowThrough("Désactive mode avion"))
+        assertTrue(ctrl.wantsScreenToggleFollowThrough("Washa mobile data"))
+        assertFalse(ctrl.wantsScreenToggleFollowThrough("Fungura itara"))
+        assertFalse(ctrl.wantsScreenToggleFollowThrough("Shiraho alarme 06:30"))
+    }
 }

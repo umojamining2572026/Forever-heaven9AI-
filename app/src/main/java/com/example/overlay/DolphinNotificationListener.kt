@@ -63,9 +63,27 @@ class DolphinNotificationListener : NotificationListenerService() {
         DolphinAlwaysOnHelper.scheduleWatchdog(this, 15_000L)
     }
 
+    override fun onRebind(intent: android.content.Intent?) {
+        super.onRebind(intent)
+        activeInstanceRef = WeakReference(this)
+        DolphinNotificationStore.hydrate(this)
+        DolphinNotificationStore.setListenerConnected(true)
+        Log.i(TAG, "NotificationListener rebound")
+    }
+
     override fun onDestroy() {
         if (activeInstanceRef?.get() === this) {
             activeInstanceRef = null
+            DolphinNotificationStore.setListenerConnected(false)
+        }
+        if (
+            DolphinPermissionsHelper.isNotificationListenerEnabled(this) &&
+            !IntruderGuardStore.isEmergencyStopActive(this)
+        ) {
+            runCatching {
+                requestRebind(ComponentName(this, DolphinNotificationListener::class.java))
+            }
+            DolphinAlwaysOnHelper.scheduleWatchdog(this, 10_000L)
         }
         serviceScope.cancel()
         super.onDestroy()
@@ -362,7 +380,12 @@ class DolphinNotificationListener : NotificationListenerService() {
             } else {
                 "Icirarane kuri $appLabel: ${captured.senderTitle} — \"${captured.messageText.take(90)}\"."
             }
-            DolphinPermissionsHelper.showProactivePopup(this, msg)
+            DolphinPermissionsHelper.showProactivePopup(
+                context = this,
+                message = msg,
+                actionLabel = "Fungura $appLabel",
+                targetPackage = captured.packageName,
+            )
         }
         return needsReply
     }
@@ -477,8 +500,10 @@ class DolphinNotificationListener : NotificationListenerService() {
                         val interactiveNow = runCatching { pm?.isInteractive == true }.getOrDefault(false)
                         if (interactiveNow && settings.proactiveOverlayEnabled && DolphinPermissionsHelper.canDrawOverlays(this@DolphinNotificationListener)) {
                             DolphinPermissionsHelper.showProactivePopup(
-                                this@DolphinNotificationListener,
-                                "Nasubije ${captured.senderTitle} kuri $appLabel: \"$replyText\"",
+                                context = this@DolphinNotificationListener,
+                                message = "Nasubije ${captured.senderTitle} kuri $appLabel: \"$replyText\"",
+                                actionLabel = "Fungura $appLabel",
+                                targetPackage = captured.packageName,
                             )
                         }
                     } else {
@@ -651,17 +676,19 @@ class DolphinNotificationListener : NotificationListenerService() {
         }
         val memoryCtx = DolphinMemoryStore.buildContextPrompt(this, "$sender $message")
         val systemPrompt = buildString {
-            append("You are replying directly on WhatsApp/social messages AS Delphine herself (the owner of this phone). NEVER reveal, hint, or say that you are an AI, assistant, bot, program, automated reply, or language model.\n")
-            append("App: $appLabel | Contact: $sender.\n")
-            append("HUMAN CONVERSATION STYLE (CRITICAL):\n")
-            append("- NEVER reply with a single word like 'Sawa', 'Ego', 'Ok', 'Yes', 'Merci', or 'Vyakozwe'.\n")
-            append("- Talk naturally like a real human having an ongoing, warm conversation with $sender.\n")
-            append("- Read the full conversation history below, understand what $sender just said or asked, respond directly to it, and keep the conversation flowing naturally (acknowledge what they said, answer thoughtfully, and ask a gentle follow-up question when natural).\n")
-            append("- Write 2 to 3 natural, friendly sentences (around 15 to 75 words) in the SAME language $sender uses (default to natural Kirundi if unclear).$extraNote\n")
+            append("You are replying directly on $appLabel messages AS Delphine herself (owner of this phone). NEVER say or hint that you are an AI, bot, assistant, or automated reply.\n")
+            append("Contact: $sender.\n")
+            append("STRICT STYLE & ACCURACY RULES:\n")
+            append("- Write SHORT, warm, natural human texting: 1 short sentence (or 2 very short ones), strictly 4 to 20 words max.\n")
+            append("- Sound like a real person chatting fast and naturally — never robotic, never formal, never a single dry word like 'Sawa', 'Ego', 'Ok', or 'Yes'.\n")
+            append("- Reply in the EXACT SAME language $sender used (Kirundi, English, French, or Swahili; default to natural Kirundi if unclear). Keep spelling and grammar clean and accurate.\n")
+            append("- Read the chat history carefully so your reply matches the exact topic and never repeats or contradicts earlier messages.\n")
+            append("- ZERO GUESSING: NEVER invent prices, times, dates, locations, promises, names, or facts not present in the chat history, away note, or memory below.\n")
+            append("- If you lack the exact info to answer accurately (price, exact time, location, decision, payment), politely say you will check and reply shortly.$extraNote\n")
             if (memoryCtx.isNotBlank()) {
-                append(memoryCtx.take(650)).append("\n")
+                append("Known context:\n").append(memoryCtx.take(550)).append("\n")
             }
-            append("Write ONLY the ready-to-send WhatsApp message. No quotes, no labels, no AI disclaimers.")
+            append("Output ONLY the ready-to-send message. No quotes, no markdown, no prefixes.")
         }
         val payload = JSONObject().apply {
             put("prompt", message)
@@ -678,8 +705,8 @@ class DolphinNotificationListener : NotificationListenerService() {
                     payload = payload,
                     readTimeoutMs = if (attempt == 0) 14_000 else 12_000,
                 )
-                val extracted = RenderBackendClient.extractTextFromResponse(raw).trim().trim('"').take(500)
-                val cleaned = ChatIntentDetector.sanitizeHumanReply(extracted)
+                val extracted = RenderBackendClient.extractTextFromResponse(raw).trim().trim('"').take(260)
+                val cleaned = trimToConciseHumanReply(ChatIntentDetector.sanitizeHumanReply(extracted))
                 return if (cleaned.isBlank() || cleaned.equals("Vyakozwe.", ignoreCase = true) || cleaned.split(Regex("""\s+""")).size < 2) {
                     null
                 } else {
@@ -691,7 +718,7 @@ class DolphinNotificationListener : NotificationListenerService() {
                 if (attempt == 0) {
                     delay(800L)
                 } else {
-                    Log.w(TAG, "Auto-reply backend call failed after retry; using natural conversational fallback", err)
+                    Log.w(TAG, "Auto-reply backend call failed after retry; using short human fallback", err)
                 }
             }
         }
@@ -699,64 +726,14 @@ class DolphinNotificationListener : NotificationListenerService() {
     }
 
     /**
-     * Context-aware conversational human fallback used only when Render backend is unreachable,
-     * so contacts ALWAYS receive a natural multi-word human reply (never a lone word or AI mention).
+     * Context-aware short human fallback used only when Render backend is unreachable,
+     * so contacts ALWAYS receive a brief, natural, accurate human reply (never guessing facts).
      */
     private fun buildHumanFallbackReply(
         incomingText: String,
         awayNote: String,
         preferredLang: String,
-    ): String {
-        val custom = awayNote.trim()
-        if (custom.split(Regex("""\s+""")).size >= 4) return custom
-
-        val low = incomingText.lowercase(Locale.ROOT)
-        val isGreeting = listOf("mwaramutse", "bwakeye", "mwiriwe", "amakuru", "bite", "hi", "hello", "hey", "habari", "mambo", "bonjour", "salut")
-            .any { low.contains(it) }
-        val isQuestion = low.contains("?") ||
-            listOf("hehe", "ryari", "kuki", "angahe", "umeze gute", "where", "when", "how much", "price", "pourquoi", "ou es", "combien", "wapi", "lini", "ngapi")
-                .any { low.contains(it) }
-        val isWhere = listOf("hehe", "uri hehe", "where are you", "ou es-tu", "où es-tu", "uko wapi").any { low.contains(it) }
-        val isThanks = listOf("murakoze", "urakoze", "thanks", "thank you", "merci", "asante").any { low.contains(it) }
-        val looksSwahili = listOf("habari", "mambo", "sawa", "vipi", "karibu", "nisaidie", "asante", "wapi").any { low.contains(it) }
-        val looksEnglish = Regex("""\b(hi|hello|hey|how are you|please|thanks|where|when|call|ok|okay|price|need)\b""").containsMatchIn(low)
-        val looksFrench = Regex("""\b(bonjour|salut|bonsoir|merci|comment|cv|ca va|où|quand|combien|appel)\b""").containsMatchIn(low)
-
-        return when {
-            looksEnglish -> when {
-                isWhere -> "Hey! I'm a little busy right now and stepping around — let me know if it's urgent and I'll share my exact spot or call you right back."
-                isThanks -> "You're very welcome! Let me know if there's anything else you need me to check for you."
-                isGreeting -> "Hey! I'm doing well, thanks for checking in. How are things going on your side today?"
-                isQuestion -> "Good question! Give me just a quick moment to check and I'll give you a full answer right away."
-                else -> "Hey, I got your message! I'm tied up for just a few minutes, tell me a bit more and I'll reply properly right away."
-            }
-            looksSwahili -> when {
-                isWhere -> "Habari! Niko na shughuli kidogo sasa hivi — niambie kama ni jambo la haraka nikushirikishe nilipo au nikupigie."
-                isThanks -> "Asante sana nawe! Kama kuna kingine unachohitaji niambie tu."
-                isGreeting -> "Habari! Niko salama kabisa, asante kwa kuuliza. Vipi hali yako huko?"
-                isQuestion -> "Swali zuri sana! Nipe dakika chache tu niliangalie vizuri kisha nikujibu kikamilifu."
-                else -> "Nimepata ujumbe wako! Niko na shughuli kidogo kwa muda mfupi, niambie zaidi nitakujibu vizuri hivi punde."
-            }
-            looksFrench -> when {
-                isWhere -> "Salut ! Je suis un peu occupé pour le moment — dis-moi si c'est urgent et je te partage ma position ou je te rappelle tout de suite."
-                isThanks -> "Avec grand plaisir ! Dis-moi s'il y a autre chose que je peux regarder pour toi."
-                isGreeting -> "Salut ! Je vais bien, merci de prendre des nouvelles. Comment ça se passe de ton côté ?"
-                isQuestion -> "Bonne question ! Laisse-moi juste un petit instant pour vérifier et je te réponds en détail."
-                else -> "J'ai bien reçu ton message ! Je suis occupé quelques minutes, dis-moi en plus et je te réponds comme il faut juste après."
-            }
-            preferredLang.equals("en", ignoreCase = true) ->
-                "Hey, I got your message! Give me a quick moment and I'll write you back properly — how are things on your side?"
-            preferredLang.equals("sw", ignoreCase = true) ->
-                "Nimepata ujumbe wako! Nipe dakika chache tu nikujibu vizuri — vipi hali yako huko?"
-            else -> when {
-                isWhere -> "Mwiriwe! Ndi muvy'akazi kanya gato, ariko mbwira nimba ari ivyihutirwa ndagusangire aho ndi canke nguterefone vuba."
-                isThanks -> "Ntaco! Urakoze nawe kandi niwagira ikindi ukeneye ntutine kumbwira."
-                isGreeting -> "Amahoro! Ndi neza cane, urakoze kumbaza. Weho amakuru yawe uyu musi ni gute?"
-                isQuestion -> "Ikibazo ciza cane! Ndaba umwanya muto gato ndabisuzume neza hama ndaguhe inyishu yuzuye."
-                else -> "Mbonye ubutumwa bwawe! Ndi muvy'akazi akanya gato, ariko nyigirira ico ukeneye cose ndakwishura neza vuba cane."
-            }
-        }
-    }
+    ): String = buildConciseHumanFallback(incomingText, awayNote, preferredLang)
 
     private fun extractReplyAction(notification: Notification): ReplyActionHandle? {
         fun pickFreeForm(action: Notification.Action): ReplyActionHandle? {
@@ -883,6 +860,96 @@ class DolphinNotificationListener : NotificationListenerService() {
         )
 
         fun isConnected(): Boolean = activeInstanceRef?.get() != null
+
+        internal fun trimToConciseHumanReply(raw: String, maxWords: Int = 26): String {
+            val cleaned = raw
+                .replace(Regex("""[*_`#]+"""), "")
+                .replace(Regex("""^\s*[-•]\s+"""), "")
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+                .trim('"', '\'')
+            if (cleaned.isBlank()) return ""
+            val words = cleaned.split(" ")
+            if (words.size <= maxWords) return cleaned
+
+            // Prefer stopping cleanly at the end of the 1st or 2nd complete sentence within maxWords.
+            val sentenceMatches = Regex("""[^.!?]+[.!?]+""").findAll(cleaned).map { it.value.trim() }.toList()
+            if (sentenceMatches.isNotEmpty()) {
+                val acc = StringBuilder()
+                for (sentence in sentenceMatches) {
+                    val candidate = if (acc.isEmpty()) sentence else "$acc $sentence"
+                    if (candidate.split(" ").size <= maxWords) {
+                        if (acc.isNotEmpty()) acc.append(' ')
+                        acc.append(sentence)
+                    } else {
+                        break
+                    }
+                    if (sentenceMatches.indexOf(sentence) >= 1) break
+                }
+                if (acc.isNotEmpty()) return acc.toString().trim()
+            }
+            return words.take(maxWords).joinToString(" ").trimEnd(',', ';', ':', '-') + "."
+        }
+
+        internal fun buildConciseHumanFallback(
+            incomingText: String,
+            awayNote: String,
+            preferredLang: String,
+        ): String {
+            val custom = awayNote.trim()
+            if (custom.split(Regex("""\s+""")).size >= 4) return trimToConciseHumanReply(custom, maxWords = 24)
+
+            val low = incomingText.lowercase(Locale.ROOT)
+            val isGreeting = Regex("""\b(mwaramutse|bwakeye|mwiriwe|amahoro|amakuru|bite|umeze|hi|hello|hey|habari|mambo|bonjour|salut|bonsoir)\b""")
+                .containsMatchIn(low)
+            val isWhere = Regex("""\b(hehe|uri hehe|where are you|ou es-tu|où es-tu|uko wapi)\b""").containsMatchIn(low)
+            val isThanks = Regex("""\b(murakoze|urakoze|thanks|thank you|merci|asante)\b""").containsMatchIn(low)
+            val isQuestion = low.contains("?") ||
+                Regex("""\b(hehe|ryari|kuki|angahe|gute|where|when|how much|price|pourquoi|combien|wapi|lini|ngapi)\b""")
+                    .containsMatchIn(low)
+            val looksKirundi = Regex("""\b(mwaramutse|bwakeye|mwiriwe|amahoro|amakuru|bite|umeze|murakoze|urakoze|hehe|ryari|kuki|angahe|ngomba|ndaba|ndashaka|canke|kandi|gute|ubutumwa)\b""")
+                .containsMatchIn(low)
+            val looksSwahili = Regex("""\b(habari|mambo|vipi|karibu|nisaidie|asante|wapi|lini|ngapi|sawa|salama)\b""").containsMatchIn(low)
+            val looksFrench = Regex("""\b(bonjour|salut|bonsoir|merci|comment|ca va|ça va|où|ou es|quand|combien|appel|oui|non)\b""").containsMatchIn(low)
+            val looksEnglish = Regex("""\b(hi|hello|hey|how are you|please|thanks|thank you|where|when|call|okay|price|need|help)\b""").containsMatchIn(low)
+
+            return when {
+                !looksKirundi && looksEnglish -> when {
+                    isWhere -> "Stepped away briefly, I'll let you know soon."
+                    isThanks -> "You're welcome! Let me know if you need anything."
+                    isGreeting -> "Hey! I'm doing good, thanks. How are you?"
+                    isQuestion -> "Let me check quickly and reply accurately in a bit."
+                    else -> "Got your message! I'll reply properly in a moment."
+                }
+                !looksKirundi && looksSwahili -> when {
+                    isWhere -> "Niko na shughuli kidogo, nitakwambia hivi karibuni."
+                    isThanks -> "Asante sana! Kama kuna kingine niambie tu."
+                    isGreeting -> "Habari! Niko salama, asante. Vipi wewe?"
+                    isQuestion -> "Naliangalia kisha nikujibu vizuri hivi punde."
+                    else -> "Nimepata ujumbe wako! Nitakujibu vizuri hivi punde."
+                }
+                !looksKirundi && looksFrench -> when {
+                    isWhere -> "Je suis un peu occupé, je te dis ça vite."
+                    isThanks -> "Avec plaisir ! Dis-moi si tu as besoin d'autre chose."
+                    isGreeting -> "Salut ! Je vais bien, merci. Et toi ?"
+                    isQuestion -> "Je vérifie et je te réponds vite."
+                    else -> "Bien reçu ! Je te réponds dans un instant."
+                }
+                !looksKirundi && preferredLang.equals("en", ignoreCase = true) ->
+                    "Got your message! I'll reply properly in a moment."
+                !looksKirundi && preferredLang.equals("fr", ignoreCase = true) ->
+                    "Bien reçu ! Je te réponds dans un instant."
+                !looksKirundi && preferredLang.equals("sw", ignoreCase = true) ->
+                    "Nimepata ujumbe wako! Nitakujibu vizuri hivi punde."
+                else -> when {
+                    isWhere -> "Ndahuze gato ubu, ndakubwira neza vuba."
+                    isThanks -> "Ntaco, urakoze nawe! Niwagira ikindi umbwire."
+                    isGreeting -> "Amahoro! Ndi neza, urakoze. Weho umeze gute?"
+                    isQuestion -> "Ndaba akanya gato ndabisuzume, ndakwishura neza vuba."
+                    else -> "Mbonye ubutumwa bwawe! Ndakwishura neza vuba."
+                }
+            }
+        }
 
         /**
          * Immediately scans all active notifications so any waiting contacts get auto-replied right now.

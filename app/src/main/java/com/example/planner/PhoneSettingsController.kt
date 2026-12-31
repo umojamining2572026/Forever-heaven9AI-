@@ -551,6 +551,75 @@ object PhoneSettingsController {
         return if (opened) SettingsCommandResult(true, reply) else null
     }
 
+    fun openSettingByKey(context: Context, key: String): SettingsCommandResult {
+        val norm = key.trim().lowercase(Locale.ROOT)
+        return openSpecificSettingsScreen(context, norm)
+            ?: run {
+                val ok = safeStart(context, Intent(Settings.ACTION_SETTINGS))
+                SettingsCommandResult(ok, if (ok) "Nafunguye Settings za telefone." else "Sinashoboye gufungura Settings.")
+            }
+    }
+
+    fun setTorchDirect(context: Context, arg: String): SettingsCommandResult {
+        val low = arg.trim().lowercase(Locale.ROOT)
+        val target = when {
+            low == "off" || low == "false" || hasOffWord(low) -> false
+            low == "on" || low == "true" || hasOnWord(low) -> true
+            else -> !lastTorchState
+        }
+        return toggleFlashlight(context, target)
+    }
+
+    fun setVolumeDirect(context: Context, arg: String): SettingsCommandResult {
+        val low = arg.trim().lowercase(Locale.ROOT)
+        return when {
+            low == "mute" || low == "silent" -> setRingerMode(context, AudioManager.RINGER_MODE_SILENT)
+            low == "vibrate" -> setRingerMode(context, AudioManager.RINGER_MODE_VIBRATE)
+            low == "normal" || low == "unmute" -> setRingerMode(context, AudioManager.RINGER_MODE_NORMAL)
+            else -> adjustVolume(context, low)
+        }
+    }
+
+    fun setBrightnessDirect(context: Context, arg: String): SettingsCommandResult =
+        adjustBrightness(context, arg.trim().lowercase(Locale.ROOT))
+
+    fun setAlarmDirect(context: Context, arg: String): SettingsCommandResult {
+        val parts = arg.split("|", limit = 2)
+        val time = parts.firstOrNull().orEmpty().trim()
+        val label = parts.getOrNull(1).orEmpty().trim()
+        val synthetic = "set alarm $time $label".trim()
+        return handleAlarmOrTimer(context, synthetic.lowercase(Locale.ROOT), synthetic)
+            ?: SettingsCommandResult(false, "Sinashoboye gushiraho alarme: \"$arg\".")
+    }
+
+    fun setTimerDirect(context: Context, minutesRaw: String): SettingsCommandResult {
+        val synthetic = "timer ${minutesRaw.trim()} minutes"
+        return handleAlarmOrTimer(context, synthetic.lowercase(Locale.ROOT), synthetic)
+            ?: SettingsCommandResult(false, "Sinashoboye gushiraho timer: \"$minutesRaw\".")
+    }
+
+    /**
+     * True when the owner asked to change/toggle something inside a Settings panel
+     * (like Wi-Fi, Bluetooth, Airplane mode, Hotspot, Mobile Data, Dark Mode) where
+     * Android only lets Dolphin open the panel — so the AI screen brain should follow through
+     * by reading the toggle on screen and tapping it!
+     */
+    fun wantsScreenToggleFollowThrough(rawPrompt: String): Boolean {
+        val low = rawPrompt.trim().lowercase(Locale.ROOT)
+        if (low.isBlank()) return false
+        val hasToggleVerb = listOf(
+            "zimya", "zima", "cana", "hagarika", "turn off", "turn on", "switch off", "switch on",
+            "disable", "enable", "désactive", "desactive", "active", "éteins", "eteins", "allume",
+            "zima", "washa", "uzimye", "ucane", "uhindure",
+        ).any { low.contains(it) }
+        val isRestrictedToggleTarget = listOf(
+            "bluetooth", "wifi", "wi-fi", "airplane", "avion", "ndege", "hotspot",
+            "mobile data", "internet", "data", "dark mode", "mode sombre", "location", "gps", "nfc",
+            "battery saver", "mode avion", "rotation",
+        ).any { low.contains(it) }
+        return hasToggleVerb && isRestrictedToggleTarget
+    }
+
     private fun hasOnWord(low: String): Boolean =
         listOf("cana", "fungura", "wakisha", "allume", "turn on", "enable", " on", "active", "activer").any { low.contains(it) } ||
             low.endsWith(" on")

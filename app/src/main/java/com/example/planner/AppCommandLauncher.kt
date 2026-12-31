@@ -344,6 +344,9 @@ object AppCommandLauncher {
         return null
     }
 
+    fun openAppByName(context: Context, appName: String): InstalledAppInfo? =
+        launchMatchingApp(context, appName)
+
     private fun launchMatchingApp(context: Context, queryRaw: String): InstalledAppInfo? {
         val query = queryRaw.trim().lowercase(Locale.ROOT)
         if (query.isBlank()) return null

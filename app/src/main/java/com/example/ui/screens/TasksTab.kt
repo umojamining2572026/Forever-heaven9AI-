@@ -239,14 +239,32 @@ fun TasksTab(
                                             retryingPlanId = plan.id
                                             scope.launch {
                                                 try {
-                                                    PhoneAiAgentExecutor.executePhoneGoal(
-                                                        context = context,
-                                                        rawPrompt = plan.goal,
-                                                        settingsStore = settingsStore,
-                                                        socialClient = null,
-                                                        isOnline = isOnlineNow(),
-                                                        language = settingsStore.current().appLanguage,
-                                                    )
+                                                    val online = isOnlineNow()
+                                                    val runAutonomous = online &&
+                                                        com.example.agent.DolphinAccessibilityService.isRunning() &&
+                                                        (plan.plannerSource == "autonomous_screen_agent" ||
+                                                            com.example.planner.PhoneSettingsController.wantsScreenToggleFollowThrough(plan.goal))
+                                                    if (runAutonomous) {
+                                                        val backendClient = com.example.ai.RenderBackendClient(settingsStore)
+                                                        com.example.agent.DolphinAutonomousLoop.runGoal(
+                                                            context = context,
+                                                            goal = plan.goal,
+                                                            settingsStore = settingsStore,
+                                                            backendClient = backendClient,
+                                                            languageDirective = settingsStore.current().appLanguage,
+                                                            isCancelled = { false },
+                                                            onProgress = { _, _, _ -> },
+                                                        )
+                                                    } else {
+                                                        PhoneAiAgentExecutor.executePhoneGoal(
+                                                            context = context,
+                                                            rawPrompt = plan.goal,
+                                                            settingsStore = settingsStore,
+                                                            socialClient = null,
+                                                            isOnline = online,
+                                                            language = settingsStore.current().appLanguage,
+                                                        )
+                                                    }
                                                 } finally {
                                                     agentPlans = AgentTaskRunner.loadPlans(context)
                                                     retryingPlanId = null

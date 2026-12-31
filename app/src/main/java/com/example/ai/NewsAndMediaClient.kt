@@ -78,10 +78,12 @@ class NewsAndMediaClient(
         }
 
         val mergedPool = (directArticles + backendResult?.media?.articles.orEmpty())
+        val preferKirundi = targetLang.equals("rn", ignoreCase = true) || targetLang.equals("auto", ignoreCase = true) || targetLang.isBlank()
         val mergedArticles = selectFreshVariedArticles(
             candidates = mergedPool,
             seenKeys = excludeArticleKeys,
             limit = maxArticles.coerceIn(1, 12),
+            preferKirundiSources = preferKirundi,
         )
 
         // 2. Fetch strictly topic-relevant photos (never blind Wikipedia guesses on full news headlines!)
@@ -240,10 +242,12 @@ class NewsAndMediaClient(
 
         if (isGeneralQuery || queryTokens.isEmpty()) {
             val allItems = perSource.flatMap { it.second }
+            val preferKirundi = preferredLanguage.equals("rn", ignoreCase = true) || preferredLanguage.equals("auto", ignoreCase = true) || preferredLanguage.isBlank()
             selectFreshVariedArticles(
                 candidates = allItems,
                 seenKeys = excludeArticleKeys,
                 limit = 16,
+                preferKirundiSources = preferKirundi,
             )
         } else {
             // Topic search: keep ONLY articles that genuinely match the requested topic or came from targeted Google News!
@@ -661,6 +665,7 @@ class NewsAndMediaClient(
             candidates: List<NewsArticleItem>,
             seenKeys: Set<String>,
             limit: Int = 6,
+            preferKirundiSources: Boolean = false,
         ): List<NewsArticleItem> {
             if (candidates.isEmpty() || limit <= 0) return emptyList()
             val localSeen = HashSet<String>(seenKeys)
@@ -672,12 +677,17 @@ class NewsAndMediaClient(
                 val bucketKey = art.source.trim().lowercase(Locale.ROOT).ifBlank { "general" }
                 bySource.getOrPut(bucketKey) { mutableListOf() }.add(art)
             }
-            // Sort each source bucket newest first
+            fun isKirundiBucket(list: List<NewsArticleItem>): Boolean {
+                val src = list.firstOrNull()?.source?.lowercase(Locale.ROOT).orEmpty()
+                return src.contains("gahuza") || src.contains("iwacu") || src.contains("burundi")
+            }
+            // Sort each source bucket newest first, putting Kirundi/Burundi sources first when requested
             val buckets = bySource.values.map { list ->
                 list.sortedByDescending { parseRssPubDateMillis(it.publishedAt) }.toMutableList()
-            }.sortedByDescending { bucket ->
-                bucket.firstOrNull()?.let { parseRssPubDateMillis(it.publishedAt) } ?: 0L
-            }
+            }.sortedWith(
+                compareByDescending<MutableList<NewsArticleItem>> { preferKirundiSources && isKirundiBucket(it) }
+                    .thenByDescending { bucket -> bucket.firstOrNull()?.let { parseRssPubDateMillis(it.publishedAt) } ?: 0L }
+            )
             val result = mutableListOf<NewsArticleItem>()
             var round = 0
             while (result.size < limit && round < 20) {

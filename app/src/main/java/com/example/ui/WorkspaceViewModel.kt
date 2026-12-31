@@ -140,6 +140,14 @@ class WorkspaceViewModel(
     private val _bannerMessage = MutableStateFlow<String?>(null)
     val bannerMessage: StateFlow<String?> = _bannerMessage.asStateFlow()
 
+    @Volatile
+    private var autonomousStopRequested = false
+
+    fun stopAutonomousPhoneTask() {
+        autonomousStopRequested = true
+        _bannerMessage.value = "Ndiriko ndahagarika igikorwa ca AI..."
+    }
+
     private var pendingContactAction: ParsedContactAction? = null
     private val _requestContactsPermissionEvent = MutableStateFlow(0)
     val requestContactsPermissionEvent: StateFlow<Int> = _requestContactsPermissionEvent.asStateFlow()
@@ -474,6 +482,7 @@ class WorkspaceViewModel(
             }
 
             if (isPhoneAgentTask) {
+                autonomousStopRequested = false
                 _agentThinking.value = true
                 var fellThroughToChat = false
                 try {
@@ -487,7 +496,52 @@ class WorkspaceViewModel(
                     )
                     val wasUnhandledLocal = agentResult.toolCalls == listOf("local_agent") &&
                         agentResult.plan.overallStatus == com.example.ai.AgentTaskStatus.FAILED
-                    if (wasUnhandledLocal && online) {
+                    val needsToggleFollowThrough =
+                        com.example.planner.PhoneSettingsController.wantsScreenToggleFollowThrough(text) &&
+                            com.example.agent.DolphinAccessibilityService.isRunning() &&
+                            online
+                    if (needsToggleFollowThrough) {
+                        kotlinx.coroutines.delay(950L)
+                        val langDir = languageDirectiveForChat(appSettings.value.appLanguage)
+                        val loopResult = com.example.agent.DolphinAutonomousLoop.runGoal(
+                            context = appContext,
+                            goal = text,
+                            settingsStore = appSettingsStore,
+                            backendClient = backendClient,
+                            languageDirective = langDir,
+                            isCancelled = { autonomousStopRequested },
+                            onProgress = { _, _, statusText -> _bannerMessage.value = statusText },
+                        )
+                        _bannerMessage.value = loopResult.summary.take(120)
+                        repository.addAiMessage(
+                            conversationId = targetConvId,
+                            role = "assistant",
+                            text = loopResult.summary,
+                            status = "delivered",
+                            model = "Dolphin AI Screen Agent",
+                            toolCalls = (agentResult.toolCalls + "autonomous_screen_agent").distinct(),
+                        )
+                    } else if (wasUnhandledLocal && online && com.example.agent.DolphinAccessibilityService.isRunning()) {
+                        val langDir = languageDirectiveForChat(appSettings.value.appLanguage)
+                        val loopResult = com.example.agent.DolphinAutonomousLoop.runGoal(
+                            context = appContext,
+                            goal = text,
+                            settingsStore = appSettingsStore,
+                            backendClient = backendClient,
+                            languageDirective = langDir,
+                            isCancelled = { autonomousStopRequested },
+                            onProgress = { _, _, statusText -> _bannerMessage.value = statusText },
+                        )
+                        _bannerMessage.value = loopResult.summary.take(120)
+                        repository.addAiMessage(
+                            conversationId = targetConvId,
+                            role = "assistant",
+                            text = loopResult.summary,
+                            status = "delivered",
+                            model = "Dolphin AI Screen Agent",
+                            toolCalls = listOf("autonomous_screen_agent"),
+                        )
+                    } else if (wasUnhandledLocal && online) {
                         fellThroughToChat = true
                     } else {
                         if (agentResult.needsContactsPermission && agentResult.pendingContactAction != null) {
@@ -516,6 +570,51 @@ class WorkspaceViewModel(
                 if (!fellThroughToChat) return@launch
             }
 
+            // Route any natural screen/multi-step hands-free phone request directly to the AI Screen Agent!
+            val isAutonomousScreenGoal = attachmentUri == null && !isFbPhotoShare && musicQuery == null && newsQuery == null &&
+                (com.example.agent.DolphinScreenAgent.isMultiStepAutonomousGoal(text) ||
+                    com.example.agent.DolphinScreenAgent.isScreenContextRequest(text))
+            if (isAutonomousScreenGoal && online) {
+                if (!com.example.agent.DolphinAccessibilityService.isRunning()) {
+                    val msg = "Kugira AI igenzure telefone yawe kandi ifyonde kumabuto ubwayo, cana \"Dolphin AI Eyes & Hands\" muri Settings → Accessibility hama wongere umbwire."
+                    _bannerMessage.value = msg.take(120)
+                    repository.addAiMessage(
+                        conversationId = targetConvId,
+                        role = "assistant",
+                        text = msg,
+                        status = "delivered",
+                        model = "Dolphin AI Screen Agent",
+                    )
+                    return@launch
+                }
+                autonomousStopRequested = false
+                _agentThinking.value = true
+                try {
+                    val langDir = languageDirectiveForChat(appSettings.value.appLanguage)
+                    val loopResult = com.example.agent.DolphinAutonomousLoop.runGoal(
+                        context = appContext,
+                        goal = text,
+                        settingsStore = appSettingsStore,
+                        backendClient = backendClient,
+                        languageDirective = langDir,
+                        isCancelled = { autonomousStopRequested },
+                        onProgress = { _, _, statusText -> _bannerMessage.value = statusText },
+                    )
+                    _bannerMessage.value = loopResult.summary.take(120)
+                    repository.addAiMessage(
+                        conversationId = targetConvId,
+                        role = "assistant",
+                        text = loopResult.summary,
+                        status = "delivered",
+                        model = "Dolphin AI Screen Agent",
+                        toolCalls = listOf("autonomous_screen_agent"),
+                    )
+                } finally {
+                    _agentThinking.value = false
+                }
+                return@launch
+            }
+
             if (musicQuery != null) {
                 handleMusicCommandFromChat(targetConvId, musicQuery, text)
                 return@launch
@@ -540,6 +639,14 @@ class WorkspaceViewModel(
                 attachedImage = attachedBitmap,
             )
         }
+    }
+
+    private fun languageDirectiveForChat(appLanguage: String): String = when (appLanguage.lowercase(java.util.Locale.ROOT)) {
+        "fr" -> "French (unless the user wrote in another language, then match their language)"
+        "en" -> "English (unless the user wrote in another language, then match their language)"
+        "sw" -> "Swahili (unless the user wrote in another language, then match their language)"
+        "auto" -> "the exact same language the user just wrote in (default to Kirundi if unclear)"
+        else -> "natural Kirundi (unless the user wrote in another language, then match their language)"
     }
 
     fun onContactsPermissionResult(granted: Boolean) {
@@ -2280,7 +2387,7 @@ class WorkspaceViewModel(
                 append("Reply directly AS Delphine herself (NEVER say you are an AI, assistant, bot, or automated message).\n")
                 append("App: $appLabel | Sender: $sender\n")
                 append("Incoming message: \"$message\"$extraNote\n")
-                append("Write ONLY a polite, warm, natural 1-sentence reply (max 30 words) in the SAME language as the incoming message (default to Kirundi if unclear). Do not include quotes or prefixes.")
+                append("Write ONLY 1 short, warm, natural human sentence (4 to 20 words max) in the EXACT SAME language as the incoming message (Kirundi, English, French, or Swahili; default to Kirundi if unclear). Never guess prices, times, locations, or promises you do not know. If unsure, politely say you will check and reply shortly. No quotes or prefixes.")
             }
             val payload = JSONObject().apply {
                 put("prompt", prompt)
@@ -2288,8 +2395,10 @@ class WorkspaceViewModel(
                 put("model", appSettings.value.defaultAiModelId)
             }
             val raw = backendClient.postJson(RenderBackendClient.CHAT_ENDPOINT, payload, readTimeoutMs = 20_000)
-            val reply = ChatIntentDetector.sanitizeHumanReply(
-                RenderBackendClient.extractTextFromResponse(raw).trim().trim('"').take(240)
+            val reply = com.example.overlay.DolphinNotificationListener.trimToConciseHumanReply(
+                ChatIntentDetector.sanitizeHumanReply(
+                    RenderBackendClient.extractTextFromResponse(raw).trim().trim('"').take(240)
+                )
             )
             require(reply.isNotBlank()) { "Ntivyakunze gutegura igisubizo." }
             reply
