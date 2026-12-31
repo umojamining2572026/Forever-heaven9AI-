@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.HealthAndSafety
@@ -90,7 +91,7 @@ import com.example.ui.theme.Sapphire500
 
 enum class PhoneMenuDestination {
     DOLPHIN_AI,
-    LEARN,
+    WEATHER_STONE,
     VOICE_BUBBLE,
     OVERLAY_CHAT,
     VIDEO_STUDIO,
@@ -138,7 +139,7 @@ fun PhoneMenuScreen(
     val allItems = remember {
         listOf(
             PhoneMenuItem("dolphin_ai", PhoneMenuDestination.DOLPHIN_AI, "Dolphin AI", "Chat & ubwenge", Icons.Rounded.AutoAwesome, Sapphire400, "ai chat ubwenge ibibazo"),
-            PhoneMenuItem("learn", PhoneMenuDestination.LEARN, "AI Ivyigwa", "Kwiga & quiz", Icons.Rounded.School, Cyan400, "learn kwiga school ivyigwa"),
+            PhoneMenuItem("weather_stone", PhoneMenuDestination.WEATHER_STONE, "Ikirere & Amabuye", "Imvura & AI Scan", Icons.Rounded.Cloud, Cyan400, "ikirere imvura weather rain ibuye ibiye amabuye stone mineral rock gold diamond"),
             PhoneMenuItem("voice_bubble", PhoneMenuDestination.VOICE_BUBBLE, "Ijwi Bubble", "Vuga gikore", Icons.Rounded.Mic, Cyan400, "voice ijwi mic speak"),
             PhoneMenuItem("overlay_chat", PhoneMenuDestination.OVERLAY_CHAT, "Akadirisha", "Floating chat", Icons.Rounded.ChatBubbleOutline, Sapphire500, "overlay floating akadirisha"),
             PhoneMenuItem("video_studio", PhoneMenuDestination.VIDEO_STUDIO, "Video Studio", "AI films", Icons.Rounded.Movie, Rose400, "video film studio movie"),

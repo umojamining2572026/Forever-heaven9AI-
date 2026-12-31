@@ -15,11 +15,13 @@ object DailyPlannerScheduler {
     const val ACTION_MORNING_KICKOFF = "com.example.action.MORNING_KICKOFF"
     const val ACTION_RUN_DAILY_ACTION = "com.example.action.RUN_DAILY_ACTION"
     const val ACTION_LEARNING_REMINDER = "com.example.action.LEARNING_REMINDER"
+    const val ACTION_WEATHER_CHECK = "com.example.action.WEATHER_CHECK"
     const val EXTRA_DAILY_ACTION_ID = "extra_daily_action_id"
 
     private const val REQ_EVENING = 7101
     private const val REQ_MORNING = 7102
     private const val REQ_LEARNING = 7103
+    private const val REQ_WEATHER = 7104
 
     fun syncDailySchedules(context: Context, prefs: PlannerPreferences) {
         if (prefs.eveningEnabled) {
@@ -52,6 +54,15 @@ object DailyPlannerScheduler {
 
     fun cancelLearningReminder(context: Context) {
         cancelAlarm(context, ACTION_LEARNING_REMINDER, REQ_LEARNING)
+    }
+
+    fun scheduleWeatherCheck(context: Context, intervalHours: Long = 3L) {
+        val triggerMs = System.currentTimeMillis() + intervalHours.coerceIn(1L, 12L) * 60L * 60L * 1000L
+        scheduleWakeup(context, ACTION_WEATHER_CHECK, REQ_WEATHER, triggerMs)
+    }
+
+    fun cancelWeatherCheck(context: Context) {
+        cancelAlarm(context, ACTION_WEATHER_CHECK, REQ_WEATHER)
     }
 
     fun scheduleAction(context: Context, action: DailyAction) {

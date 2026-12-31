@@ -161,6 +161,12 @@ object DolphinNotificationStore {
     fun getCachedReplyHandle(packageName: String, senderTitle: String): ReplyActionHandle? =
         replyHandlesByContact[pkgContactKey(packageName, senderTitle)]
 
+    fun invalidateReplyHandle(notificationId: String, packageName: String, senderTitle: String) {
+        replyHandles.remove(notificationId)
+        replyHandlesByContact.remove(pkgContactKey(packageName, senderTitle))
+        refreshHandleCount()
+    }
+
     fun hasReplyHandle(id: String): Boolean {
         if (replyHandles.containsKey(id)) return true
         val item = _notifications.value.firstOrNull { it.id == id } ?: return false
@@ -493,11 +499,7 @@ object DolphinNotificationStore {
             setAutoReplyDiagnostic(reason)
             if (item != null) {
                 clearDuplicateIncoming(item.appKey, item.senderTitle)
-            }
-            if (err is PendingIntent.CanceledException && item != null) {
-                replyHandles.remove(notificationId)
-                replyHandlesByContact.remove(pkgContactKey(item.packageName, item.senderTitle))
-                refreshHandleCount()
+                invalidateReplyHandle(notificationId, item.packageName, item.senderTitle)
             }
         }.getOrDefault(false)
     }

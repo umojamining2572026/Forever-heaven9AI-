@@ -10,6 +10,7 @@ import com.example.data.PlannerPreferencesStore
 import com.example.data.WorkspaceRepository
 import com.example.data.local.LocalWorkspaceDatabase
 import com.example.learn.LearningStore
+import com.example.nature.WeatherForecastClient
 import com.example.overlay.DolphinPermissionsHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -114,8 +115,42 @@ class DailyPlannerReceiver : BroadcastReceiver() {
                 }
             }
 
+            DailyPlannerScheduler.ACTION_WEATHER_CHECK -> {
+                if (!WeatherForecastClient.isAlertsEnabled(appContext)) return
+                val pendingResult = goAsync()
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        val res = WeatherForecastClient.refreshSavedOrGps(appContext, preferGps = true).getOrNull()
+                        if (res != null) {
+                            val (latest, previous) = res
+                            val alert = WeatherForecastClient.detectWeatherChangeAlert(latest, previous)
+                            if (alert != null && WeatherForecastClient.shouldSendAlert(appContext, alert.signature)) {
+                                WeatherForecastClient.markAlertSent(appContext, alert.signature)
+                                DailyPlannerNotifications.showWeatherAlertNotification(
+                                    context = appContext,
+                                    title = alert.title,
+                                    body = alert.body,
+                                )
+                                val settings = AppSettingsStore(appContext).current()
+                                if (alert.isUrgentRainOrStorm && settings.proactiveOverlayEnabled && DolphinPermissionsHelper.canDrawOverlays(appContext)) {
+                                    DolphinPermissionsHelper.showProactivePopup(appContext, "${alert.title}\n${alert.body}")
+                                }
+                            }
+                        }
+                    } finally {
+                        if (WeatherForecastClient.isAlertsEnabled(appContext)) {
+                            DailyPlannerScheduler.scheduleWeatherCheck(appContext, intervalHours = 3L)
+                        }
+                        pendingResult.finish()
+                    }
+                }
+            }
+
             Intent.ACTION_BOOT_COMPLETED -> {
                 DailyPlannerScheduler.syncDailySchedules(appContext, prefs)
+                if (WeatherForecastClient.isAlertsEnabled(appContext)) {
+                    DailyPlannerScheduler.scheduleWeatherCheck(appContext, intervalHours = 3L)
+                }
                 val learnPrefs = LearningStore(appContext).current().reminder
                 if (learnPrefs.enabled) {
                     DailyPlannerScheduler.scheduleLearningReminder(appContext, learnPrefs.hour, learnPrefs.minute)

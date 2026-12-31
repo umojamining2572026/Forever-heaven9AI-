@@ -13,6 +13,9 @@ import android.os.Build
 import android.os.Environment
 import android.os.StatFs
 import androidx.core.content.ContextCompat
+import com.example.agent.DolphinAccessibilityService
+import com.example.ai.AgentTaskRunner
+import com.example.ai.AgentTaskStatus
 import com.example.auth.DolphinDeviceAdminReceiver
 import com.example.overlay.DolphinNotificationStore
 import com.example.overlay.DolphinPermissionsHelper
@@ -152,6 +155,11 @@ object OwnerDiagnosticsHelper {
                 "Guhindura umuco wa skrini (Brightness)",
             ),
             PermissionAuditItem(
+                "Accessibility (Dolphin Eyes & Hands)",
+                DolphinAccessibilityService.isEnabledInSettings(context),
+                "Gusoma ekrani, gufyonda buto, scroll n'ukwandika igihe ubisavye",
+            ),
+            PermissionAuditItem(
                 "Battery Unrestricted",
                 DolphinPermissionsHelper.isIgnoringBatteryOptimizations(context),
                 "Kuguma ikora 24/7 itazimijwe",
@@ -273,6 +281,39 @@ object OwnerDiagnosticsHelper {
                 )
             }
         }
+
+        // Self-repair: inspect recorded crashes, repeated errors, and failed agent operations
+        val issues = PerformanceMonitor.loadIssues(context)
+        val crashCount = issues.filter { it.module.equals("Crash", ignoreCase = true) }.sumOf { it.count }
+        results.add(
+            DiagnosticCheckResult(
+                name = "Self-Repair · Crashes & Module Errors",
+                status = when {
+                    crashCount > 0 -> "error"
+                    issues.isNotEmpty() -> "warn"
+                    else -> "ok"
+                },
+                detail = when {
+                    crashCount > 0 -> "$crashCount crash(es) recorded. Latest: ${issues.firstOrNull()?.message.orEmpty().take(120)}. Review logs before authorizing repairs."
+                    issues.isNotEmpty() -> "${issues.size} module issue(s) recorded. Latest: ${issues.first().module} — ${issues.first().message.take(100)}"
+                    else -> "No crashes or module errors recorded."
+                },
+            )
+        )
+
+        val savedPlans = AgentTaskRunner.loadPlans(context)
+        val failedPlans = savedPlans.count { it.overallStatus == AgentTaskStatus.FAILED }
+        results.add(
+            DiagnosticCheckResult(
+                name = "Autonomous Agent Task Health",
+                status = if (failedPlans == 0) "ok" else "warn",
+                detail = if (failedPlans == 0) {
+                    "${savedPlans.size} tracked task(s) — no failed operations."
+                } else {
+                    "$failedPlans failed task(s) out of ${savedPlans.size}. Open Tasks to inspect errors or retry."
+                },
+            )
+        )
 
         // Honest status for external integrations managed outside this Android binary
         results.add(

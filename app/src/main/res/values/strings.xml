@@ -9,6 +9,7 @@
     <string name="lock_app">Lock App</string>
     <string name="tab_chats">Chats</string>
     <string name="tab_learn">AI Ivyigwa</string>
+    <string name="tab_weather">Ikirere</string>
     <string name="tab_console">Dolphin AI</string>
     <string name="tab_studio">Studio</string>
     <string name="tab_social">Social</string>
@@ -48,4 +49,5 @@
     <string name="empty_tasks_body">Autonomous operations tracked by the agent appear here in real time with live status updates.</string>
     <string name="empty_contacts_title">No Saved Contacts Yet</string>
     <string name="empty_contacts_body">Save your own phone number and add teammate contacts locally to keep quick notes and chats offline.</string>
+    <string name="dolphin_accessibility_description">Lets Dolphin AI read visible screen text, tap controls, scroll, type, and navigate only when you ask. Never reads passwords or records silently.</string>
 </resources>

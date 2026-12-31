@@ -47,6 +47,14 @@ data class AppSettings(
             "instagram",
             "sms",
             "telegram",
+            "imo",
+            "tiktok",
+            "viber",
+            "snapchat",
+            "twitter",
+            "signal",
+            "linkedin",
+            "email",
         )
     }
 }

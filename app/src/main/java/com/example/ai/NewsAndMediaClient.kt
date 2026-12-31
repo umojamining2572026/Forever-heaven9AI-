@@ -216,11 +216,15 @@ class NewsAndMediaClient(
                     url = "https://news.google.com/rss/search?q=$encoded&hl=en-US&gl=US&ceid=US:en",
                 )
             )
-            // 2. Trusted African, Regional Kirundi/Kinyarwanda, & Global News Platforms
+            // 2. Trusted Burundi, African, Regional Kirundi/Kinyarwanda, & Global News Platforms
             add(NewsFeedSource(name = "BBC Gahuza", url = "https://www.bbc.com/gahuza/index.xml", isRegionalKirundi = true))
+            add(NewsFeedSource(name = "Iwacu Burundi", url = "https://www.iwacu-burundi.org/feed/", isRegionalKirundi = true))
             add(NewsFeedSource(name = "BBC Afrique", url = "https://www.bbc.com/afrique/index.xml"))
             add(NewsFeedSource(name = "RFI Afrique", url = "https://www.rfi.fr/fr/afrique/rss"))
             add(NewsFeedSource(name = "France 24", url = "https://www.france24.com/fr/rss"))
+            add(NewsFeedSource(name = "France 24 EN", url = "https://www.france24.com/en/rss"))
+            add(NewsFeedSource(name = "DW Africa", url = "https://rss.dw.com/xml/rss-en-africa"))
+            add(NewsFeedSource(name = "Africanews", url = "https://www.africanews.com/feed/"))
             add(NewsFeedSource(name = "BBC World", url = "https://feeds.bbci.co.uk/news/world/rss.xml"))
             add(NewsFeedSource(name = "Al Jazeera", url = "https://www.aljazeera.com/xml/rss/all.xml"))
         }

@@ -69,9 +69,15 @@ class MainActivity : ComponentActivity() {
                 DailyPlannerScheduler.scheduleLearningReminder(this, learnReminder.hour, learnReminder.minute)
             }
         }
+        runCatching {
+            if (com.example.nature.WeatherForecastClient.isAlertsEnabled(this)) {
+                DailyPlannerScheduler.scheduleWeatherCheck(this, intervalHours = 3L)
+            }
+        }
         ensureOverlayRunningThrottled()
         openPlannerRequested = intent?.getBooleanExtra(DailyPlannerNotifications.EXTRA_OPEN_PLANNER, false) == true
-        openLearnRequested = intent?.getBooleanExtra(DailyPlannerNotifications.EXTRA_OPEN_LEARN, false) == true
+        openLearnRequested = intent?.getBooleanExtra(DailyPlannerNotifications.EXTRA_OPEN_LEARN, false) == true ||
+            intent?.getBooleanExtra(DailyPlannerNotifications.EXTRA_OPEN_WEATHER, false) == true
         openLocationTrackerRequested = intent?.getBooleanExtra(EXTRA_OPEN_LOCATION_TRACKER, false) == true
         handleLocationPermissionIntent(intent)
 
@@ -136,7 +142,9 @@ class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra(DailyPlannerNotifications.EXTRA_OPEN_PLANNER, false)) {
             openPlannerRequested = true
         }
-        if (intent.getBooleanExtra(DailyPlannerNotifications.EXTRA_OPEN_LEARN, false)) {
+        if (intent.getBooleanExtra(DailyPlannerNotifications.EXTRA_OPEN_LEARN, false) ||
+            intent.getBooleanExtra(DailyPlannerNotifications.EXTRA_OPEN_WEATHER, false)
+        ) {
             openLearnRequested = true
         }
         if (intent.getBooleanExtra(EXTRA_OPEN_LOCATION_TRACKER, false)) {

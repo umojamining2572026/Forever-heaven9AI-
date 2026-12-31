@@ -21,9 +21,11 @@ object DailyPlannerNotifications {
     const val CHANNEL_EVENING = "fh8_evening_checkin"
     const val CHANNEL_DAILY_ACTIONS = "fh8_daily_actions"
     const val CHANNEL_LEARNING = "dolphin_learning_reminders"
+    const val CHANNEL_WEATHER = "dolphin_weather_alerts"
 
     const val EXTRA_OPEN_PLANNER = "fh8_open_planner"
     const val EXTRA_OPEN_LEARN = "dolphin_open_learn"
+    const val EXTRA_OPEN_WEATHER = "dolphin_open_weather"
     const val EXTRA_PLANNER_MODE = "fh8_planner_mode"
     const val MODE_EVENING = "evening"
     const val MODE_TODAY = "today"
@@ -31,6 +33,7 @@ object DailyPlannerNotifications {
     private const val NOTIF_ID_EVENING = 8001
     private const val NOTIF_ID_MORNING = 8002
     private const val NOTIF_ID_LEARNING = 8003
+    private const val NOTIF_ID_WEATHER = 8004
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -60,9 +63,18 @@ object DailyPlannerNotifications {
             description = "Reminds you every day to study and run your live AI practice session."
         }
 
+        val weatherChannel = NotificationChannel(
+            CHANNEL_WEATHER,
+            "Ikirere n'Imvura (Weather Alerts)",
+            NotificationManager.IMPORTANCE_HIGH,
+        ).apply {
+            description = "Alerts you before rain, storms, or major weather changes."
+        }
+
         manager.createNotificationChannel(eveningChannel)
         manager.createNotificationChannel(actionsChannel)
         manager.createNotificationChannel(learningChannel)
+        manager.createNotificationChannel(weatherChannel)
     }
 
     fun hasNotificationPermission(context: Context): Boolean {
@@ -179,6 +191,38 @@ object DailyPlannerNotifications {
             .build()
 
         notifySafely(context, NOTIF_ID_LEARNING, notification)
+    }
+
+    fun showWeatherAlertNotification(
+        context: Context,
+        title: String,
+        body: String,
+    ) {
+        if (!hasNotificationPermission(context)) return
+        ensureChannels(context)
+
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(EXTRA_OPEN_WEATHER, true)
+        }
+        val contentIntent = PendingIntent.getActivity(
+            context,
+            NOTIF_ID_WEATHER,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(context, CHANNEL_WEATHER)
+            .setSmallIcon(R.drawable.ic_notification_fh)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(contentIntent)
+            .addAction(0, "Reba Ikirere", contentIntent)
+            .build()
+
+        notifySafely(context, NOTIF_ID_WEATHER, notification)
     }
 
     fun showActionReady(context: Context, action: DailyAction) {

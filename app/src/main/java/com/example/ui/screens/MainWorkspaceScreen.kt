@@ -29,12 +29,13 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Public
-import androidx.compose.material.icons.outlined.School
+import androidx.compose.material.icons.outlined.Cloud
 import android.content.Intent
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
@@ -42,7 +43,6 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Public
-import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.WifiOff
@@ -117,7 +117,7 @@ enum class WorkspaceTab(
     val unselectedIcon: ImageVector,
     val testTag: String,
 ) {
-    LEARN(R.string.tab_learn, Icons.Rounded.School, Icons.Outlined.School, "nav_learn"),
+    WEATHER(R.string.tab_weather, Icons.Rounded.Cloud, Icons.Outlined.Cloud, "nav_weather"),
     CONSOLE(R.string.tab_console, Icons.Rounded.AutoAwesome, Icons.Outlined.AutoAwesome, "nav_console"),
     STUDIO(R.string.tab_studio, Icons.Rounded.Movie, Icons.Outlined.Movie, "nav_studio"),
     SOCIAL(R.string.tab_social, Icons.Rounded.Public, Icons.Outlined.Public, "nav_social"),
@@ -143,7 +143,7 @@ fun MainWorkspaceScreen(
     var activeTab by rememberSaveable {
         mutableStateOf(
             when {
-                openLearnOnLaunch -> WorkspaceTab.LEARN
+                openLearnOnLaunch -> WorkspaceTab.WEATHER
                 openPlannerOnLaunch -> WorkspaceTab.PLAN
                 else -> WorkspaceTab.CONSOLE
             }
@@ -181,7 +181,7 @@ fun MainWorkspaceScreen(
     LaunchedEffect(openLearnOnLaunch) {
         if (openLearnOnLaunch) {
             showHomeGrid = false
-            activeTab = WorkspaceTab.LEARN
+            activeTab = WorkspaceTab.WEATHER
             onLearnLaunchHandled()
         }
     }
@@ -259,9 +259,9 @@ fun MainWorkspaceScreen(
                 showHomeGrid = false
                 activeTab = WorkspaceTab.CONSOLE
             }
-            PhoneMenuDestination.LEARN -> {
+            PhoneMenuDestination.WEATHER_STONE -> {
                 showHomeGrid = false
-                activeTab = WorkspaceTab.LEARN
+                activeTab = WorkspaceTab.WEATHER
             }
             PhoneMenuDestination.VOICE_BUBBLE -> {
                 if (DolphinPermissionsHelper.canDrawOverlays(context)) {
@@ -760,41 +760,16 @@ fun MainWorkspaceScreen(
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                     ) { currentTab ->
                     when (currentTab) {
-                        WorkspaceTab.LEARN -> LearnTab(
-                            learningState = learningState,
+                        WorkspaceTab.WEATHER -> WeatherAndStoneScreen(
+                            backendClient = viewModel.backendClient,
                             defaultLanguage = appSettings.appLanguage,
                             ttsSpeechRate = appSettings.ttsSpeechRate,
                             ttsPitch = appSettings.ttsPitch,
                             voiceLanguageCode = appSettings.voiceLanguageCode,
                             voiceGenderPref = appSettings.voiceGenderPref,
                             voiceName = appSettings.voiceName,
-                            loadingLesson = learningLessonLoading,
-                            loadingQuiz = learningQuizLoading,
-                            gradingOpenAnswer = learningGrading,
-                            askingTutor = learningTutorLoading,
-                            activePractice = activePractice,
-                            lastOpenGrade = lastOpenGrade,
-                            lastAwardedXp = lastAwardedXp,
-                            tutorReply = tutorReply,
-                            onAddCourse = viewModel::addLearningCourse,
-                            onSelectCourse = viewModel::selectLearningCourse,
-                            onDeleteCourse = viewModel::deleteLearningCourse,
-                            onGenerateNextLesson = viewModel::generateNextLesson,
-                            onGenerateMultipleLessons = { course -> viewModel.generateMultipleLessons(course, count = 5) },
-                            onGenerateSpellingWords = { course -> viewModel.generateSpellingWords(course, count = 8) },
-                            onRecordSpellingResult = viewModel::recordSpellingAttempt,
-                            onStartTwoHourTimer = viewModel::startOrResumeTwoHourTimer,
-                            onPauseTwoHourTimer = viewModel::pauseTwoHourTimer,
-                            onResetTwoHourTimer = viewModel::resetTwoHourTimer,
-                            onStartPractice = viewModel::startDailyPractice,
-                            onGradeOpenAnswer = viewModel::gradePracticeOpenAnswer,
-                            onClearOpenGrade = viewModel::clearOpenGrade,
-                            onCompletePractice = viewModel::completePracticeSession,
-                            onClosePractice = viewModel::closePracticeSession,
-                            onAskTutor = viewModel::askCourseTutor,
-                            onAskAnything = viewModel::askQuickLearnTutor,
-                            onUpdateReminder = viewModel::updateLearningReminder,
-                            onTestReminder = viewModel::sendTestLearningReminder,
+                            isOnline = isOnline,
+                            onShowMessage = { msg -> viewModel.showInfoBanner(msg) },
                         )
 
                         WorkspaceTab.CONSOLE -> ConsoleTab(

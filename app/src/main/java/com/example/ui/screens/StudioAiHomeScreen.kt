@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Hub
@@ -111,7 +112,7 @@ fun StudioAiHomeScreen(
         listOf(
             // Row 1
             StudioTile("dolphin_ai", PhoneMenuDestination.DOLPHIN_AI, "Dolphin AI", "Chat & Ubumenyi", Icons.Rounded.ChatBubble, Color(0xFF007BFF), Color(0xFF003B9E), Color(0xFF60C5FF), "ai chat ubwenge"),
-            StudioTile("learn", PhoneMenuDestination.LEARN, "AI Ivyigwa", "Kwandika & Quiz", Icons.Rounded.AutoFixHigh, Color(0xFF7C3AED), Color(0xFF3B0764), Color(0xFFC084FC), "learn kwiga quiz"),
+            StudioTile("weather_stone", PhoneMenuDestination.WEATHER_STONE, "Ikirere & Amabuye", "Imvura & AI Scan", Icons.Rounded.Cloud, Color(0xFF0284C7), Color(0xFF0C4A6E), Color(0xFF7DD3FC), "ikirere imvura weather rain ibuye ibiye amabuye stone mineral rock"),
             StudioTile("voice_bubble", PhoneMenuDestination.VOICE_BUBBLE, "Ijwi Bubble", "Hura Ijwi", Icons.Rounded.Mic, Color(0xFF22C55E), Color(0xFF14532D), Color(0xFF86EFAC), "voice ijwi mic"),
             // Row 2
             StudioTile("overlay_chat", PhoneMenuDestination.OVERLAY_CHAT, "Akadirisha", "Floating chat", Icons.Rounded.PictureInPictureAlt, Color(0xFFFF6B00), Color(0xFF9A1C00), Color(0xFFFFB066), "overlay floating akadirisha"),

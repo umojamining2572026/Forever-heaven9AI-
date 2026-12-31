@@ -269,31 +269,46 @@ async function fetchRelatedPhotos(query: string, language = "rn", limit = 4): Pr
 
 async function fetchNewsArticlesWithMedia(query: string, language = "rn"): Promise<{ articles: NewsArticle[]; photos: WebPhoto[] }> {
   const clean = String(query || "Burundi Africa world news").trim();
-  const isFr = ["fr", "rn"].includes(language.toLowerCase());
-  const rssUrl = isFr
-    ? `https://news.google.com/rss/search?q=${encodeURIComponent(clean)}&hl=fr&gl=FR&ceid=FR:fr`
-    : `https://news.google.com/rss/search?q=${encodeURIComponent(clean)}&hl=en-US&gl=US&ceid=US:en`;
+  const encoded = encodeURIComponent(clean);
+  const sources: Array<{ name: string; url: string }> = [
+    { name: "BBC Gahuza", url: "https://www.bbc.com/gahuza/index.xml" },
+    { name: "Iwacu Burundi", url: "https://www.iwacu-burundi.org/feed/" },
+    { name: "BBC Afrique", url: "https://www.bbc.com/afrique/index.xml" },
+    { name: "RFI Afrique", url: "https://www.rfi.fr/fr/afrique/rss" },
+    { name: "France 24", url: "https://www.france24.com/fr/rss" },
+    { name: "France 24 EN", url: "https://www.france24.com/en/rss" },
+    { name: "DW Africa", url: "https://rss.dw.com/xml/rss-en-africa" },
+    { name: "Africanews", url: "https://www.africanews.com/feed/" },
+    { name: "Al Jazeera", url: "https://www.aljazeera.com/xml/rss/all.xml" },
+    { name: "BBC World", url: "https://feeds.bbci.co.uk/news/world/rss.xml" },
+    { name: "Google News FR", url: `https://news.google.com/rss/search?q=${encoded}&hl=fr&gl=FR&ceid=FR:fr` },
+    { name: "Google News EN", url: `https://news.google.com/rss/search?q=${encoded}&hl=en-US&gl=US&ceid=US:en` },
+  ];
 
-  const articles: NewsArticle[] = [];
-  try {
-    const r = await fetchWithTimeout(rssUrl, 6000);
-    if (r.ok) {
+  const itemRegex = /<item>([\s\S]*?)<\/item>/g;
+  const titleRegex = /<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>/;
+  const linkRegex = /<link>([\s\S]*?)<\/link>/;
+  const pubDateRegex = /<pubDate>([\s\S]*?)<\/pubDate>/;
+  const sourceRegex = /<source[^>]*>([\s\S]*?)<\/source>/;
+  const mediaImgRegex = /<(?:media:thumbnail|media:content|enclosure)[^>]*url=["'](https:\/\/[^"']+)["']/gi;
+  const imgRegex = /src=["'](https:\/\/[^"']+\.(?:jpg|jpeg|png|webp)[^"']*)["']/i;
+
+  const parseFeed = async (src: { name: string; url: string }): Promise<NewsArticle[]> => {
+    const out: NewsArticle[] = [];
+    try {
+      const r = await fetchWithTimeout(src.url, 5500);
+      if (!r.ok) return out;
       const xml = await r.text();
-      const itemRegex = /<item>([\s\S]*?)<\/item>/g;
-      const titleRegex = /<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>/;
-      const linkRegex = /<link>([\s\S]*?)<\/link>/;
-      const pubDateRegex = /<pubDate>([\s\S]*?)<\/pubDate>/;
-      const sourceRegex = /<source[^>]*>([\s\S]*?)<\/source>/;
-      const mediaImgRegex = /<(?:media:thumbnail|media:content|enclosure)[^>]*url=["'](https:\/\/[^"']+)["']/gi;
-      const imgRegex = /src=["'](https:\/\/[^"']+\.(?:jpg|jpeg|png|webp)[^"']*)["']/i;
+      itemRegex.lastIndex = 0;
       let match: RegExpExecArray | null;
-      while ((match = itemRegex.exec(xml)) !== null && articles.length < 6) {
+      while ((match = itemRegex.exec(xml)) !== null && out.length < 10) {
         const block = match[1];
         const title = decodeXml(titleRegex.exec(block)?.[1] || "").trim();
         if (!title) continue;
         const url = decodeXml(linkRegex.exec(block)?.[1] || "").trim();
-        const publishedAt = decodeXml(pubDateRegex.exec(block)?.[1] || "").trim().slice(0, 22);
-        const source = decodeXml(sourceRegex.exec(block)?.[1] || "").trim();
+        const publishedAt = decodeXml(pubDateRegex.exec(block)?.[1] || "").trim().slice(0, 32);
+        const parsedSrc = decodeXml(sourceRegex.exec(block)?.[1] || "").trim();
+        const source = parsedSrc || src.name;
         let imageUrl = "";
         let imgMatch: RegExpExecArray | null;
         mediaImgRegex.lastIndex = 0;
@@ -310,7 +325,7 @@ async function fetchNewsArticlesWithMedia(query: string, language = "rn"): Promi
             imageUrl = fallbackImg;
           }
         }
-        articles.push({
+        out.push({
           title,
           source,
           publishedAt,
@@ -319,9 +334,45 @@ async function fetchNewsArticlesWithMedia(query: string, language = "rn"): Promi
           videoUrl: buildYouTubeSearchUrl(title.split(" - ")[0] || title),
         });
       }
+    } catch {
+      // Ignore individual slow/unreachable feeds so other newspapers still succeed
     }
-  } catch (err) {
-    console.warn("Google News RSS fetch failed:", err);
+    return out;
+  };
+
+  const settled = await Promise.all(sources.map((s) => parseFeed(s)));
+  const flat = settled.flat();
+
+  // Group by newspaper/outlet name, sort each newest-first, and pick strictly 1 per newspaper on pass 1
+  const bySource = new Map<string, NewsArticle[]>();
+  const seenTitle = new Set<string>();
+  const pubMs = (raw: string) => {
+    const t = Date.parse(raw);
+    return Number.isFinite(t) ? t : 0;
+  };
+  for (const art of flat) {
+    const titleKey = art.title.split(" - ")[0].toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 48);
+    if (!titleKey || seenTitle.has(titleKey)) continue;
+    seenTitle.add(titleKey);
+    const key = (art.source || "general").toLowerCase().replace(/\s+/g, " ").trim();
+    const list = bySource.get(key) || [];
+    list.push(art);
+    bySource.set(key, list);
+  }
+  const buckets = Array.from(bySource.values())
+    .map((list) => list.sort((a, b) => pubMs(b.publishedAt) - pubMs(a.publishedAt)))
+    .sort((a, b) => pubMs(b[0]?.publishedAt || "") - pubMs(a[0]?.publishedAt || ""));
+
+  const articles: NewsArticle[] = [];
+  for (let round = 0; round < 6 && articles.length < 10; round++) {
+    let added = false;
+    for (const bucket of buckets) {
+      if (round < bucket.length && articles.length < 10) {
+        articles.push(bucket[round]);
+        added = true;
+      }
+    }
+    if (!added) break;
   }
 
   // Only fetch strictly topic-relevant photos (never blind Wikipedia guesses on full news headlines!)
@@ -1850,6 +1901,90 @@ app.post("/api/document/analyze", async (req: Request, res: Response) => {
     res.json({ result, task, language: langName, model: modelUsed });
   } catch (err: any) {
     const message = err?.message || "Document analysis failed.";
+    addLog("system", message, "error");
+    res.status(502).json({ error: message });
+  }
+});
+
+// High-accuracy AI Rock, Mineral & Gemstone Vision Identifier
+app.post("/api/mineral/identify", async (req: Request, res: Response) => {
+  if (!requireGeminiKey(res)) return;
+  try {
+    const imageBase64 = String(req.body?.imageBase64 || "").trim();
+    const imageMimeType = String(req.body?.imageMimeType || "image/jpeg").trim();
+    const notes = String(req.body?.notes || "").trim().slice(0, 600);
+    const language = String(req.body?.language || "rn").trim().toLowerCase();
+    if (!imageBase64) {
+      res.status(400).json({ error: "imageBase64 is required for mineral identification." });
+      return;
+    }
+    const langName =
+      language === "en" ? "English" : language === "fr" ? "French" : language === "sw" ? "Swahili" : "Kirundi";
+    const systemInstruction =
+      "You are a rigorous field geologist, mineralogist, and gemologist specializing in East and Central African rocks, ores, and gemstones (including Burundi: cassiterite, coltan, quartz, gold, tourmaline, emerald/beryl, garnet, hematite, magnetite, basalt, granite, laterite, pyrite, calcite, malachite, talc, feldspar, mica, obsidian, amethyst, jasper, limestone). Never guess recklessly. Always distinguish look-alikes carefully, report honest confidence, and request a better photo or physical tests whenever visual evidence alone is insufficient.";
+    const notesBlock = notes ? `\nOwner field notes: ${notes}` : "";
+    const prompt = `Analyze the stone, rock, mineral, or gemstone in this photo with extreme scientific accuracy.${notesBlock}
+Inspect color & zoning, luster, crystal habit, fracture/cleavage, transparency, matrix rock, and common look-alikes (Pyrite vs Gold, Quartz vs Diamond, Basalt vs Cassiterite/Coltan, Black glass vs Obsidian, Calcite vs Quartz, Malachite vs Chrysocolla).
+Return ONLY valid JSON:
+{
+  "primaryName": "Exact English mineral/rock name",
+  "scientificGroup": "Silicate / Oxide / Sulfide / Igneous / Metamorphic / Sedimentary",
+  "chemicalFormula": "e.g. SiO2",
+  "kirundiName": "Clear name in ${langName}",
+  "confidencePercent": 0,
+  "category": "Mineral | Gemstone | Metal Ore | Rock | Glass/Synthetic | Unclear",
+  "summaryKirundi": "Clear 2-4 sentence explanation in ${langName}.",
+  "visibleTraits": ["trait 1 in ${langName}", "trait 2", "trait 3"],
+  "alternatives": [{"name": "Look-alike", "whySimilar": "reason in ${langName}", "howToDistinguish": "exact test in ${langName}"}],
+  "verificationTests": ["Safe home test in ${langName} (no dangerous acids)"],
+  "estimatedUseOrValue": "Honest use/value note in ${langName}",
+  "uncertaintyNote": "Honest warning about photo limits and when lab XRF/gemologist testing is needed in ${langName}",
+  "imageRetakeNeeded": false
+}`;
+
+    const cleanB64 = imageBase64.replace(/^data:[^;]+;base64,/, "");
+    const activeModel = resolveTextModel(req.body?.model, true);
+    const { data, modelUsed } = await callGeminiGenerateContent(
+      activeModel,
+      {
+        systemInstruction: { parts: [{ text: systemInstruction }] },
+        contents: [
+          {
+            role: "user",
+            parts: [
+              { inlineData: { mimeType: imageMimeType, data: cleanB64 } },
+              { text: prompt },
+            ],
+          },
+        ],
+        generationConfig: {
+          maxOutputTokens: 1600,
+          temperature: 0.15,
+          responseMimeType: "application/json",
+        },
+      },
+      false,
+      25000
+    );
+    const rawText = extractGeminiText(data);
+    let identification: any = null;
+    try {
+      identification = JSON.parse(rawText);
+    } catch {
+      const s = rawText.indexOf("{");
+      const e = rawText.lastIndexOf("}");
+      if (s >= 0 && e > s) {
+        identification = JSON.parse(rawText.slice(s, e + 1));
+      }
+    }
+    if (!identification) {
+      res.status(502).json({ error: "Model did not return valid JSON identification." });
+      return;
+    }
+    addLog("system", `Mineral identified: ${identification.primaryName} (${identification.confidencePercent}%) via ${modelUsed}`, "ok");
+    res.json({ identification, model: modelUsed });
+  } catch (err: any) {
+    const message = err?.message || "Mineral identification failed.";
     addLog("system", message, "error");
     res.status(502).json({ error: message });
   }

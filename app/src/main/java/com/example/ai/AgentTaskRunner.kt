@@ -12,16 +12,20 @@ import org.json.JSONObject
 enum class AgentTaskStatus(val wireValue: String, val displayLabel: String) {
     PENDING("pending", "Pending"),
     IN_PROGRESS("in_progress", "In progress"),
+    PAUSED("paused", "Paused"),
+    CANCELLED("cancelled", "Cancelled"),
     COMPLETED("completed", "Completed"),
     FAILED("failed", "Failed"),
-    REQUIRES_AUTHORIZATION("requires_authorization", "Requires authorization");
+    REQUIRES_AUTHORIZATION("requires_authorization", "Waiting for permission");
 
     companion object {
         fun fromWire(raw: String?): AgentTaskStatus = when (raw?.trim()?.lowercase(Locale.ROOT)) {
             "in_progress", "running" -> IN_PROGRESS
+            "paused" -> PAUSED
+            "cancelled", "canceled" -> CANCELLED
             "completed", "done", "succeeded" -> COMPLETED
             "failed", "error" -> FAILED
-            "requires_authorization", "awaiting_approval", "needs_approval" -> REQUIRES_AUTHORIZATION
+            "requires_authorization", "awaiting_approval", "needs_approval", "waiting_for_permission" -> REQUIRES_AUTHORIZATION
             else -> PENDING
         }
     }
@@ -70,20 +74,24 @@ data class AgentTaskStep(
 
 data class AgentTaskPlan(
     val id: String = "plan_${UUID.randomUUID().toString().take(10)}",
+    val taskNumber: Int = 0,
     val goal: String,
     val language: String = "auto",
     val overallStatus: AgentTaskStatus = AgentTaskStatus.PENDING,
     val steps: List<AgentTaskStep>,
     val plannerSource: String = "local",
+    val executionTimeMs: Long = 0L,
     val createdAtMs: Long = System.currentTimeMillis(),
     val updatedAtMs: Long = System.currentTimeMillis(),
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
+        put("taskNumber", taskNumber)
         put("goal", goal)
         put("language", language)
         put("overallStatus", overallStatus.wireValue)
         put("plannerSource", plannerSource)
+        put("executionTimeMs", executionTimeMs)
         put("createdAtMs", createdAtMs)
         put("updatedAtMs", updatedAtMs)
         put("steps", JSONArray().apply { steps.forEach { put(it.toJson()) } })
@@ -101,11 +109,13 @@ data class AgentTaskPlan(
             }
             return AgentTaskPlan(
                 id = obj.optString("id").ifBlank { "plan_${UUID.randomUUID().toString().take(10)}" },
+                taskNumber = obj.optInt("taskNumber", 0),
                 goal = obj.optString("goal").trim(),
                 language = obj.optString("language", "auto"),
                 overallStatus = AgentTaskStatus.fromWire(obj.optString("overallStatus")),
                 steps = parsedSteps,
                 plannerSource = obj.optString("plannerSource", "local"),
+                executionTimeMs = obj.optLong("executionTimeMs", 0L).coerceAtLeast(0L),
                 createdAtMs = obj.optLong("createdAtMs", System.currentTimeMillis()),
                 updatedAtMs = obj.optLong("updatedAtMs", System.currentTimeMillis()),
             )
@@ -299,6 +309,10 @@ object AgentTaskRunner {
         return when {
             steps.any { it.status == AgentTaskStatus.IN_PROGRESS } -> AgentTaskStatus.IN_PROGRESS
             steps.all { it.status == AgentTaskStatus.COMPLETED } -> AgentTaskStatus.COMPLETED
+            steps.any { it.status == AgentTaskStatus.CANCELLED } &&
+                steps.none { it.status == AgentTaskStatus.PENDING || it.status == AgentTaskStatus.IN_PROGRESS } ->
+                AgentTaskStatus.CANCELLED
+            steps.any { it.status == AgentTaskStatus.PAUSED } -> AgentTaskStatus.PAUSED
             steps.any { it.status == AgentTaskStatus.FAILED } &&
                 steps.none { it.status == AgentTaskStatus.PENDING || it.status == AgentTaskStatus.REQUIRES_AUTHORIZATION } ->
                 AgentTaskStatus.FAILED
@@ -345,13 +359,57 @@ object AgentTaskRunner {
     fun savePlan(context: Context, plan: AgentTaskPlan) {
         val current = loadPlans(context).toMutableList()
         val idx = current.indexOfFirst { it.id == plan.id }
-        if (idx >= 0) {
-            current[idx] = plan
+        val numberedPlan = if (plan.taskNumber > 0) {
+            plan
         } else {
-            current.add(0, plan)
+            val nextNum = (prefs(context).getInt("next_task_number", 0) + 1)
+            prefs(context).edit().putInt("next_task_number", nextNum).apply()
+            plan.copy(taskNumber = nextNum)
         }
+        if (idx >= 0) {
+            current[idx] = numberedPlan
+        } else {
+            current.add(0, numberedPlan)
+        }
+        persistPlans(context, current)
+    }
+
+    fun updatePlanStatus(context: Context, planId: String, newStatus: AgentTaskStatus): List<AgentTaskPlan> {
+        val current = loadPlans(context).map { plan ->
+            if (plan.id != planId) return@map plan
+            val updatedSteps = plan.steps.map { step ->
+                when (newStatus) {
+                    AgentTaskStatus.PAUSED -> if (step.status == AgentTaskStatus.PENDING || step.status == AgentTaskStatus.IN_PROGRESS) {
+                        step.copy(status = AgentTaskStatus.PAUSED)
+                    } else step
+                    AgentTaskStatus.PENDING -> if (step.status == AgentTaskStatus.PAUSED) {
+                        step.copy(status = AgentTaskStatus.PENDING)
+                    } else step
+                    AgentTaskStatus.CANCELLED -> if (step.status != AgentTaskStatus.COMPLETED) {
+                        step.copy(status = AgentTaskStatus.CANCELLED)
+                    } else step
+                    else -> step
+                }
+            }
+            plan.copy(
+                overallStatus = newStatus,
+                steps = updatedSteps,
+                updatedAtMs = System.currentTimeMillis(),
+            )
+        }
+        persistPlans(context, current)
+        return current
+    }
+
+    fun deletePlan(context: Context, planId: String): List<AgentTaskPlan> {
+        val updated = loadPlans(context).filterNot { it.id == planId }
+        persistPlans(context, updated)
+        return updated
+    }
+
+    private fun persistPlans(context: Context, list: List<AgentTaskPlan>) {
         val arr = JSONArray()
-        current.take(MAX_SAVED_PLANS).forEach { arr.put(it.toJson()) }
+        list.take(MAX_SAVED_PLANS).forEach { arr.put(it.toJson()) }
         prefs(context).edit().putString(KEY_PLANS_JSON, arr.toString()).apply()
     }
 

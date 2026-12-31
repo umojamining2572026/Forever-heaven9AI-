@@ -42,12 +42,13 @@ object PhoneSettingsController {
             "ububiko", "yuzuye", "storage full", "space", "igenda buhoro", "iratembera", "iragora",
             "slow", "lag", "freeze", "ishira vuba", "batiri", "umuriro", "ntamuyoboro", "rezo",
             "ntivuga", "ntisohoka", "ikibazo", "problem", "ntikora", "yafatanije", "yanze",
+            "app permission", "app permissions", "autorisation des applications", "ruhusa ya programu", "uruhusha rw",
         )
         if (directHardwareOrDolphin.any { low.contains(it) }) return true
 
         val hasSettingsVerb = listOf(
             "settings", "igenamiterere", "parametre", "paramètre", "mipangilio",
-            "hindura", "shira", "fungura", "genda", "cana", "zima", "open", "change", "set ",
+            "hindura", "shira", "fungura", "fungua", "genda", "cana", "zima", "open", "change", "set ",
             "switch", "turn on", "turn off", "ouvrir", "activer", "desactiver", "désactiver", "badilisha",
         ).any { low.contains(it) }
         if (!hasSettingsVerb) return false
@@ -60,7 +61,8 @@ object PhoneSettingsController {
             "dark mode", "mode sombre", "sound", "audio", "storage", "stockage", "ububiko",
             "security", "securite", "sécurité", "fingerprint", "lock screen",
             "language", "ururimi", "langue", "lugha", "date", "time", "isaha",
-            "notification", "accessibility", "nfc", "developer", "sim ", "network", "réseau", "reseau",
+            "notification", "accessibility", "permission", "permissions", "uruhusha", "autorisation", "ruhusa",
+            "nfc", "developer", "sim ", "network", "réseau", "reseau",
         )
         return settingsTopics.any { low.contains(it) }
     }
@@ -523,6 +525,9 @@ object PhoneSettingsController {
                 Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS) to "Nafunguye Settings za Notifications."
             low.contains("accessibility") ->
                 Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS) to "Nafunguye Accessibility Settings."
+            low.contains("permission") || low.contains("uruhusha") || low.contains("autorisation") || low.contains("ruhusa") ->
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")) to
+                    "Nafunguye Application Permissions za Dolphin AI."
             low.contains("nfc") -> {
                 val i = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     Intent(Settings.Panel.ACTION_NFC)

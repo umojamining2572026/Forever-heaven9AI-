@@ -51,9 +51,22 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.R
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SmartToy
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import com.example.ai.AgentTaskPlan
+import com.example.ai.AgentTaskRunner
+import com.example.ai.AgentTaskStatus
+import com.example.ai.PhoneAiAgentExecutor
+import com.example.data.AppSettingsStore
 import com.example.data.AutomationTask
 import com.example.data.TaskStatus
 import com.example.data.UiState
+import kotlinx.coroutines.launch
 import com.example.ui.theme.Amber400
 import com.example.ui.theme.Amber900
 import com.example.ui.theme.Emerald400
@@ -74,7 +87,23 @@ fun TasksTab(
     onDeleteTask: (String) -> Unit,
     onCreateTask: (String, String) -> Unit,
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val settingsStore = remember(context) { AppSettingsStore(context) }
     var showAddDialog by remember { mutableStateOf(false) }
+    var agentPlans by remember { mutableStateOf<List<AgentTaskPlan>>(emptyList()) }
+    var retryingPlanId by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        agentPlans = AgentTaskRunner.loadPlans(context)
+    }
+
+    fun isOnlineNow(): Boolean {
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return true
+        val net = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(net) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
 
     Box(
         modifier = Modifier
@@ -129,47 +158,154 @@ fun TasksTab(
                         )
                     }
 
-                    if (tasks.isEmpty()) {
-                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                            Column(
+                    LazyColumn(
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 88.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                    ) {
+                        item(key = "agent_plans_header") {
+                            Row(
                                 modifier = Modifier
-                                    .align(Alignment.Center)
-                                    .padding(32.dp)
-                                    .widthIn(max = 360.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp, bottom = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(64.dp)
-                                        .clip(RoundedCornerShape(18.dp))
-                                        .background(Emerald900),
-                                    contentAlignment = Alignment.Center,
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.TaskAlt,
-                                        contentDescription = null,
-                                        tint = Emerald400,
-                                        modifier = Modifier.size(30.dp),
+                                        imageVector = Icons.Rounded.SmartToy,
+                                        contentDescription = "Autonomous AI tasks",
+                                        tint = Sapphire400,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                    Text(
+                                        text = "AI Agent Tasks (${agentPlans.size})",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onBackground,
                                     )
                                 }
-                                Text(
-                                    text = stringResource(R.string.empty_tasks_title),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onBackground,
-                                )
-                                Text(
-                                    text = stringResource(R.string.empty_tasks_body),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                IconButton(
+                                    onClick = { agentPlans = AgentTaskRunner.loadPlans(context) },
+                                    modifier = Modifier.testTag("refresh_agent_tasks_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Refresh,
+                                        contentDescription = "Refresh AI Agent tasks",
+                                        tint = Sapphire400,
+                                    )
+                                }
+                            }
+                        }
+
+                        if (agentPlans.isEmpty()) {
+                            item(key = "agent_plans_empty") {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = Obsidian850,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp)),
+                                ) {
+                                    Text(
+                                        text = "No autonomous agent runs yet. Commands from Chat, Voice, or Floating Dolphin appear here with numbered steps, execution time, and Pause/Resume/Cancel/Retry controls.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(14.dp),
+                                    )
+                                }
+                            }
+                        } else {
+                            items(agentPlans.indices.toList(), key = { idx -> agentPlans[idx].id }) { idx ->
+                                val plan = agentPlans[idx]
+                                val fallbackNum = agentPlans.size - idx
+                                AgentTaskPlanCard(
+                                    plan = plan,
+                                    fallbackNumber = fallbackNum,
+                                    isRetrying = retryingPlanId == plan.id,
+                                    onPause = {
+                                        agentPlans = AgentTaskRunner.updatePlanStatus(context, plan.id, AgentTaskStatus.PAUSED)
+                                    },
+                                    onResume = {
+                                        agentPlans = AgentTaskRunner.updatePlanStatus(context, plan.id, AgentTaskStatus.PENDING)
+                                    },
+                                    onCancel = {
+                                        agentPlans = AgentTaskRunner.updatePlanStatus(context, plan.id, AgentTaskStatus.CANCELLED)
+                                    },
+                                    onRetry = {
+                                        if (retryingPlanId == null) {
+                                            retryingPlanId = plan.id
+                                            scope.launch {
+                                                try {
+                                                    PhoneAiAgentExecutor.executePhoneGoal(
+                                                        context = context,
+                                                        rawPrompt = plan.goal,
+                                                        settingsStore = settingsStore,
+                                                        socialClient = null,
+                                                        isOnline = isOnlineNow(),
+                                                        language = settingsStore.current().appLanguage,
+                                                    )
+                                                } finally {
+                                                    agentPlans = AgentTaskRunner.loadPlans(context)
+                                                    retryingPlanId = null
+                                                }
+                                            }
+                                        }
+                                    },
+                                    onDelete = {
+                                        agentPlans = AgentTaskRunner.deletePlan(context, plan.id)
+                                    },
                                 )
                             }
                         }
-                    } else {
-                        LazyColumn(
-                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 88.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
+
+                        item(key = "manual_tasks_header") {
+                            Text(
+                                text = "Manual Tasks (${tasks.size})",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                modifier = Modifier.padding(top = 10.dp, bottom = 2.dp),
+                            )
+                        }
+
+                        if (tasks.isEmpty()) {
+                            item(key = "manual_tasks_empty") {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 24.dp, horizontal = 16.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(56.dp)
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(Emerald900),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.TaskAlt,
+                                            contentDescription = null,
+                                            tint = Emerald400,
+                                            modifier = Modifier.size(28.dp),
+                                        )
+                                    }
+                                    Text(
+                                        text = stringResource(R.string.empty_tasks_title),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onBackground,
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.empty_tasks_body),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        } else {
                             items(tasks, key = { it.id }) { task ->
                                 TaskCard(
                                     task = task,

@@ -72,15 +72,26 @@ class DolphinNotificationListener : NotificationListenerService() {
     }
 
     private fun scanActiveNotificationsInternal(captureNonReplyable: Boolean = false): Int {
-        val list = runCatching { activeNotifications?.toList().orEmpty() }.getOrDefault(emptyList())
-        var processed = 0
-        list.sortedBy { it.postTime }.forEach { sbn ->
-            if (handleStatusBarNotification(sbn, fromActiveScan = true, captureNonReplyable = captureNonReplyable)) {
-                processed += 1
+        val pm = getSystemService(PowerManager::class.java)
+        val scanWake = runCatching {
+            pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DolphinAI:ActiveInboxScan")?.apply {
+                setReferenceCounted(false)
+                acquire(12_000L)
             }
+        }.getOrNull()
+        return try {
+            val list = runCatching { activeNotifications?.toList().orEmpty() }.getOrDefault(emptyList())
+            var processed = 0
+            list.sortedBy { it.postTime }.forEach { sbn ->
+                if (handleStatusBarNotification(sbn, fromActiveScan = true, captureNonReplyable = captureNonReplyable)) {
+                    processed += 1
+                }
+            }
+            Log.i(TAG, "Active notification scan checked ${list.size} items (captureNonReplyable=$captureNonReplyable), queued/handled $processed")
+            processed
+        } finally {
+            runCatching { if (scanWake?.isHeld == true) scanWake.release() }
         }
-        Log.i(TAG, "Active notification scan checked ${list.size} items (captureNonReplyable=$captureNonReplyable), queued/handled $processed")
-        return processed
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
@@ -170,21 +181,23 @@ class DolphinNotificationListener : NotificationListenerService() {
 
         // Extract reply handle from this notification, sibling active notifications, or cached contact handle
         val directHandle = extractReplyAction(notification)
-        // Ignore pure grouped summary headers that have no real reply action
-        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0 && directHandle == null) return false
+        val tentativeTitle = title.ifBlank { pkg.substringAfterLast('.').replaceFirstChar { it.uppercase() } }
+        val siblingHandle = if (directHandle == null) findSiblingReplyAction(sbn, tentativeTitle) else null
+        // Ignore pure grouped summary headers that have no real reply action anywhere in their group
+        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0 && directHandle == null && siblingHandle == null) return false
 
         if (isNoisySystemMessage(text)) return false
         if (extracted.isOwnerSent || isSelfSentEcho(title, text, extracted.msgSender, selfDisplayName)) return false
 
         val appKey = classifySocialAppKey(pkg)
-        val senderName = title.ifBlank { pkg.substringAfterLast('.').replaceFirstChar { it.uppercase() } }
+        val senderName = tentativeTitle
         if (DolphinNotificationStore.wasRecentlySentByUs(appKey, senderName, text)) {
             Log.d(TAG, "Skipping echo of our own reply for $senderName on $appKey")
             return false
         }
 
         val replyHandle = directHandle
-            ?: findSiblingReplyAction(sbn, senderName)
+            ?: siblingHandle
             ?: DolphinNotificationStore.getCachedReplyHandle(pkg, senderName)
 
         // When scanning existing active notifications, skip non-replyable items unless capturing for the all-social reconnect briefing
@@ -432,6 +445,19 @@ class DolphinNotificationListener : NotificationListenerService() {
                         replyText = replyText,
                         autoReplied = true,
                     )
+                    // If cached PendingIntent failed/expired, grab a fresh active notification handle for the same app/sender and retry once!
+                    if (!sent) {
+                        val freshHandle = findFreshActiveReplyHandle(captured.packageName, captured.senderTitle)
+                        if (freshHandle != null) {
+                            DolphinNotificationStore.record(this@DolphinNotificationListener, captured, freshHandle)
+                            sent = DolphinNotificationStore.sendDirectReply(
+                                context = this@DolphinNotificationListener,
+                                notificationId = captured.id,
+                                replyText = replyText,
+                                autoReplied = true,
+                            )
+                        }
+                    }
                     if (sent) {
                         DolphinNotificationStore.updateAutoReplyStatus(
                             this@DolphinNotificationListener,
@@ -757,6 +783,21 @@ class DolphinNotificationListener : NotificationListenerService() {
         return null
     }
 
+    private fun findFreshActiveReplyHandle(targetPkg: String, senderTitle: String): ReplyActionHandle? {
+        val active = runCatching { activeNotifications?.toList().orEmpty() }.getOrDefault(emptyList())
+        val targetNorm = senderTitle.trim().lowercase(Locale.ROOT)
+        val samePkg = active.filter { it.packageName == targetPkg }
+        samePkg.sortedByDescending { it.postTime }.firstOrNull { other ->
+            val otherExtras = other.notification?.extras ?: return@firstOrNull false
+            val otherTitle = extractLatestMessage(otherExtras).title
+                .ifBlank { otherExtras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty() }
+                .trim()
+                .lowercase(Locale.ROOT)
+            otherTitle == targetNorm && extractReplyAction(other.notification) != null
+        }?.notification?.let { extractReplyAction(it) }?.let { return it }
+        return null
+    }
+
     private fun classifySocialAppKey(pkg: String): String {
         val lower = pkg.lowercase(Locale.ROOT)
         return when {
@@ -766,6 +807,13 @@ class DolphinNotificationListener : NotificationListenerService() {
             "instagram" in lower -> "instagram"
             "telegram" in lower -> "telegram"
             "imo" in lower -> "imo"
+            "musically" in lower || "tiktok" in lower -> "tiktok"
+            "viber" in lower -> "viber"
+            "snapchat" in lower -> "snapchat"
+            "twitter" in lower || "x.android" in lower -> "twitter"
+            "signal" in lower -> "signal"
+            "linkedin" in lower -> "linkedin"
+            "google.android.gm" in lower || "outlook" in lower || "email" in lower || "mail" in lower -> "email"
             "mms" in lower || "messaging" in lower || "sms" in lower || "telephony" in lower -> "sms"
             else -> "other"
         }

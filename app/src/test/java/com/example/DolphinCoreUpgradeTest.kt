@@ -26,10 +26,10 @@ import org.robolectric.annotation.Config
 class DolphinCoreUpgradeTest {
 
     @Test
-    fun `agent task status enum exposes exact five lifecycle states`() {
+    fun `agent task status enum exposes exact seven lifecycle states`() {
         val values = AgentTaskStatus.entries.map { it.wireValue }.toSet()
         assertEquals(
-            setOf("pending", "in_progress", "completed", "failed", "requires_authorization"),
+            setOf("pending", "in_progress", "paused", "cancelled", "completed", "failed", "requires_authorization"),
             values,
         )
     }
@@ -71,7 +71,7 @@ class DolphinCoreUpgradeTest {
         assertEquals(1, report.succeeded.size)
         assertEquals(0, report.failed.size)
         assertEquals(1, report.remainsUnfinished.size)
-        assertTrue(report.toFormattedSummary().contains("Requires authorization"))
+        assertTrue(report.toFormattedSummary().contains("Waiting for permission"))
     }
 
     @Test
@@ -811,5 +811,112 @@ class DolphinCoreUpgradeTest {
         assertTrue(com.example.ai.SeenNewsHistoryStore.shouldPostSocialDigest(context, "WhatsApp: Jean - Amakuru?", force = false))
 
         com.example.ai.SeenNewsHistoryStore.clearForTest(context)
+    }
+
+    @Test
+    fun `accessibility eyes and hands parser handles multilingual actions without hijacking social messages`() {
+        val svc = com.example.agent.DolphinAccessibilityService.Companion
+        assertEquals(com.example.agent.DolphinAccessibilityService.Companion.EyesHandsCommand.ReadScreen, svc.parseEyesOrHandsAction("soma ekrani"))
+        assertEquals(com.example.agent.DolphinAccessibilityService.Companion.EyesHandsCommand.ReadScreen, svc.parseEyesOrHandsAction("What is on my screen?"))
+        assertEquals(com.example.agent.DolphinAccessibilityService.Companion.EyesHandsCommand.ReadScreen, svc.parseEyesOrHandsAction("lis l'écran"))
+        assertEquals(com.example.agent.DolphinAccessibilityService.Companion.EyesHandsCommand.Back, svc.parseEyesOrHandsAction("subira inyuma"))
+        assertEquals(com.example.agent.DolphinAccessibilityService.Companion.EyesHandsCommand.Home, svc.parseEyesOrHandsAction("go home"))
+        assertEquals(com.example.agent.DolphinAccessibilityService.Companion.EyesHandsCommand.Recents, svc.parseEyesOrHandsAction("apps ziheruka"))
+        assertEquals(com.example.agent.DolphinAccessibilityService.Companion.EyesHandsCommand.Notifications, svc.parseEyesOrHandsAction("nyereka notifications"))
+        assertEquals(com.example.agent.DolphinAccessibilityService.Companion.EyesHandsCommand.Scroll(forward = true), svc.parseEyesOrHandsAction("scroll down"))
+        assertEquals(com.example.agent.DolphinAccessibilityService.Companion.EyesHandsCommand.Scroll(forward = false), svc.parseEyesOrHandsAction("zamuka"))
+        assertEquals(com.example.agent.DolphinAccessibilityService.Companion.EyesHandsCommand.ClickLabel("Bluetooth"), svc.parseEyesOrHandsAction("fyonda Bluetooth"))
+        assertEquals(com.example.agent.DolphinAccessibilityService.Companion.EyesHandsCommand.ClickLabel("Send"), svc.parseEyesOrHandsAction("tap \"Send\""))
+        assertEquals(com.example.agent.DolphinAccessibilityService.Companion.EyesHandsCommand.TypeText("Muraho"), svc.parseEyesOrHandsAction("andika Muraho"))
+
+        // Must NOT hijack messaging commands targeting WhatsApp / Facebook / SMS
+        assertNull(svc.parseEyesOrHandsAction("andika Muraho kuri WhatsApp"))
+        assertNull(svc.parseEyesOrHandsAction("andika kuri Facebook"))
+        assertNull(svc.parseEyesOrHandsAction("andikira Jean kuri WhatsApp"))
+    }
+
+    @Test
+    fun `news selector pulls one article per newspaper before taking a second from the same outlet`() {
+        val articles = listOf(
+            com.example.ai.NewsArticleItem("BBC 1", "BBC Gahuza", "Wed, 30 Dec 2026 16:59:00 GMT", "https://bbc.com/1"),
+            com.example.ai.NewsArticleItem("BBC 2", "BBC Gahuza", "Wed, 30 Dec 2026 16:58:00 GMT", "https://bbc.com/2"),
+            com.example.ai.NewsArticleItem("BBC 3", "BBC Gahuza", "Wed, 30 Dec 2026 16:57:00 GMT", "https://bbc.com/3"),
+            com.example.ai.NewsArticleItem("Iwacu 1", "Iwacu Burundi", "Wed, 30 Dec 2026 16:50:00 GMT", "https://iwacu.bi/1"),
+            com.example.ai.NewsArticleItem("RFI 1", "RFI Afrique", "Wed, 30 Dec 2026 16:40:00 GMT", "https://rfi.fr/1"),
+            com.example.ai.NewsArticleItem("DW 1", "DW Africa", "Wed, 30 Dec 2026 16:30:00 GMT", "https://dw.com/1"),
+        )
+        val picked = com.example.ai.NewsAndMediaClient.selectFreshVariedArticles(
+            candidates = articles,
+            seenKeys = emptySet(),
+            limit = 4,
+        )
+        assertEquals(4, picked.size)
+        assertEquals(
+            setOf("BBC Gahuza", "Iwacu Burundi", "RFI Afrique", "DW Africa"),
+            picked.map { it.source }.toSet(),
+        )
+    }
+
+    @Test
+    fun `agent task runner numbers plans persists execution time and handles pause resume cancel delete`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        AgentTaskRunner.clearPlans(context)
+        context.getSharedPreferences("dolphin_agent_tasks", Context.MODE_PRIVATE)
+            .edit().remove("next_task_number").apply()
+
+        val first = AgentTaskPlan(
+            goal = "Open settings",
+            steps = AgentTaskRunner.decomposeGoalLocally("Open settings"),
+            overallStatus = AgentTaskStatus.PENDING,
+            executionTimeMs = 1420L,
+        )
+        val second = AgentTaskPlan(
+            goal = "Check battery then check storage",
+            steps = AgentTaskRunner.decomposeGoalLocally("Check battery then check storage"),
+            overallStatus = AgentTaskStatus.PENDING,
+            executionTimeMs = 385L,
+        )
+        AgentTaskRunner.savePlan(context, first)
+        AgentTaskRunner.savePlan(context, second)
+
+        val loaded = AgentTaskRunner.loadPlans(context)
+        assertEquals(2, loaded.size)
+        val savedSecond = loaded[0]
+        val savedFirst = loaded[1]
+        assertEquals(1, savedFirst.taskNumber)
+        assertEquals(1420L, savedFirst.executionTimeMs)
+        assertEquals(2, savedSecond.taskNumber)
+        assertEquals(385L, savedSecond.executionTimeMs)
+
+        // Pause -> Resume -> Cancel
+        val afterPause = AgentTaskRunner.updatePlanStatus(context, savedSecond.id, AgentTaskStatus.PAUSED)
+            .first { it.id == savedSecond.id }
+        assertEquals(AgentTaskStatus.PAUSED, afterPause.overallStatus)
+        assertTrue(afterPause.steps.all { it.status == AgentTaskStatus.PAUSED })
+
+        val afterResume = AgentTaskRunner.updatePlanStatus(context, savedSecond.id, AgentTaskStatus.PENDING)
+            .first { it.id == savedSecond.id }
+        assertEquals(AgentTaskStatus.PENDING, afterResume.overallStatus)
+        assertTrue(afterResume.steps.all { it.status == AgentTaskStatus.PENDING })
+
+        val afterCancel = AgentTaskRunner.updatePlanStatus(context, savedSecond.id, AgentTaskStatus.CANCELLED)
+            .first { it.id == savedSecond.id }
+        assertEquals(AgentTaskStatus.CANCELLED, afterCancel.overallStatus)
+        assertTrue(afterCancel.steps.all { it.status == AgentTaskStatus.CANCELLED })
+
+        // Delete
+        val afterDelete = AgentTaskRunner.deletePlan(context, savedSecond.id)
+        assertEquals(1, afterDelete.size)
+        assertEquals(savedFirst.id, afterDelete[0].id)
+
+        AgentTaskRunner.clearPlans(context)
+    }
+
+    @Test
+    fun `phone settings controller recognizes app permissions commands across languages`() {
+        assertTrue(com.example.planner.PhoneSettingsController.looksLikeSettingsCommand("open app permissions"))
+        assertTrue(com.example.planner.PhoneSettingsController.looksLikeSettingsCommand("fungura uruhusha"))
+        assertTrue(com.example.planner.PhoneSettingsController.looksLikeSettingsCommand("autorisation des applications"))
+        assertTrue(com.example.planner.PhoneSettingsController.looksLikeSettingsCommand("ruhusa ya programu"))
     }
 }

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.MediaStore
 import com.example.MainActivity
+import com.example.agent.DolphinAccessibilityService
 import com.example.auth.IntruderGuardStore
 import com.example.data.AppSettingsStore
 import com.example.data.PhoneFavoritesStore
@@ -185,6 +186,7 @@ object PhoneAiAgentExecutor {
         if (AppCommandLauncher.isDownloadOrVidmateCommand(text)) return true
         if (PhoneSettingsController.looksLikeSettingsCommand(text)) return true
         if (AppCommandLauncher.looksLikePhoneCommand(text)) return true
+        if (DolphinAccessibilityService.isEyesOrHandsCommand(text)) return true
         if (isLocationCommand(text)) return true
         if (isDeviceStatusCommand(text)) return true
         if (isGalleryOpenCommand(text)) return true
@@ -220,6 +222,7 @@ object PhoneAiAgentExecutor {
     ): PhoneAgentExecutionResult {
         val prompt = rawPrompt.trim()
         val appContext = context.applicationContext
+        val startClockMs = System.currentTimeMillis()
 
         if (IntruderGuardStore.isEmergencyStopActive(appContext)) {
             val blockedStep = AgentTaskStep(
@@ -330,6 +333,8 @@ object PhoneAiAgentExecutor {
             stepReplies.add(outcome.replyText)
         }
 
+        val elapsedMs = (System.currentTimeMillis() - startClockMs).coerceAtLeast(1L)
+        plan = plan.copy(executionTimeMs = elapsedMs)
         AgentTaskRunner.savePlan(appContext, plan)
         val report = AgentTaskRunner.buildTruthfulReport(plan)
         val finalReply = buildConciseReply(plan, stepReplies)
@@ -486,6 +491,109 @@ object PhoneAiAgentExecutor {
         onOpenLocationTracker: (() -> Unit)?,
     ): SingleStepOutcome {
         val prompt = stepText.trim()
+
+        // 0. Opt-in Dolphin Eyes & Hands (AccessibilityService screen reading / tapping / scrolling / typing)
+        val eyesHandsAction = DolphinAccessibilityService.parseEyesOrHandsAction(prompt)
+        if (eyesHandsAction != null) {
+            if (!DolphinAccessibilityService.isRunning()) {
+                val enabledInSettings = DolphinAccessibilityService.isEnabledInSettings(context)
+                if (!enabledInSettings) {
+                    DolphinAccessibilityService.openAccessibilitySettings(context)
+                }
+                return SingleStepOutcome(
+                    status = AgentTaskStatus.REQUIRES_AUTHORIZATION,
+                    replyText = if (enabledInSettings) {
+                        "Dolphin AI Eyes & Hands iracanye ariko serivisi ntirafata — subira muri Accessibility Settings uyizimye hama uyicane kugira itangure gukora."
+                    } else {
+                        "Kugira Dolphin ibone ekrani kandi ikore nka Eyes & Hands, cana \"Dolphin AI Eyes & Hands\" muri Accessibility Settings (nafunguye Settings ubu). Ntisoma passwords kandi ntifata amajwi mu ibanga."
+                    },
+                    toolName = "accessibility_gate",
+                )
+            }
+            return when (eyesHandsAction) {
+                DolphinAccessibilityService.Companion.EyesHandsCommand.ReadScreen -> {
+                    val snapshot = DolphinAccessibilityService.readVisibleScreen()
+                    if (snapshot != null) {
+                        SingleStepOutcome(
+                            status = AgentTaskStatus.COMPLETED,
+                            replyText = snapshot.toCompactSummary(),
+                            toolName = "dolphin_eyes",
+                        )
+                    } else {
+                        SingleStepOutcome(
+                            status = AgentTaskStatus.FAILED,
+                            replyText = "Sinashoboye gusoma ibiri kuri ekrani ubu.",
+                            toolName = "dolphin_eyes",
+                        )
+                    }
+                }
+                DolphinAccessibilityService.Companion.EyesHandsCommand.Back -> {
+                    val ok = DolphinAccessibilityService.performBack()
+                    SingleStepOutcome(
+                        status = if (ok) AgentTaskStatus.COMPLETED else AgentTaskStatus.FAILED,
+                        replyText = if (ok) "Nasubiye inyuma (Back)." else "Sinashoboye gusubira inyuma.",
+                        toolName = "dolphin_hands",
+                    )
+                }
+                DolphinAccessibilityService.Companion.EyesHandsCommand.Home -> {
+                    val ok = DolphinAccessibilityService.performHome()
+                    SingleStepOutcome(
+                        status = if (ok) AgentTaskStatus.COMPLETED else AgentTaskStatus.FAILED,
+                        replyText = if (ok) "Nagiye kuri Home." else "Sinashoboye kuja kuri Home.",
+                        toolName = "dolphin_hands",
+                    )
+                }
+                DolphinAccessibilityService.Companion.EyesHandsCommand.Recents -> {
+                    val ok = DolphinAccessibilityService.performRecents()
+                    SingleStepOutcome(
+                        status = if (ok) AgentTaskStatus.COMPLETED else AgentTaskStatus.FAILED,
+                        replyText = if (ok) "Nafunguye apps ziheruka (Recents)." else "Sinashoboye gufungura Recents.",
+                        toolName = "dolphin_hands",
+                    )
+                }
+                DolphinAccessibilityService.Companion.EyesHandsCommand.Notifications -> {
+                    val ok = DolphinAccessibilityService.openNotifications()
+                    SingleStepOutcome(
+                        status = if (ok) AgentTaskStatus.COMPLETED else AgentTaskStatus.FAILED,
+                        replyText = if (ok) "Nafunguye panel ya Notifications." else "Sinashoboye gufungura Notifications.",
+                        toolName = "dolphin_hands",
+                    )
+                }
+                is DolphinAccessibilityService.Companion.EyesHandsCommand.Scroll -> {
+                    val ok = DolphinAccessibilityService.scrollScreen(eyesHandsAction.forward)
+                    val dirLabel = if (eyesHandsAction.forward) "hasi" else "hejuru"
+                    SingleStepOutcome(
+                        status = if (ok) AgentTaskStatus.COMPLETED else AgentTaskStatus.FAILED,
+                        replyText = if (ok) "Namanuye/nazamuye ekrani ($dirLabel)." else "Nta gice gishobora ku-scroll kibonetse kuri iyi ekrani.",
+                        toolName = "dolphin_hands",
+                    )
+                }
+                is DolphinAccessibilityService.Companion.EyesHandsCommand.ClickLabel -> {
+                    val ok = DolphinAccessibilityService.clickVisibleControl(eyesHandsAction.label)
+                    SingleStepOutcome(
+                        status = if (ok) AgentTaskStatus.COMPLETED else AgentTaskStatus.FAILED,
+                        replyText = if (ok) {
+                            "Nafyondeye \"${eyesHandsAction.label}\" kuri ekrani."
+                        } else {
+                            "Sinabonye buto yitwa \"${eyesHandsAction.label}\" kuri iyi ekrani."
+                        },
+                        toolName = "dolphin_hands",
+                    )
+                }
+                is DolphinAccessibilityService.Companion.EyesHandsCommand.TypeText -> {
+                    val ok = DolphinAccessibilityService.typeText(eyesHandsAction.text)
+                    SingleStepOutcome(
+                        status = if (ok) AgentTaskStatus.COMPLETED else AgentTaskStatus.FAILED,
+                        replyText = if (ok) {
+                            "Nanditse \"${eyesHandsAction.text.take(80)}\" aho kwandika."
+                        } else {
+                            "Sinabonye ahantu ho kwandika kuri iyi ekrani (canke ni ijambo ry'ibanga)."
+                        },
+                        toolName = "dolphin_hands",
+                    )
+                }
+            }
+        }
 
         // 1. Facebook news / updates
         if (SocialAppActionHelper.isFacebookNewsCommand(prompt)) {

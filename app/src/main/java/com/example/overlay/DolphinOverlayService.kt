@@ -99,6 +99,7 @@ class DolphinOverlayService : Service() {
     private var actionBtnView: Button? = null
     private var replyInputView: EditText? = null
     private var sendBtnView: Button? = null
+    private var expandBtnView: Button? = null
     private var callMapWindow: DolphinCallMapWindow? = null
     private var trailMapWindow: DolphinFloatingTrailMapWindow? = null
     private var youtubeWindow: DolphinFloatingYouTubeWindow? = null
@@ -106,6 +107,8 @@ class DolphinOverlayService : Service() {
     private var lastMessageText: String = "Mwaramutse! Ntegeka ico ushaka hano canke fyonda akadirisha k'ijwi."
     private var lastActionUrl: String = ""
     private var lastActionLabel: String = "Soma Inkuru"
+    private var cardExpanded: Boolean = false
+    private val miniHistory = ArrayDeque<Pair<String, String>>()
     private var pendingUnlockPopupMessage: String? = null
     private var pendingUnlockActionUrl: String = ""
     private var pendingUnlockActionLabel: String = "Soma Inkuru"
@@ -237,6 +240,10 @@ class DolphinOverlayService : Service() {
             ACTION_VOICE_STATE -> {
                 val listening = intent.getBooleanExtra(EXTRA_VOICE_LISTENING, false)
                 val transcript = intent.getStringExtra(EXTRA_VOICE_TEXT)?.trim().orEmpty()
+                if (listening) {
+                    // Interrupt any active speech immediately when the owner taps the Voice bubble.
+                    voiceEngine?.stop()
+                }
                 if (Settings.canDrawOverlays(this)) {
                     ensureBubbles()
                 }
@@ -246,7 +253,7 @@ class DolphinOverlayService : Service() {
                     if (cardView == null) {
                         showPopupCard()
                     } else {
-                        messageTextView?.text = transcript
+                        messageTextView?.text = formatMiniCardText()
                         if (listening) {
                             actionBtnView?.visibility = View.GONE
                         }
@@ -898,6 +905,7 @@ class DolphinOverlayService : Service() {
 
     private fun ensureTextBubble() {
         if (textBubbleView != null) return
+        val savedPos = loadBubblePosition(KEY_TEXT_BUBBLE_X, KEY_TEXT_BUBBLE_Y, defaultX = 24, defaultY = 360)
         val params = WindowManager.LayoutParams(
             dp(60),
             dp(60),
@@ -906,8 +914,8 @@ class DolphinOverlayService : Service() {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 24
-            y = 360
+            x = savedPos.first
+            y = savedPos.second
         }
 
         val root = FrameLayout(this).apply {
@@ -947,7 +955,11 @@ class DolphinOverlayService : Service() {
         }
         root.addView(onlineDot, dotParams)
 
-        attachDraggableClick(root, params) {
+        attachDraggableClick(
+            view = root,
+            params = params,
+            onPositionSaved = { x, y -> saveBubblePosition(KEY_TEXT_BUBBLE_X, KEY_TEXT_BUBBLE_Y, x, y) },
+        ) {
             if (cardView == null) showPopupCard() else removeCard()
         }
 
@@ -959,6 +971,7 @@ class DolphinOverlayService : Service() {
 
     private fun ensureVoiceBubble() {
         if (voiceBubbleView != null) return
+        val savedPos = loadBubblePosition(KEY_VOICE_BUBBLE_X, KEY_VOICE_BUBBLE_Y, defaultX = 24, defaultY = 360 + dp(68))
         val params = WindowManager.LayoutParams(
             dp(56),
             dp(56),
@@ -967,8 +980,8 @@ class DolphinOverlayService : Service() {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 24
-            y = 360 + dp(68)
+            x = savedPos.first
+            y = savedPos.second
         }
 
         val root = FrameLayout(this).apply {
@@ -988,7 +1001,11 @@ class DolphinOverlayService : Service() {
         }
         root.addView(micIcon, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
-        attachDraggableClick(root, params) {
+        attachDraggableClick(
+            view = root,
+            params = params,
+            onPositionSaved = { x, y -> saveBubblePosition(KEY_VOICE_BUBBLE_X, KEY_VOICE_BUBBLE_Y, x, y) },
+        ) {
             triggerOrStopVoiceCommand()
         }
 
@@ -1033,9 +1050,34 @@ class DolphinOverlayService : Service() {
         }
     }
 
+    private fun loadBubblePosition(
+        keyX: String,
+        keyY: String,
+        defaultX: Int,
+        defaultY: Int,
+    ): Pair<Int, Int> {
+        val prefs = getSharedPreferences(PREFS_BUBBLE_POS, Context.MODE_PRIVATE)
+        val rawX = prefs.getInt(keyX, defaultX)
+        val rawY = prefs.getInt(keyY, defaultY)
+        val maxX = (resources.displayMetrics.widthPixels - dp(56)).coerceAtLeast(0)
+        val maxY = (resources.displayMetrics.heightPixels - dp(56)).coerceAtLeast(0)
+        return rawX.coerceIn(0, maxX) to rawY.coerceIn(0, maxY)
+    }
+
+    private fun saveBubblePosition(keyX: String, keyY: String, x: Int, y: Int) {
+        val maxX = (resources.displayMetrics.widthPixels - dp(56)).coerceAtLeast(0)
+        val maxY = (resources.displayMetrics.heightPixels - dp(56)).coerceAtLeast(0)
+        getSharedPreferences(PREFS_BUBBLE_POS, Context.MODE_PRIVATE)
+            .edit()
+            .putInt(keyX, x.coerceIn(0, maxX))
+            .putInt(keyY, y.coerceIn(0, maxY))
+            .apply()
+    }
+
     private fun attachDraggableClick(
         view: View,
         params: WindowManager.LayoutParams,
+        onPositionSaved: ((Int, Int) -> Unit)? = null,
         onClick: () -> Unit,
     ) {
         var initialX = 0
@@ -1063,7 +1105,11 @@ class DolphinOverlayService : Service() {
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (!moved) onClick()
+                    if (moved) {
+                        onPositionSaved?.invoke(params.x, params.y)
+                    } else {
+                        onClick()
+                    }
                     true
                 }
                 MotionEvent.ACTION_CANCEL -> true
@@ -1117,6 +1163,43 @@ class DolphinOverlayService : Service() {
                 marginEnd = dp(4)
             }
         }
+        val stopSpeakBtn = Button(this).apply {
+            text = "⏹"
+            contentDescription = "Hagarika ijwi"
+            setTextColor(Color.parseColor("#FBBF24"))
+            textSize = 13f
+            isAllCaps = false
+            maxLines = 1
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = dp(48)
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            setBackgroundColor(Color.TRANSPARENT)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(48))
+            setOnClickListener { voiceEngine?.stop() }
+        }
+        val expandBtn = Button(this).apply {
+            text = if (cardExpanded) "−" else "+"
+            contentDescription = if (cardExpanded) "Pfunga akadirisha" else "Agura akadirisha"
+            setTextColor(Color.parseColor("#93C5FD"))
+            textSize = 16f
+            typeface = Typeface.DEFAULT_BOLD
+            isAllCaps = false
+            maxLines = 1
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = dp(48)
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            setBackgroundColor(Color.TRANSPARENT)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(48))
+            setOnClickListener {
+                cardExpanded = !cardExpanded
+                text = if (cardExpanded) "−" else "+"
+                contentDescription = if (cardExpanded) "Pfunga akadirisha" else "Agura akadirisha"
+                messageTextView?.maxLines = if (cardExpanded) 16 else 6
+                messageTextView?.text = formatMiniCardText()
+            }
+        }
         val micHeaderBtn = Button(this).apply {
             text = "Vuga"
             setTextColor(Color.parseColor("#BAE6FD"))
@@ -1125,11 +1208,14 @@ class DolphinOverlayService : Service() {
             maxLines = 1
             minWidth = 0
             minimumWidth = 0
-            minHeight = dp(44)
-            setPadding(dp(10), dp(4), dp(10), dp(4))
+            minHeight = dp(48)
+            setPadding(dp(8), dp(4), dp(8), dp(4))
             setBackgroundColor(Color.TRANSPARENT)
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(48))
-            setOnClickListener { triggerOrStopVoiceCommand() }
+            setOnClickListener {
+                voiceEngine?.stop()
+                triggerOrStopVoiceCommand()
+            }
         }
         val openAppBtn = Button(this).apply {
             text = "App"
@@ -1139,8 +1225,8 @@ class DolphinOverlayService : Service() {
             maxLines = 1
             minWidth = 0
             minimumWidth = 0
-            minHeight = dp(44)
-            setPadding(dp(10), dp(4), dp(10), dp(4))
+            minHeight = dp(48)
+            setPadding(dp(8), dp(4), dp(8), dp(4))
             setBackgroundColor(Color.TRANSPARENT)
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(48))
             setOnClickListener {
@@ -1159,17 +1245,20 @@ class DolphinOverlayService : Service() {
             maxLines = 1
             minWidth = 0
             minimumWidth = 0
-            minHeight = dp(44)
-            setPadding(dp(10), dp(4), dp(10), dp(4))
+            minHeight = dp(48)
+            setPadding(dp(8), dp(4), dp(8), dp(4))
             setBackgroundColor(Color.TRANSPARENT)
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(48))
             setOnClickListener { removeCard() }
         }
         header.addView(title)
+        header.addView(stopSpeakBtn)
+        header.addView(expandBtn)
         header.addView(micHeaderBtn)
         header.addView(openAppBtn)
         header.addView(closeBtn)
         card.addView(header)
+        expandBtnView = expandBtn
 
         // Message body (scrollable)
         val scroll = ScrollView(this).apply {
@@ -1179,10 +1268,10 @@ class DolphinOverlayService : Service() {
             ).apply { topMargin = dp(8); bottomMargin = dp(10) }
         }
         val msgView = TextView(this).apply {
-            text = lastMessageText
+            text = formatMiniCardText()
             setTextColor(Color.parseColor("#F0F6FF"))
             textSize = 14f
-            maxLines = 8
+            maxLines = if (cardExpanded) 16 else 6
         }
         scroll.addView(msgView)
         card.addView(scroll)
@@ -1302,6 +1391,30 @@ class DolphinOverlayService : Service() {
         }
     }
 
+    private fun recordMiniTurn(userPrompt: String, replyText: String) {
+        val cleanPrompt = userPrompt.trim().take(120)
+        val cleanReply = replyText.trim().take(260)
+        if (cleanPrompt.isBlank() || cleanReply.isBlank()) return
+        miniHistory.addLast(cleanPrompt to cleanReply)
+        while (miniHistory.size > 6) {
+            miniHistory.removeFirst()
+        }
+    }
+
+    private fun formatMiniCardText(): String {
+        if (!cardExpanded || miniHistory.isEmpty()) return lastMessageText
+        return buildString {
+            appendLine(lastMessageText)
+            appendLine()
+            appendLine("— Ikiyago giheruka —")
+            miniHistory.takeLast(5).forEach { (u, a) ->
+                appendLine("Wewe: $u")
+                appendLine("Dolphin: $a")
+                appendLine()
+            }
+        }.trim()
+    }
+
     private fun updateBubbleReply(
         text: String,
         actionUrl: String = "",
@@ -1311,7 +1424,7 @@ class DolphinOverlayService : Service() {
         lastMessageText = text
         lastActionUrl = actionUrl
         lastActionLabel = actionLabel
-        messageTextView?.text = text
+        messageTextView?.text = formatMiniCardText()
         actionBtnView?.text = actionLabel
         actionBtnView?.visibility = if (actionUrl.isNotBlank()) View.VISIBLE else View.GONE
         if (speak) speakShort(text)
@@ -1363,7 +1476,14 @@ class DolphinOverlayService : Service() {
             sendBtnView?.isEnabled = false
             replyInputView?.setText("")
             hideKeyboard(replyInputView)
-            if (!speakResult) updateBubbleReply("Ndiriko ndabikora...")
+            val isAgent = PhoneAiAgentExecutor.isPhoneRelatedCommand(prompt)
+            val progressText = if (isAgent) {
+                val nextNum = (com.example.ai.AgentTaskRunner.loadPlans(this).maxOfOrNull { it.taskNumber } ?: 0) + 1
+                "⏳ #$nextNum Ndiriko ndabikora..."
+            } else {
+                "Ndiriko ndabikora..."
+            }
+            if (!speakResult) updateBubbleReply(progressText)
         }
 
         serviceScope.launch {
@@ -1384,6 +1504,7 @@ class DolphinOverlayService : Service() {
                         val title = if (agentResult.didSendDirect) "Dolphin AI · Byarungitswe" else "Dolphin AI · Facebook / Messenger"
                         postActionConfirmationNotification(title, agentResult.replyText, agentResult.actionUrl)
                     }
+                    recordMiniTurn(prompt, agentResult.replyText)
                     if (!silentVoice) {
                         updateBubbleReply(agentResult.replyText, agentResult.actionUrl, speak = speakResult)
                     }
@@ -1514,6 +1635,7 @@ class DolphinOverlayService : Service() {
                 )
                 val reply = RenderBackendClient.extractTextFromResponse(raw).trim()
                     .ifBlank { "Sinashoboye kuronka igisubizo ubu. Subira ugerageze." }
+                recordMiniTurn(prompt, reply)
                 if (!silentVoice) {
                     DolphinMemoryStore.recordConversationMemory(
                         context = this@DolphinOverlayService,
@@ -1557,6 +1679,7 @@ class DolphinOverlayService : Service() {
         actionBtnView = null
         replyInputView = null
         sendBtnView = null
+        expandBtnView = null
     }
 
     private fun overlayWindowType(): Int =
@@ -1658,6 +1781,11 @@ class DolphinOverlayService : Service() {
         private const val PREFS_GREETING = "dolphin_online_greeting_prefs"
         private const val KEY_LAST_GREETING_MS = "last_greeting_ms"
         private const val GREETING_COOLDOWN_MS = 5 * 60 * 1000L
+        private const val PREFS_BUBBLE_POS = "dolphin_bubble_positions"
+        private const val KEY_TEXT_BUBBLE_X = "text_bubble_x"
+        private const val KEY_TEXT_BUBBLE_Y = "text_bubble_y"
+        private const val KEY_VOICE_BUBBLE_X = "voice_bubble_x"
+        private const val KEY_VOICE_BUBBLE_Y = "voice_bubble_y"
 
         const val ACTION_SHOW_MESSAGE = "com.example.overlay.SHOW_MESSAGE"
         const val ACTION_KEEP_ALIVE = "com.example.overlay.KEEP_ALIVE"
