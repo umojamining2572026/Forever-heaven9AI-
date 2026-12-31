@@ -113,6 +113,11 @@ class MainActivity : ComponentActivity() {
         if (now - lastEnsureRunningMs < 30_000L) return
         lastEnsureRunningMs = now
         runCatching { DolphinAlwaysOnHelper.ensureRunning(this) }
+        runCatching {
+            if (!com.example.overlay.DolphinNotificationListener.isConnected()) {
+                com.example.overlay.DolphinNotificationListener.requestListenerRebind(this)
+            }
+        }
     }
 
     private fun installCrashRecorder() {

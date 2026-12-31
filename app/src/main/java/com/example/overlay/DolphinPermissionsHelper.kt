@@ -136,8 +136,23 @@ object DolphinPermissionsHelper {
             context.contentResolver,
             "enabled_notification_listeners",
         ).orEmpty()
-        val target = ComponentName(context, DolphinNotificationListener::class.java).flattenToString()
-        return enabled.split(':').any { it.equals(target, ignoreCase = true) }
+        val expected = ComponentName(context, DolphinNotificationListener::class.java)
+        return matchesNotificationListenerEntry(enabled, expected)
+    }
+
+    internal fun matchesNotificationListenerEntry(enabledSetting: String, expected: ComponentName): Boolean {
+        if (enabledSetting.isBlank()) return false
+        val full = expected.flattenToString()
+        val short = expected.flattenToShortString()
+        return enabledSetting.split(':').any { raw ->
+            val entry = raw.trim()
+            if (entry.isEmpty()) return@any false
+            if (entry.equals(full, ignoreCase = true) || entry.equals(short, ignoreCase = true)) return@any true
+            val parsed = ComponentName.unflattenFromString(entry)
+            parsed != null &&
+                parsed.packageName.equals(expected.packageName, ignoreCase = true) &&
+                parsed.className.equals(expected.className, ignoreCase = true)
+        }
     }
 
     fun openOverlayPermissionSettings(context: Context) {

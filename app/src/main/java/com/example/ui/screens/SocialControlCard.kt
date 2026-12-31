@@ -355,20 +355,51 @@ fun SocialControlCard(
                         style = MaterialTheme.typography.bodySmall,
                         color = Cyan400,
                     )
+                    val actionScope = rememberCoroutineScope()
+                    var rebinding by remember { mutableStateOf(false) }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         OutlinedButton(
+                            enabled = !rebinding,
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp),
                             onClick = {
                                 if (!notificationAccessGranted) {
                                     DolphinPermissionsHelper.openNotificationListenerSettings(context)
                                 } else {
-                                    val ok = DolphinNotificationListener.requestListenerRebind(context)
-                                    onShowMessage(
-                                        if (ok) "Nasabye Listener kongera guhuza — rindira amasegonda 3."
-                                        else "Fungura Notification Access uyizimye wongere uyicane."
-                                    )
+                                    rebinding = true
+                                    actionScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                        DolphinNotificationListener.requestListenerRebind(context)
+                                        var connected = DolphinNotificationListener.isConnected()
+                                        var tries = 0
+                                        while (!connected && tries < 10) {
+                                            kotlinx.coroutines.delay(350L)
+                                            connected = DolphinNotificationListener.isConnected()
+                                            tries += 1
+                                        }
+                                        val scanCount = if (connected) {
+                                            DolphinNotificationListener.triggerActiveInboxScan()
+                                        } else {
+                                            -1
+                                        }
+                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                            rebinding = false
+                                            if (connected) {
+                                                val note = if (scanCount > 0) {
+                                                    "Listener yahujije ✓ — abanywanyi $scanCount batangiye gusubizwa!"
+                                                } else {
+                                                    "Listener yahujije neza ✓ — irindiriye ubutumwa bushasha."
+                                                }
+                                                onShowMessage(note)
+                                            } else {
+                                                onShowMessage(
+                                                    "Android yanze guhuza ubwayo — zimya \"Dolphin AI Notification Tracker\" hama uyicane hano."
+                                                )
+                                                DolphinPermissionsHelper.openNotificationListenerSettings(context)
+                                            }
+                                        }
+                                    }
                                 }
                             },
                             modifier = Modifier
@@ -376,21 +407,44 @@ fun SocialControlCard(
                                 .height(48.dp)
                                 .testTag("rebind_listener_button"),
                         ) {
-                            Text(if (notificationAccessGranted) "Huza Listener" else "Emera Access")
+                            Text(
+                                text = when {
+                                    !notificationAccessGranted -> "Emera Access"
+                                    rebinding -> "Irindiriye..."
+                                    else -> "Huza"
+                                },
+                                maxLines = 1,
+                                softWrap = false,
+                            )
                         }
                         if (appSettings.autoReplyWhileAwayEnabled && notificationAccessGranted) {
-                            val scanScope = rememberCoroutineScope()
                             Button(
+                                enabled = !rebinding,
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp),
                                 onClick = {
-                                    scanScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                                        val count = DolphinNotificationListener.triggerActiveInboxScan()
-                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                                            val msg = when {
-                                                count < 0 -> "Listener ntirahuza — fyonda Huza Listener canke uyizimye wongere uyicane muri Settings."
-                                                count == 0 -> "Nta butumwa bushasha bufise buto yo gusubiza bubonetse ubu."
-                                                else -> "Nsuzumye notifications: abanywanyi $count batangiye gusubizwa!"
+                                    actionScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                        var count = DolphinNotificationListener.triggerActiveInboxScan()
+                                        if (count < 0) {
+                                            // Automatically attempt a quick rebind & retry once before asking user.
+                                            DolphinNotificationListener.requestListenerRebind(context)
+                                            var tries = 0
+                                            while (!DolphinNotificationListener.isConnected() && tries < 7) {
+                                                kotlinx.coroutines.delay(350L)
+                                                tries += 1
                                             }
-                                            onShowMessage(msg)
+                                            count = DolphinNotificationListener.triggerActiveInboxScan()
+                                        }
+                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                            when {
+                                                count < 0 -> {
+                                                    onShowMessage(
+                                                        "Android yanze guhuza Listener — zimya \"Dolphin AI Notification Tracker\" hama uyicane hano."
+                                                    )
+                                                    DolphinPermissionsHelper.openNotificationListenerSettings(context)
+                                                }
+                                                count == 0 -> onShowMessage("Listener irahuza ✓ — nta butumwa bushasha bufise buto yo gusubiza bubonetse ubu.")
+                                                else -> onShowMessage("Nsuzumye notifications: abanywanyi $count batangiye gusubizwa!")
+                                            }
                                         }
                                     }
                                 },
@@ -404,7 +458,11 @@ fun SocialControlCard(
                                     .height(48.dp)
                                     .testTag("scan_auto_reply_inbox_button"),
                             ) {
-                                Text("Subiza Bose")
+                                Text(
+                                    text = "Subiza Bose",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
                             }
                         }
                     }

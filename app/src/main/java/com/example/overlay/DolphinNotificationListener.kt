@@ -97,6 +97,11 @@ class DolphinNotificationListener : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         super.onNotificationPosted(sbn)
         sbn ?: return
+        // Ensure instance reference & live status stay synced even if OS skipped onListenerConnected().
+        if (activeInstanceRef?.get() !== this) {
+            activeInstanceRef = WeakReference(this)
+            DolphinNotificationStore.setListenerConnected(true)
+        }
         runCatching {
             handleStatusBarNotification(sbn, fromActiveScan = false)
         }.onFailure { err ->
@@ -877,6 +882,8 @@ class DolphinNotificationListener : NotificationListenerService() {
             "kumbuka",
         )
 
+        fun isConnected(): Boolean = activeInstanceRef?.get() != null
+
         /**
          * Immediately scans all active notifications so any waiting contacts get auto-replied right now.
          * Returns the number of items processed/queued, or -1 if Notification Access listener isn't connected.
@@ -889,9 +896,12 @@ class DolphinNotificationListener : NotificationListenerService() {
         fun requestListenerRebind(context: android.content.Context): Boolean {
             val appContext = context.applicationContext
             if (!DolphinPermissionsHelper.isNotificationListenerEnabled(appContext)) return false
+            val component = ComponentName(appContext, DolphinNotificationListener::class.java)
             return runCatching {
-                requestRebind(ComponentName(appContext, DolphinNotificationListener::class.java))
+                requestRebind(component)
                 true
+            }.onFailure { err ->
+                Log.w(TAG, "requestRebind failed: ${err.message}")
             }.getOrDefault(false)
         }
     }

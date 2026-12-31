@@ -967,4 +967,42 @@ class DolphinCoreUpgradeTest {
             svc.parseEyesOrHandsAction("uri kubona iki"),
         )
     }
+
+    @Test
+    fun `notification listener matcher accepts full and short component formats`() {
+        val expected = android.content.ComponentName(
+            "com.aistudio.foreverheaven.xrkqmp",
+            "com.example.overlay.DolphinNotificationListener",
+        )
+        val full = expected.flattenToString()
+        val short = expected.flattenToShortString()
+
+        assertTrue(com.example.overlay.DolphinPermissionsHelper.matchesNotificationListenerEntry(full, expected))
+        assertTrue(com.example.overlay.DolphinPermissionsHelper.matchesNotificationListenerEntry(short, expected))
+        assertTrue(
+            com.example.overlay.DolphinPermissionsHelper.matchesNotificationListenerEntry(
+                "com.other.pkg/.OtherListener:$full:com.another.pkg/com.another.Service",
+                expected,
+            ),
+        )
+        assertTrue(
+            com.example.overlay.DolphinPermissionsHelper.matchesNotificationListenerEntry(
+                "com.other.pkg/.OtherListener:$short",
+                expected,
+            ),
+        )
+        assertFalse(com.example.overlay.DolphinPermissionsHelper.matchesNotificationListenerEntry("", expected))
+        assertFalse(
+            com.example.overlay.DolphinPermissionsHelper.matchesNotificationListenerEntry(
+                "com.other.pkg/com.example.overlay.DolphinNotificationListener",
+                expected,
+            ),
+        )
+        assertFalse(
+            com.example.overlay.DolphinPermissionsHelper.matchesNotificationListenerEntry(
+                "com.aistudio.foreverheaven.xrkqmp/com.example.overlay.OtherService",
+                expected,
+            ),
+        )
+    }
 }
