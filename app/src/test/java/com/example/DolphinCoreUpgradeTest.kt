@@ -743,50 +743,73 @@ class DolphinCoreUpgradeTest {
     }
 
     @Test
-    fun `desktop command parser detects computer mode prompts and terminal commands`() {
-        assertTrue(com.example.desktop.DesktopCommandParser.isDesktopModePrompt("hindura phone yose ibe nka computer"))
-        assertTrue(com.example.desktop.DesktopCommandParser.isDesktopModePrompt("Open computer mode"))
-        assertTrue(com.example.desktop.DesktopCommandParser.isDesktopModePrompt("fungura desktop"))
-        assertTrue(com.example.ai.PhoneAiAgentExecutor.isPhoneRelatedCommand("hindura phone yose ibe nka computer"))
-        assertFalse(com.example.desktop.DesktopCommandParser.isDesktopModePrompt("Sobanura amateka ya computer ya mbere"))
+    fun `news deduplication filters seen articles sorts newest first and rotates across sources`() {
+        val older = com.example.ai.NewsArticleItem(
+            title = "Burundi economy report released earlier today",
+            source = "BBC Gahuza",
+            publishedAt = "Wed, 30 Dec 2026 08:00:00 GMT",
+            url = "https://www.bbc.com/gahuza/old",
+        )
+        val newerBbc = com.example.ai.NewsArticleItem(
+            title = "East Africa summit reaches trade agreement",
+            source = "BBC Gahuza",
+            publishedAt = "Wed, 30 Dec 2026 15:30:00 GMT",
+            url = "https://www.bbc.com/gahuza/new",
+        )
+        val rfi = com.example.ai.NewsArticleItem(
+            title = "New solar project launches in Bujumbura",
+            source = "RFI Afrique",
+            publishedAt = "Wed, 30 Dec 2026 15:00:00 GMT",
+            url = "https://www.rfi.fr/solar",
+        )
+        val alJazeera = com.example.ai.NewsArticleItem(
+            title = "Global climate talks conclude with pledge",
+            source = "Al Jazeera",
+            publishedAt = "Wed, 30 Dec 2026 14:45:00 GMT",
+            url = "https://www.aljazeera.com/climate",
+        )
 
-        assertEquals(com.example.desktop.TerminalCommand.Help, com.example.desktop.DesktopCommandParser.parseTerminalCommand("help"))
-        assertEquals(com.example.desktop.TerminalCommand.Apps, com.example.desktop.DesktopCommandParser.parseTerminalCommand("apps"))
-        assertEquals(com.example.desktop.TerminalCommand.Battery, com.example.desktop.DesktopCommandParser.parseTerminalCommand("battery"))
-        assertEquals(com.example.desktop.TerminalCommand.Storage, com.example.desktop.DesktopCommandParser.parseTerminalCommand("storage"))
-        assertEquals(com.example.desktop.TerminalCommand.Ram, com.example.desktop.DesktopCommandParser.parseTerminalCommand("ram"))
-        assertEquals(com.example.desktop.TerminalCommand.Clear, com.example.desktop.DesktopCommandParser.parseTerminalCommand("clear"))
-        assertEquals(com.example.desktop.TerminalCommand.Exit, com.example.desktop.DesktopCommandParser.parseTerminalCommand("exit"))
-        assertEquals(
-            com.example.desktop.TerminalCommand.OpenApp("whatsapp"),
-            com.example.desktop.DesktopCommandParser.parseTerminalCommand("open whatsapp"),
-        )
-        assertEquals(
-            com.example.desktop.TerminalCommand.Youtube("Calm Down"),
-            com.example.desktop.DesktopCommandParser.parseTerminalCommand("youtube Calm Down"),
-        )
-        assertEquals(
-            com.example.desktop.TerminalCommand.Calc("2+3*4"),
-            com.example.desktop.DesktopCommandParser.parseTerminalCommand("calc 2+3*4"),
-        )
         assertTrue(
-            com.example.desktop.DesktopCommandParser.isSafeWebUrl(
-                com.example.desktop.DesktopCommandParser.normalizeWebUrl("bbc.com/gahuza")
-            )
+            com.example.ai.NewsAndMediaClient.parseRssPubDateMillis(newerBbc.publishedAt) >
+                com.example.ai.NewsAndMediaClient.parseRssPubDateMillis(older.publishedAt)
         )
+
+        val picked = com.example.ai.NewsAndMediaClient.selectFreshVariedArticles(
+            candidates = listOf(older, newerBbc, rfi, alJazeera),
+            seenKeys = setOf(com.example.ai.NewsAndMediaClient.articleDedupeKey(older)),
+            limit = 5,
+        )
+        assertEquals(3, picked.size)
+        // Must NOT contain the already-seen article
+        assertFalse(picked.any { it.title == older.title })
+        // First picks rotate across distinct sources (BBC Gahuza, RFI Afrique, Al Jazeera)
+        assertEquals(3, picked.map { it.source }.distinct().size)
+        assertEquals(newerBbc.title, picked[0].title)
     }
 
     @Test
-    fun `desktop preferences store persists notepad text and pinned apps`() {
+    fun `seen news history store persists seen keys rotates queries and suppresses identical digests`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        com.example.desktop.DesktopPreferencesStore.saveNotepadText(context, "Muraho Dolphin Desktop")
-        assertEquals("Muraho Dolphin Desktop", com.example.desktop.DesktopPreferencesStore.loadNotepadText(context))
+        com.example.ai.SeenNewsHistoryStore.clearForTest(context)
 
-        val pinned1 = com.example.desktop.DesktopPreferencesStore.togglePinnedPackage(context, "com.whatsapp")
-        assertTrue(pinned1.contains("com.whatsapp"))
-        val pinned2 = com.example.desktop.DesktopPreferencesStore.togglePinnedPackage(context, "com.whatsapp")
-        assertFalse(pinned2.contains("com.whatsapp"))
+        val art = com.example.ai.NewsArticleItem(
+            title = "Breaking African tech milestone announced",
+            source = "France 24",
+            publishedAt = "Wed, 30 Dec 2026 16:00:00 GMT",
+            url = "https://www.france24.com/tech-1",
+        )
+        com.example.ai.SeenNewsHistoryStore.markSeen(context, listOf(art))
+        val keys = com.example.ai.SeenNewsHistoryStore.loadSeenKeys(context)
+        assertTrue(keys.contains(com.example.ai.NewsAndMediaClient.articleDedupeKey(art)))
 
-        com.example.desktop.DesktopPreferencesStore.saveNotepadText(context, "")
+        val q1 = com.example.ai.SeenNewsHistoryStore.nextRotatedQuery(context, "rn")
+        val q2 = com.example.ai.SeenNewsHistoryStore.nextRotatedQuery(context, "rn")
+        assertTrue(q1 != q2)
+
+        assertTrue(com.example.ai.SeenNewsHistoryStore.shouldPostSocialDigest(context, "WhatsApp: Jean - Muraho", force = false))
+        assertFalse(com.example.ai.SeenNewsHistoryStore.shouldPostSocialDigest(context, "WhatsApp: Jean - Muraho", force = false))
+        assertTrue(com.example.ai.SeenNewsHistoryStore.shouldPostSocialDigest(context, "WhatsApp: Jean - Amakuru?", force = false))
+
+        com.example.ai.SeenNewsHistoryStore.clearForTest(context)
     }
 }

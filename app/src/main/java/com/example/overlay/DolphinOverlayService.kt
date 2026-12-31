@@ -56,6 +56,7 @@ import com.example.ai.GeneratedImageAspect
 import com.example.ai.NewsAndMediaClient
 import com.example.ai.PhoneAiAgentExecutor
 import com.example.ai.RenderBackendClient
+import com.example.ai.SeenNewsHistoryStore
 import com.example.audio.DolphinVoiceEngine
 import com.example.auth.IntruderGuardStore
 import com.example.data.AppSettingsStore
@@ -546,9 +547,8 @@ class DolphinOverlayService : Service() {
         val prefs = getSharedPreferences(PREFS_GREETING, Context.MODE_PRIVATE)
         val last = prefs.getLong(KEY_LAST_GREETING_MS, 0L)
         val now = System.currentTimeMillis()
-        // Genuine offline->online reconnect fires immediately (tiny 8s anti-flicker guard).
-        // Duplicate callbacks within the same online session use a 60s guard.
-        val minGapMs = if (forceOnReconnect) 8_000L else 60_000L
+        // Prevent duplicate/flicker spam: 2 min on network reconnect, 5 min on keep-alive.
+        val minGapMs = if (forceOnReconnect) 2 * 60 * 1000L else GREETING_COOLDOWN_MS
         if (now - last < minGapMs) return false
         prefs.edit().putLong(KEY_LAST_GREETING_MS, now).apply()
         return true
@@ -623,20 +623,27 @@ class DolphinOverlayService : Service() {
             }
         }
 
-        // ALWAYS post the instant social briefing right away (0ms wait!) — visible even on the lock screen.
-        val immediateTitle = if (pendingCount > 0) "Dolphin AI · Ku mbuga zawe ($pendingCount)" else "Dolphin AI · Ku mbuga zawe"
-        postGreetingNotification(immediateTitle, initialGreeting, "")
-        if (isDeviceLocked()) {
-            pendingUnlockPopupMessage = initialGreeting
-            pendingUnlockActionUrl = ""
-        } else if (Settings.canDrawOverlays(this) && settings.proactiveOverlayEnabled) {
-            ensureBubbles()
-            lastMessageText = initialGreeting
-            lastActionUrl = ""
-            showPopupCard()
+        val isManualRequest = reason == "manual_test"
+        val hasNewSocialDigest = allSocialBriefing.isNotBlank() &&
+            SeenNewsHistoryStore.shouldPostSocialDigest(this, allSocialBriefing, force = isManualRequest)
+
+        // Only post the immediate social notification immediately if there is genuinely NEW social activity
+        // (or the user tapped manually) — prevents repeating the same greeting every reconnect!
+        if (hasNewSocialDigest) {
+            val immediateTitle = if (pendingCount > 0) "Dolphin AI · Ku mbuga zawe ($pendingCount)" else "Dolphin AI · Ku mbuga zawe"
+            postGreetingNotification(immediateTitle, initialGreeting, "")
+            if (isDeviceLocked()) {
+                pendingUnlockPopupMessage = initialGreeting
+                pendingUnlockActionUrl = ""
+            } else if (Settings.canDrawOverlays(this) && settings.proactiveOverlayEnabled) {
+                ensureBubbles()
+                lastMessageText = initialGreeting
+                lastActionUrl = ""
+                showPopupCard()
+            }
         }
 
-        // Refresh after async inbox scan finishes AND optionally append latest Wi-Fi news (never delays initial briefing!)
+        // Refresh after async inbox scan finishes AND fetch ONLY fresh, unseen, varied news stories!
         serviceScope.launch {
             kotlinx.coroutines.delay(900L)
             val refreshedBriefing = DolphinNotificationStore.buildAllSocialBriefing(
@@ -644,68 +651,107 @@ class DolphinOverlayService : Service() {
                 maxPerApp = 3,
                 maxTotal = 10,
             )
-            val effectiveBriefing = refreshedBriefing.ifBlank { allSocialBriefing }
+            val socialChanged = refreshedBriefing.isNotBlank() &&
+                refreshedBriefing != allSocialBriefing &&
+                SeenNewsHistoryStore.shouldPostSocialDigest(this@DolphinOverlayService, refreshedBriefing, force = false)
+
             var newsBlock = ""
             var actionUrl = ""
             var actionLabel = "Soma Inkuru"
+            var freshArticleCount = 0
             if (includeWifiNews && settings.autoWifiNewsBriefingEnabled) {
-                val newsQuery = when (lang) {
-                    "en" -> "Burundi Africa world news today"
-                    "sw" -> "Burundi Africa habari leo"
-                    else -> "Burundi Africa actualites aujourd'hui"
-                }
+                val seenKeys = SeenNewsHistoryStore.loadSeenKeys(this@DolphinOverlayService)
+                val newsQuery = SeenNewsHistoryStore.nextRotatedQuery(this@DolphinOverlayService, lang)
                 val newsRes = runCatching {
-                    newsClient.fetchNewsWithMedia(query = newsQuery, preferredLanguage = lang)
+                    newsClient.fetchNewsWithMedia(
+                        query = newsQuery,
+                        preferredLanguage = lang,
+                        excludeArticleKeys = seenKeys,
+                        maxArticles = 6,
+                    )
                 }.getOrNull()
-                val topArticles = newsRes?.media?.articles.orEmpty().take(5)
-                newsBlock = newsRes?.summary?.trim()?.take(650)?.takeIf { it.isNotBlank() }
-                    ?: if (topArticles.isNotEmpty()) {
-                        buildString {
-                            topArticles.forEachIndexed { idx, art ->
-                                val src = if (art.source.isNotBlank()) " [${art.source}]" else ""
-                                appendLine("${idx + 1}. ${art.title}$src")
-                            }
-                        }.trim()
-                    } else ""
-                if (newsRes != null) {
-                    val (resolvedUrl, resolvedLabel) = NewsAndMediaClient.resolvePrimaryAction(newsRes.media)
+                val freshArticles = newsRes?.media?.articles.orEmpty().take(5)
+                if (freshArticles.isNotEmpty()) {
+                    freshArticleCount = freshArticles.size
+                    SeenNewsHistoryStore.markSeen(this@DolphinOverlayService, freshArticles)
+                    newsBlock = buildString {
+                        freshArticles.forEachIndexed { idx, art ->
+                            val src = if (art.source.isNotBlank()) " [${art.source}]" else ""
+                            appendLine("${idx + 1}. ${art.title}$src")
+                        }
+                    }.trim()
+                    val (resolvedUrl, resolvedLabel) = NewsAndMediaClient.resolvePrimaryAction(
+                        newsRes!!.media.copy(articles = freshArticles)
+                    )
                     actionUrl = resolvedUrl
                     if (resolvedLabel.isNotBlank()) actionLabel = resolvedLabel
                 }
             }
 
-            if (effectiveBriefing == allSocialBriefing && newsBlock.isBlank()) {
+            // Never spam identical/already-shown news notifications!
+            if (freshArticleCount == 0 && !socialChanged) {
+                if (isManualRequest && includeWifiNews) {
+                    val noFreshMsg = when (lang) {
+                        "en" -> "No brand-new unseen headlines right now — you're already caught up! Try again shortly."
+                        "fr" -> "Aucune nouvelle actualité inédite pour le moment — vous êtes déjà à jour ! Réessayez bientôt."
+                        "sw" -> "Hakuna habari mpya ambazo hujaziona sasa hivi — umeshazipata zote! Jaribu tena baadaye."
+                        else -> "Nta nkuru nshasha zidasubirwa zibonetse ubu — izigezweho wari wamaze kuzibona! Subira ugerageze mu kanya."
+                    }
+                    postGreetingNotification("Dolphin AI · Amakuru", noFreshMsg, "")
+                    if (!isDeviceLocked() && Settings.canDrawOverlays(this@DolphinOverlayService) && settings.proactiveOverlayEnabled) {
+                        ensureBubbles()
+                        lastMessageText = noFreshMsg
+                        lastActionUrl = ""
+                        lastActionLabel = ""
+                        showPopupCard()
+                    }
+                }
                 return@launch
             }
 
             val finalMessage = buildString {
-                append(baseGreeting)
-                if (effectiveBriefing.isNotBlank()) {
-                    append("\n\n")
-                    append(effectiveBriefing)
-                }
-                if (newsBlock.isNotBlank()) {
-                    append("\n\n📰 Amakuru agezweho:\n")
+                if (freshArticleCount > 0) {
+                    appendLine(
+                        when (lang) {
+                            "en" -> "🆕 $freshArticleCount fresh news stories:"
+                            "fr" -> "🆕 $freshArticleCount nouvelles actualités :"
+                            "sw" -> "🆕 Habari $freshArticleCount mpya:"
+                            else -> "🆕 Amakuru mashasha ($freshArticleCount) y'uyu mwanya:"
+                        }
+                    )
                     append(newsBlock)
                 }
-                if (favReminder != null) {
+                if (socialChanged) {
+                    if (isNotEmpty()) append("\n\n")
+                    append(refreshedBriefing)
+                }
+                if (favReminder != null && socialChanged) {
                     append("\n\n")
                     append(favReminder)
                 }
-            }
+            }.trim()
 
-            val notifTitle = if (newsBlock.isNotBlank()) {
+            val notifTitle = if (freshArticleCount > 0) {
                 when (lang) {
-                    "en" -> "Dolphin AI · Wi-Fi News"
-                    "fr" -> "Dolphin AI · Actualités Wi-Fi"
-                    "sw" -> "Dolphin AI · Habari za Wi-Fi"
-                    else -> "Dolphin AI · Amakuru kuri Wi-Fi"
+                    "en" -> "Dolphin AI · $freshArticleCount Fresh Stories"
+                    "fr" -> "Dolphin AI · $freshArticleCount Nouvelles Infos"
+                    "sw" -> "Dolphin AI · Habari $freshArticleCount Mpya"
+                    else -> "Dolphin AI · Amakuru mashasha ($freshArticleCount)"
                 }
             } else {
-                "Dolphin AI · Ku mbuga zawe"
+                "Dolphin AI · Ubutumwa bushasha"
             }
 
-            postGreetingNotification(notifTitle, finalMessage, actionUrl)
+            postGreetingNotification(
+                title = notifTitle,
+                message = finalMessage,
+                actionUrl = actionUrl,
+                notificationId = if (freshArticleCount > 0) {
+                    NEWS_NOTIF_BASE_ID + ((System.currentTimeMillis() / 1000L) % 50L).toInt()
+                } else {
+                    GREETING_NOTIF_ID
+                },
+            )
 
             if (isDeviceLocked()) {
                 pendingUnlockPopupMessage = finalMessage
@@ -721,7 +767,12 @@ class DolphinOverlayService : Service() {
         }
     }
 
-    private fun postGreetingNotification(title: String, message: String, actionUrl: String) {
+    private fun postGreetingNotification(
+        title: String,
+        message: String,
+        actionUrl: String,
+        notificationId: Int = GREETING_NOTIF_ID,
+    ) {
         val canPostNotif = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         if (!canPostNotif) return
@@ -729,7 +780,7 @@ class DolphinOverlayService : Service() {
         val contentIntent = if (actionUrl.startsWith("https://") || actionUrl.startsWith("http://")) {
             PendingIntent.getActivity(
                 this,
-                4,
+                notificationId,
                 Intent(Intent.ACTION_VIEW, android.net.Uri.parse(actionUrl)).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 },
@@ -752,12 +803,13 @@ class DolphinOverlayService : Service() {
             .setContentText(message)
             .setStyle(NotificationCompat.BigTextStyle().bigText(message))
             .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(contentIntent)
             .build()
         runCatching {
-            getSystemService(NotificationManager::class.java)?.notify(GREETING_NOTIF_ID, greetingNotif)
+            getSystemService(NotificationManager::class.java)?.notify(notificationId, greetingNotif)
         }
     }
 
@@ -1602,6 +1654,7 @@ class DolphinOverlayService : Service() {
         private const val NOTIF_ID = 8042
         private const val GREETING_NOTIF_ID = 8043
         private const val ACTION_CONFIRM_NOTIF_ID = 8044
+        private const val NEWS_NOTIF_BASE_ID = 8200
         private const val PREFS_GREETING = "dolphin_online_greeting_prefs"
         private const val KEY_LAST_GREETING_MS = "last_greeting_ms"
         private const val GREETING_COOLDOWN_MS = 5 * 60 * 1000L

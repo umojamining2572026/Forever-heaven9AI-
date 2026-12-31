@@ -7,7 +7,9 @@ import android.util.Log
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.text.SimpleDateFormat
 import java.util.Locale
+import java.util.TimeZone
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -42,6 +44,8 @@ class NewsAndMediaClient(
     suspend fun fetchNewsWithMedia(
         query: String,
         preferredLanguage: String = "rn",
+        excludeArticleKeys: Set<String> = emptySet(),
+        maxArticles: Int = 10,
     ): NewsSearchResult = withContext(Dispatchers.IO) {
         val cleanQuery = query.trim().ifBlank { "Burundi Africa world news" }
         val targetLang = preferredLanguage.ifBlank { "rn" }
@@ -53,7 +57,7 @@ class NewsAndMediaClient(
         }
 
         // 1. Fetch live feeds from ALL platforms directly in parallel + optional Render /api/news
-        val directArticles = fetchMultiSourceNews(cleanQuery, targetLang)
+        val directArticles = fetchMultiSourceNews(cleanQuery, targetLang, excludeArticleKeys)
         val backendResult = if (directArticles.size < 4) {
             runCatching {
                 val payload = JSONObject().apply {
@@ -73,9 +77,12 @@ class NewsAndMediaClient(
             null
         }
 
-        val mergedArticles = (directArticles + backendResult?.media?.articles.orEmpty())
-            .distinctBy { normalizeTitleKey(it.title) }
-            .take(10)
+        val mergedPool = (directArticles + backendResult?.media?.articles.orEmpty())
+        val mergedArticles = selectFreshVariedArticles(
+            candidates = mergedPool,
+            seenKeys = excludeArticleKeys,
+            limit = maxArticles.coerceIn(1, 12),
+        )
 
         // 2. Fetch strictly topic-relevant photos (never blind Wikipedia guesses on full news headlines!)
         val topicPhotos = fetchDirectPhotos(cleanQuery, targetLang, limit = 4)
@@ -190,6 +197,7 @@ class NewsAndMediaClient(
     private suspend fun fetchMultiSourceNews(
         query: String,
         preferredLanguage: String,
+        excludeArticleKeys: Set<String> = emptySet(),
     ): List<NewsArticleItem> = coroutineScope {
         val encoded = URLEncoder.encode(query, "UTF-8")
         val isGeneralQuery = isGeneralDailyNewsQuery(query)
@@ -219,33 +227,20 @@ class NewsAndMediaClient(
 
         val perSource = sources.map { source ->
             async {
-                val items = parseRssFeed(source.url, source.name, maxItems = 5)
+                val items = parseRssFeed(source.url, source.name, maxItems = 18)
                 source to items
             }
         }.awaitAll()
 
         val queryTokens = extractTopicTokens(query)
 
-        val ranked = mutableListOf<NewsArticleItem>()
         if (isGeneralQuery || queryTokens.isEmpty()) {
-            // Round-robin pick from ALL platforms so user sees Burundi + Africa + World from every source!
-            val buckets = perSource
-                .sortedByDescending { it.first.isRegionalKirundi }
-                .map { it.second.toMutableList() }
-                .filter { it.isNotEmpty() }
-            var round = 0
-            while (ranked.size < 10 && round < 5) {
-                for (bucket in buckets) {
-                    if (bucket.isNotEmpty() && ranked.size < 10) {
-                        ranked.add(bucket.removeAt(0))
-                    }
-                }
-                round += 1
-            }
-            val seen = mutableSetOf<String>()
-            ranked.filter { item -> seen.add(normalizeTitleKey(item.title)) }
-                .sortedByDescending { if (preferredLanguage.lowercase(Locale.ROOT) == "rn" && it.source == "BBC Gahuza") 1 else 0 }
-                .take(10)
+            val allItems = perSource.flatMap { it.second }
+            selectFreshVariedArticles(
+                candidates = allItems,
+                seenKeys = excludeArticleKeys,
+                limit = 16,
+            )
         } else {
             // Topic search: keep ONLY articles that genuinely match the requested topic or came from targeted Google News!
             // NEVER pad with random unrelated front-page headlines or force unmatched BBC Gahuza items to #1.
@@ -266,7 +261,10 @@ class NewsAndMediaClient(
                 )
                 .map { it.second }
             val seen = mutableSetOf<String>()
-            matched.filter { item -> seen.add(normalizeTitleKey(item.title)) }.take(10)
+            matched.filter { item ->
+                val key = articleDedupeKey(item)
+                !excludeArticleKeys.contains(key) && seen.add(normalizeTitleKey(item.title))
+            }.take(12)
         }
     }
 
@@ -364,7 +362,7 @@ class NewsAndMediaClient(
             if (titleRaw.isBlank()) continue
             val link = decodeXmlEntities(linkRegex.find(block)?.groupValues?.get(1).orEmpty()).trim()
             val pubDate = decodeXmlEntities(pubDateRegex.find(block)?.groupValues?.get(1).orEmpty())
-                .trim().take(22)
+                .trim().take(32)
             val parsedSource = decodeXmlEntities(sourceRegex.find(block)?.groupValues?.get(1).orEmpty()).trim()
             val source = parsedSource.ifBlank { defaultSourceName }
             val rawMediaImg = mediaImgRegex.findAll(block)
@@ -475,8 +473,11 @@ class NewsAndMediaClient(
                 connectTimeout = DIRECT_TIMEOUT_MS
                 readTimeout = DIRECT_TIMEOUT_MS
                 instanceFollowRedirects = true
+                useCaches = false
                 setRequestProperty("User-Agent", "DolphinApp/1.0 (Android)")
                 setRequestProperty("Accept", "application/json, application/rss+xml, text/xml, application/xml")
+                setRequestProperty("Cache-Control", "no-cache")
+                setRequestProperty("Pragma", "no-cache")
             }
             if (conn.responseCode in 200..299) {
                 conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
@@ -605,5 +606,179 @@ class NewsAndMediaClient(
                 true
             }.getOrDefault(false)
         }
+
+        /**
+         * Stable deduplication key for a news article combining normalized headline and clean URL path.
+         */
+        fun articleDedupeKey(article: NewsArticleItem): String {
+            val normTitle = article.title
+                .substringBefore(" - ")
+                .lowercase(Locale.ROOT)
+                .replace(Regex("""[^a-z0-9]"""), "")
+                .take(64)
+            if (normTitle.length >= 12) return "t:$normTitle"
+            val cleanUrl = article.url.substringBefore('?').substringBefore('#').trim().lowercase(Locale.ROOT)
+            if (cleanUrl.isNotBlank()) return "u:${cleanUrl.take(120)}"
+            return "t:$normTitle"
+        }
+
+        /**
+         * Parses standard RSS RFC-822 / ISO-8601 date strings into epoch millis for fresh-first sorting.
+         */
+        fun parseRssPubDateMillis(raw: String): Long {
+            val s = raw.trim()
+            if (s.isBlank()) return 0L
+            val patterns = listOf(
+                "EEE, dd MMM yyyy HH:mm:ss Z",
+                "EEE, dd MMM yyyy HH:mm:ss z",
+                "dd MMM yyyy HH:mm:ss Z",
+                "yyyy-MM-dd'T'HH:mm:ss'Z'",
+                "yyyy-MM-dd'T'HH:mm:ssZ",
+                "yyyy-MM-dd'T'HH:mm:ss",
+            )
+            for (p in patterns) {
+                val parsed = runCatching {
+                    SimpleDateFormat(p, Locale.US).apply {
+                        timeZone = TimeZone.getTimeZone("UTC")
+                        isLenient = true
+                    }.parse(s)?.time
+                }.getOrNull()
+                if (parsed != null && parsed > 0L) return parsed
+            }
+            return 0L
+        }
+
+        /**
+         * Filters out previously notified/seen stories, sorts each source newest-first,
+         * and round-robins across distinct news outlets so notifications always bring
+         * multiple fresh, varied stories instead of repeating a single headline.
+         */
+        fun selectFreshVariedArticles(
+            candidates: List<NewsArticleItem>,
+            seenKeys: Set<String>,
+            limit: Int = 6,
+        ): List<NewsArticleItem> {
+            if (candidates.isEmpty() || limit <= 0) return emptyList()
+            val localSeen = HashSet<String>(seenKeys)
+            val bySource = LinkedHashMap<String, MutableList<NewsArticleItem>>()
+            for (art in candidates) {
+                if (art.title.isBlank()) continue
+                val key = articleDedupeKey(art)
+                if (!localSeen.add(key)) continue
+                val bucketKey = art.source.trim().lowercase(Locale.ROOT).ifBlank { "general" }
+                bySource.getOrPut(bucketKey) { mutableListOf() }.add(art)
+            }
+            // Sort each source bucket newest first
+            val buckets = bySource.values.map { list ->
+                list.sortedByDescending { parseRssPubDateMillis(it.publishedAt) }.toMutableList()
+            }.sortedByDescending { bucket ->
+                bucket.firstOrNull()?.let { parseRssPubDateMillis(it.publishedAt) } ?: 0L
+            }
+            val result = mutableListOf<NewsArticleItem>()
+            var round = 0
+            while (result.size < limit && round < 20) {
+                var addedAny = false
+                for (bucket in buckets) {
+                    if (round < bucket.size && result.size < limit) {
+                        result.add(bucket[round])
+                        addedAny = true
+                    }
+                }
+                if (!addedAny) break
+                round += 1
+            }
+            return result
+        }
+    }
+}
+
+/**
+ * Persists recently notified news article keys and digest hashes so Dolphin never repeats
+ * the same news notification over and over.
+ */
+object SeenNewsHistoryStore {
+    private const val PREFS_NAME = "dolphin_seen_news_history"
+    private const val KEY_SEEN_LIST = "seen_article_keys_csv"
+    private const val KEY_LAST_SOCIAL_DIGEST = "last_social_digest_hash"
+    private const val KEY_LAST_NEWS_QUERY_IDX = "last_news_query_idx"
+    private const val KEY_LAST_NEWS_NOTIF_MS = "last_news_notif_ms"
+    private const val MAX_SEEN_KEYS = 120
+
+    private val GENERAL_QUERIES = listOf(
+        "Burundi Africa breaking news today",
+        "East Africa world latest news today",
+        "Afrique actualites aujourd'hui",
+        "World technology science economy news today",
+    )
+
+    private fun prefs(context: Context) =
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun loadSeenKeys(context: Context): Set<String> {
+        val raw = prefs(context).getString(KEY_SEEN_LIST, "").orEmpty()
+        if (raw.isBlank()) return emptySet()
+        return raw.split('\n').map { it.trim() }.filter { it.isNotBlank() }.toSet()
+    }
+
+    fun markSeen(context: Context, articles: List<NewsArticleItem>) {
+        if (articles.isEmpty()) return
+        val existing = prefs(context).getString(KEY_SEEN_LIST, "").orEmpty()
+            .split('\n')
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .toMutableList()
+        val existingSet = existing.toHashSet()
+        for (art in articles) {
+            val key = NewsAndMediaClient.articleDedupeKey(art)
+            if (existingSet.add(key)) {
+                existing.add(key)
+            }
+        }
+        val trimmed = if (existing.size > MAX_SEEN_KEYS) {
+            existing.takeLast(MAX_SEEN_KEYS)
+        } else {
+            existing
+        }
+        prefs(context).edit()
+            .putString(KEY_SEEN_LIST, trimmed.joinToString("\n"))
+            .putLong(KEY_LAST_NEWS_NOTIF_MS, System.currentTimeMillis())
+            .apply()
+    }
+
+    fun nextRotatedQuery(context: Context, preferredLanguage: String): String {
+        val p = prefs(context)
+        val idx = p.getInt(KEY_LAST_NEWS_QUERY_IDX, 0)
+        p.edit().putInt(KEY_LAST_NEWS_QUERY_IDX, (idx + 1) % GENERAL_QUERIES.size).apply()
+        return when (preferredLanguage.lowercase(Locale.ROOT)) {
+            "fr" -> listOf(
+                "Burundi Afrique actualites aujourd'hui",
+                "Afrique de l'Est monde dernieres nouvelles",
+                "Actualites internationales du jour",
+                "Economie technologie sante Afrique",
+            )[idx % 4]
+            "sw" -> listOf(
+                "Burundi Afrika habari za leo",
+                "Afrika Mashariki habari mpya",
+                "Habari za dunia leo",
+                "Teknolojia uchumi Afrika leo",
+            )[idx % 4]
+            else -> GENERAL_QUERIES[idx % GENERAL_QUERIES.size]
+        }
+    }
+
+    fun shouldPostSocialDigest(context: Context, digestText: String, force: Boolean): Boolean {
+        if (force) return true
+        val trimmed = digestText.trim()
+        if (trimmed.isBlank()) return false
+        val hash = trimmed.hashCode().toString()
+        val p = prefs(context)
+        val prev = p.getString(KEY_LAST_SOCIAL_DIGEST, "").orEmpty()
+        if (hash == prev) return false
+        p.edit().putString(KEY_LAST_SOCIAL_DIGEST, hash).apply()
+        return true
+    }
+
+    fun clearForTest(context: Context) {
+        prefs(context).edit().clear().apply()
     }
 }

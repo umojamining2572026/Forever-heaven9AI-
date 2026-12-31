@@ -32,7 +32,6 @@ import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
-import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.HealthAndSafety
 import androidx.compose.material.icons.rounded.ImageSearch
@@ -115,7 +114,6 @@ enum class PhoneMenuDestination {
     PRIVACY,
     DEVELOPER,
     MY_LOCATION,
-    DESKTOP_MODE,
 }
 
 private data class PhoneMenuItem(
@@ -165,7 +163,6 @@ fun PhoneMenuScreen(
             PhoneMenuItem("privacy", PhoneMenuDestination.PRIVACY, "Privacy", "Data controls", Icons.Rounded.Lock, Rose400, "privacy data permissions memory"),
             PhoneMenuItem("developer", PhoneMenuDestination.DEVELOPER, "Developer", "Logs & Health", Icons.Rounded.BugReport, Amber400, "developer logs diagnostics bugs"),
             PhoneMenuItem("my_location", PhoneMenuDestination.MY_LOCATION, "Aho Ndi (Map)", "GPS & Inzira", Icons.Rounded.MyLocation, Color(0xFFFFD54F), "gps map location aho ndi inzira satellite track"),
-            PhoneMenuItem("desktop_mode", PhoneMenuDestination.DESKTOP_MODE, "Computer Mode", "Desktop & Windows", Icons.Rounded.Computer, Cyan400, "computer desktop pc windows taskbar start menu ordinateur kompyuta"),
         )
     }
 
