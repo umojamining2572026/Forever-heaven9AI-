@@ -919,4 +919,52 @@ class DolphinCoreUpgradeTest {
         assertTrue(com.example.planner.PhoneSettingsController.looksLikeSettingsCommand("autorisation des applications"))
         assertTrue(com.example.planner.PhoneSettingsController.looksLikeSettingsCommand("ruhusa ya programu"))
     }
+
+    @Test
+    fun `screen agent parses action tags strips markup and detects natural screen questions`() {
+        assertTrue(com.example.agent.DolphinScreenAgent.isScreenContextRequest("uri kubona iki kuri iyi page?"))
+        assertTrue(com.example.agent.DolphinScreenAgent.isScreenContextRequest("raba ekrani hama umbwire"))
+        assertTrue(com.example.agent.DolphinScreenAgent.isScreenContextRequest("what's on my screen right now?"))
+        assertTrue(com.example.agent.DolphinScreenAgent.isScreenContextRequest("regarde mon écran"))
+        assertTrue(com.example.agent.DolphinScreenAgent.isScreenContextRequest("kuna nini kwenye skrini"))
+        assertFalse(com.example.agent.DolphinScreenAgent.isScreenContextRequest("Mwaramutse, umeze gute?"))
+
+        val aiOut = "Nabonye buto ya Bluetooth iri OFF. Ngiye kuyifyonda.\n[ACTION:CLICK|Bluetooth]"
+        val action = com.example.agent.DolphinScreenAgent.extractScreenAction(aiOut)
+        assertEquals(com.example.agent.PlannedScreenAction.Click("Bluetooth"), action)
+        assertEquals(
+            "Nabonye buto ya Bluetooth iri OFF. Ngiye kuyifyonda.",
+            com.example.agent.DolphinScreenAgent.stripActionTags(aiOut),
+        )
+
+        val snap = com.example.agent.VisibleScreenSnapshot(
+            packageName = "com.android.settings",
+            visibleTexts = listOf("Connected devices", "Connection preferences"),
+            clickableLabels = listOf("Bluetooth", "Pair new device"),
+            editableHints = listOf("Search settings"),
+            toggleStates = listOf("Bluetooth: OFF"),
+        )
+        val ctx = com.example.agent.DolphinScreenAgent.buildScreenPromptContext(snap)
+        assertTrue(ctx.contains("com.android.settings"))
+        assertTrue(ctx.contains("Bluetooth: OFF"))
+        assertTrue(ctx.contains("Pair new device"))
+        assertTrue(snap.toCompactSummary().contains("Ibicanwa/ibizimye: Bluetooth: OFF"))
+    }
+
+    @Test
+    fun `accessibility parser understands natural click prefixes across languages`() {
+        val svc = com.example.agent.DolphinAccessibilityService.Companion
+        assertEquals(
+            com.example.agent.DolphinAccessibilityService.Companion.EyesHandsCommand.ClickLabel("Bluetooth"),
+            svc.parseEyesOrHandsAction("fyonda kuri Bluetooth"),
+        )
+        assertEquals(
+            com.example.agent.DolphinAccessibilityService.Companion.EyesHandsCommand.ClickLabel("Send"),
+            svc.parseEyesOrHandsAction("clique sur Send"),
+        )
+        assertEquals(
+            com.example.agent.DolphinAccessibilityService.Companion.EyesHandsCommand.ReadScreen,
+            svc.parseEyesOrHandsAction("uri kubona iki"),
+        )
+    }
 }

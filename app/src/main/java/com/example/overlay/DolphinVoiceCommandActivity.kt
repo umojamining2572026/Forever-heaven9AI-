@@ -240,9 +240,9 @@ class DolphinVoiceCommandActivity : Activity() {
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
                 putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, false)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1_500L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1_200L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1_000L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1_800L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1_400L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 900L)
                 if (speechLang != null) {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, speechLang)
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, speechLang)
@@ -291,6 +291,12 @@ class DolphinVoiceCommandActivity : Activity() {
         }
         if (finalCommand.isNotBlank()) {
             DolphinPermissionsHelper.executeVoiceCommandInOverlay(applicationContext, finalCommand)
+        } else {
+            Toast.makeText(
+                applicationContext,
+                "Sinumvise ico uvuze — fyonda Mic usubire uvuge.",
+                Toast.LENGTH_SHORT,
+            ).show()
         }
         finishCleanly()
     }
@@ -329,9 +335,9 @@ class DolphinVoiceCommandActivity : Activity() {
     companion object {
         const val ACTION_FINISH_NOW = "com.example.overlay.VOICE_FINISH_NOW"
         private const val REQ_RECORD_AUDIO = 9101
-        private const val MAX_LISTEN_MS = 25_000L // Safety ceiling for long single sentences
-        private const val SILENCE_AFTER_SPEECH_MS = 2_000L // Execute automatically 2s after last word
-        private const val SILENCE_NO_SPEECH_MS = 10_000L // Wait 10s if user hasn't started speaking yet
+        private const val MAX_LISTEN_MS = 30_000L // Safety ceiling for long natural sentences
+        private const val SILENCE_AFTER_SPEECH_MS = 2_200L // Execute automatically 2.2s after last word
+        private const val SILENCE_NO_SPEECH_MS = 12_000L // Wait 12s if user hasn't started speaking yet
         private const val WATCHDOG_TICK_MS = 350L
 
         @Volatile

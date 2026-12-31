@@ -1,13 +1,18 @@
 package com.example.agent
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.Path
+import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.TextUtils
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import java.lang.ref.WeakReference
 import java.util.Locale
 
@@ -16,17 +21,21 @@ data class VisibleScreenSnapshot(
     val visibleTexts: List<String>,
     val clickableLabels: List<String>,
     val editableHints: List<String>,
+    val toggleStates: List<String> = emptyList(),
 ) {
     fun toCompactSummary(): String = buildString {
         append("App iri imbere: ${packageName.ifBlank { "unknown" }}.")
         if (clickableLabels.isNotEmpty()) {
-            append("\nButo ziboneka: ${clickableLabels.take(10).joinToString(", ")}.")
+            append("\nButo ziboneka: ${clickableLabels.take(14).joinToString(", ")}.")
+        }
+        if (toggleStates.isNotEmpty()) {
+            append("\nIbicanwa/ibizimye: ${toggleStates.take(8).joinToString(", ")}.")
         }
         if (visibleTexts.isNotEmpty()) {
-            append("\nAmagambo aboneka: ${visibleTexts.take(12).joinToString(" | ").take(360)}")
+            append("\nAmagambo aboneka: ${visibleTexts.take(18).joinToString(" | ").take(520)}")
         }
         if (editableHints.isNotEmpty()) {
-            append("\nAhantu ho kwandika: ${editableHints.take(4).joinToString(", ")}.")
+            append("\nAhantu ho kwandika: ${editableHints.take(5).joinToString(", ")}.")
         }
     }
 }
@@ -35,8 +44,8 @@ data class VisibleScreenSnapshot(
  * Opt-in Accessibility engine implementing Dolphin Eyes (visible screen understanding)
  * and Dolphin Hands (tapping, scrolling, typing, navigation, and real UI state verification).
  *
- * Strictly privacy-safe: never runs silently in the background to record screens, never reads
- * password fields, and only executes when explicitly invoked by the owner's command.
+ * Always targets the real underlying TYPE_APPLICATION window (skipping Dolphin's own floating
+ * overlay window), never reads password fields, and only runs when explicitly invoked by the owner.
  */
 class DolphinAccessibilityService : AccessibilityService() {
 
@@ -46,12 +55,10 @@ class DolphinAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: android.view.accessibility.AccessibilityEvent?) {
-        // Intentionally lightweight: we inspect the screen ONLY on explicit owner commands.
+        // Lightweight by design: inspect the screen ONLY on explicit owner commands.
     }
 
-    override fun onInterrupt() {
-        // No continuous feedback active.
-    }
+    override fun onInterrupt() = Unit
 
     override fun onUnbind(intent: Intent?): Boolean {
         if (instanceRef?.get() === this) instanceRef = null
@@ -63,30 +70,107 @@ class DolphinAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
+    /**
+     * Resolves the real app window behind Dolphin's floating overlay bubbles/card.
+     * Using raw [rootInActiveWindow] often returns the Dolphin overlay itself or null.
+     */
+    private fun findTargetAppRoot(): AccessibilityNodeInfo? {
+        val ownPkg = packageName
+        val interactiveWindows = runCatching { windows }.getOrNull().orEmpty()
+        val orderedAppWindows = interactiveWindows
+            .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.root != null }
+            .sortedByDescending { it.layer }
+
+        val nonSelf = orderedAppWindows.firstOrNull { win ->
+            win.root?.packageName?.toString()?.let { it != ownPkg } == true
+        }?.root
+        if (nonSelf != null) return nonSelf
+
+        val activeRoot = runCatching { rootInActiveWindow }.getOrNull()
+        if (activeRoot != null && activeRoot.packageName?.toString() != ownPkg) {
+            return activeRoot
+        }
+
+        // Fall back to any visible application window (e.g., if the owner is inside Dolphin itself)
+        return orderedAppWindows.firstOrNull()?.root ?: activeRoot
+    }
+
+    private fun extractNodeLabel(node: AccessibilityNodeInfo): String {
+        val direct = node.text?.toString()?.trim().orEmpty()
+        if (direct.isNotBlank()) return direct
+        val desc = node.contentDescription?.toString()?.trim().orEmpty()
+        if (desc.isNotBlank()) return desc
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val tip = node.tooltipText?.toString()?.trim().orEmpty()
+            if (tip.isNotBlank()) return tip
+        }
+        return ""
+    }
+
+    private fun collectCombinedLabel(node: AccessibilityNodeInfo, maxDepth: Int = 2): String {
+        val parts = LinkedHashSet<String>()
+        fun walk(n: AccessibilityNodeInfo?, depth: Int) {
+            if (n == null || depth > maxDepth || n.isPassword || parts.size >= 3) return
+            val label = extractNodeLabel(n)
+            if (label.isNotBlank() && label.length <= 60) {
+                parts.add(label)
+            }
+            for (i in 0 until n.childCount) {
+                walk(n.getChild(i), depth + 1)
+            }
+        }
+        walk(node, 0)
+        return parts.joinToString(" ").trim()
+    }
+
     private fun captureVisibleScreen(): VisibleScreenSnapshot? {
-        val root = rootInActiveWindow ?: return null
+        val root = findTargetAppRoot() ?: return null
         val pkg = root.packageName?.toString().orEmpty()
         val texts = LinkedHashSet<String>()
         val clickables = LinkedHashSet<String>()
         val editables = LinkedHashSet<String>()
+        val toggles = LinkedHashSet<String>()
 
         fun walk(node: AccessibilityNodeInfo?, depth: Int) {
-            if (node == null || depth > 14 || texts.size > 40) return
+            if (node == null || depth > 20 || (texts.size >= 60 && clickables.size >= 35)) return
             if (node.isPassword) return // Never inspect password inputs!
-            val t = node.text?.toString()?.trim().orEmpty()
-            val d = node.contentDescription?.toString()?.trim().orEmpty()
-            val label = t.ifBlank { d }
-            if (label.isNotBlank() && label.length <= 80) {
-                if (node.isClickable && clickables.size < 20) {
-                    clickables.add(label)
-                } else if (texts.size < 30) {
-                    texts.add(label)
+
+            val directLabel = extractNodeLabel(node)
+            val effectiveLabel = if (directLabel.isNotBlank()) {
+                directLabel
+            } else if (node.isClickable) {
+                collectCombinedLabel(node, maxDepth = 2)
+            } else {
+                ""
+            }
+
+            if (effectiveLabel.isNotBlank() && effectiveLabel.length <= 120) {
+                if (node.isClickable && clickables.size < 35) {
+                    clickables.add(effectiveLabel)
+                } else if (texts.size < 60) {
+                    texts.add(effectiveLabel)
                 }
             }
-            if (node.isEditable && editables.size < 8) {
-                val hint = node.hintText?.toString()?.trim().orEmpty().ifBlank { label.ifBlank { "Text field" } }
-                editables.add(hint.take(40))
+
+            if (node.isCheckable && toggles.size < 16) {
+                val parentLabel = node.parent?.let { collectCombinedLabel(it, maxDepth = 1) }.orEmpty()
+                val name = effectiveLabel.ifBlank { parentLabel }.take(50)
+                if (name.isNotBlank()) {
+                    @Suppress("DEPRECATION")
+                    val state = if (node.isChecked) "ON" else "OFF"
+                    toggles.add("$name: $state")
+                }
             }
+
+            if (node.isEditable && editables.size < 12) {
+                val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    node.hintText?.toString()?.trim().orEmpty()
+                } else {
+                    ""
+                }.ifBlank { effectiveLabel.ifBlank { "Text field" } }
+                editables.add(hint.take(50))
+            }
+
             for (i in 0 until node.childCount) {
                 walk(node.getChild(i), depth + 1)
             }
@@ -97,98 +181,168 @@ class DolphinAccessibilityService : AccessibilityService() {
             visibleTexts = texts.toList(),
             clickableLabels = clickables.toList(),
             editableHints = editables.toList(),
+            toggleStates = toggles.toList(),
         )
     }
 
+    private fun performTapAt(x: Float, y: Float): Boolean {
+        if (x <= 0f || y <= 0f) return false
+        val path = Path().apply { moveTo(x, y) }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 90L)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        return runCatching { dispatchGesture(gesture, null, null) }.getOrDefault(false)
+    }
+
+    private fun performSwipe(forward: Boolean): Boolean {
+        val dm = resources.displayMetrics
+        val w = dm.widthPixels.toFloat().coerceAtLeast(300f)
+        val h = dm.heightPixels.toFloat().coerceAtLeast(600f)
+        val x = w * 0.5f
+        val startY = if (forward) h * 0.72f else h * 0.30f
+        val endY = if (forward) h * 0.28f else h * 0.74f
+        val path = Path().apply {
+            moveTo(x, startY)
+            lineTo(x, endY)
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 280L)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        return runCatching { dispatchGesture(gesture, null, null) }.getOrDefault(false)
+    }
+
     private fun clickByLabelInternal(targetLabel: String): Boolean {
-        val root = rootInActiveWindow ?: return false
+        val root = findTargetAppRoot() ?: return false
         val needle = targetLabel.trim().lowercase(Locale.ROOT)
         if (needle.isBlank()) return false
 
-        fun findAndClick(node: AccessibilityNodeInfo?, depth: Int): Boolean {
-            if (node == null || depth > 16) return false
+        var bestNode: AccessibilityNodeInfo? = null
+        var bestScore = 0
+
+        fun evaluate(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 20) return
             if (!node.isPassword) {
-                val t = node.text?.toString()?.trim()?.lowercase(Locale.ROOT).orEmpty()
-                val d = node.contentDescription?.toString()?.trim()?.lowercase(Locale.ROOT).orEmpty()
-                val matches = (t == needle || d == needle || (needle.length >= 3 && (t.contains(needle) || d.contains(needle))))
-                if (matches) {
-                    var candidate: AccessibilityNodeInfo? = node
-                    var steps = 0
-                    while (candidate != null && steps < 5) {
-                        if (candidate.isClickable) {
-                            return candidate.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                        }
-                        candidate = candidate.parent
-                        steps += 1
-                    }
+                val direct = extractNodeLabel(node).lowercase(Locale.ROOT)
+                val combined = if (direct.isBlank() && node.isClickable) {
+                    collectCombinedLabel(node, maxDepth = 2).lowercase(Locale.ROOT)
+                } else {
+                    ""
+                }
+                val score = when {
+                    direct == needle -> 100
+                    combined == needle -> 90
+                    needle.length >= 2 && direct.startsWith(needle) -> 80
+                    needle.length >= 2 && direct.contains(needle) -> 70
+                    needle.length >= 3 && combined.contains(needle) -> 60
+                    else -> 0
+                } + (if (node.isClickable) 10 else 0)
+
+                if (score > bestScore) {
+                    bestScore = score
+                    bestNode = node
                 }
             }
             for (i in 0 until node.childCount) {
-                if (findAndClick(node.getChild(i), depth + 1)) return true
+                evaluate(node.getChild(i), depth + 1)
             }
-            return false
         }
-        return findAndClick(root, 0)
+        evaluate(root, 0)
+
+        val matched = bestNode ?: return false
+        var candidate: AccessibilityNodeInfo? = matched
+        var steps = 0
+        while (candidate != null && steps < 6) {
+            if (candidate.isClickable && candidate.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                return true
+            }
+            candidate = candidate.parent
+            steps += 1
+        }
+        // Fallback: real gesture tap on the matched node's center coordinates
+        val bounds = Rect()
+        matched.getBoundsInScreen(bounds)
+        if (!bounds.isEmpty) {
+            return performTapAt(bounds.exactCenterX(), bounds.exactCenterY())
+        }
+        return false
     }
 
     private fun scrollInternal(forward: Boolean): Boolean {
-        val root = rootInActiveWindow ?: return false
+        val root = findTargetAppRoot() ?: return performSwipe(forward)
         val action = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
 
-        fun findScrollable(node: AccessibilityNodeInfo?, depth: Int): Boolean {
-            if (node == null || depth > 14) return false
+        var bestScrollable: AccessibilityNodeInfo? = null
+        var bestArea = 0L
+
+        fun findScrollable(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 18) return
             if (node.isScrollable) {
-                return node.performAction(action)
+                val r = Rect()
+                node.getBoundsInScreen(r)
+                val area = r.width().toLong().coerceAtLeast(1L) * r.height().toLong().coerceAtLeast(1L)
+                if (area > bestArea) {
+                    bestArea = area
+                    bestScrollable = node
+                }
             }
             for (i in 0 until node.childCount) {
-                if (findScrollable(node.getChild(i), depth + 1)) return true
+                findScrollable(node.getChild(i), depth + 1)
             }
-            return false
         }
-        return findScrollable(root, 0)
+        findScrollable(root, 0)
+
+        val target = bestScrollable
+        if (target != null && target.performAction(action)) return true
+        return performSwipe(forward)
     }
 
     private fun typeTextInternal(text: String, fieldHint: String): Boolean {
-        val root = rootInActiveWindow ?: return false
+        val root = findTargetAppRoot() ?: return false
         val hintNeedle = fieldHint.trim().lowercase(Locale.ROOT)
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
 
-        fun tryNode(node: AccessibilityNodeInfo?, depth: Int): Boolean {
-            if (node == null || depth > 16) return false
+        var exactMatch: AccessibilityNodeInfo? = null
+        var focusedEditable: AccessibilityNodeInfo? = null
+        var firstEditable: AccessibilityNodeInfo? = null
+
+        fun scan(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 20) return
             if (node.isEditable && !node.isPassword) {
-                val hint = node.hintText?.toString()?.lowercase(Locale.ROOT).orEmpty()
-                val label = node.contentDescription?.toString()?.lowercase(Locale.ROOT).orEmpty()
-                val matchesHint = hintNeedle.isBlank() || hint.contains(hintNeedle) || label.contains(hintNeedle)
-                if (matchesHint || node.isFocused) {
-                    node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-                    return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    node.hintText?.toString()?.lowercase(Locale.ROOT).orEmpty()
+                } else {
+                    ""
                 }
+                val label = extractNodeLabel(node).lowercase(Locale.ROOT)
+                if (hintNeedle.isNotBlank() && (hint.contains(hintNeedle) || label.contains(hintNeedle))) {
+                    exactMatch = node
+                }
+                if (node.isFocused) focusedEditable = node
+                if (firstEditable == null) firstEditable = node
             }
             for (i in 0 until node.childCount) {
-                if (tryNode(node.getChild(i), depth + 1)) return true
+                scan(node.getChild(i), depth + 1)
             }
-            return false
         }
-        return tryNode(root, 0)
+        scan(root, 0)
+
+        val target = exactMatch ?: focusedEditable ?: firstEditable ?: return false
+        target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        return target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
     }
 
     private fun readToggleStateInternal(label: String): Boolean? {
-        val root = rootInActiveWindow ?: return null
+        val root = findTargetAppRoot() ?: return null
         val needle = label.trim().lowercase(Locale.ROOT)
 
         fun scan(node: AccessibilityNodeInfo?, depth: Int): Boolean? {
-            if (node == null || depth > 16) return null
+            if (node == null || depth > 20) return null
             if (node.isCheckable) {
-                val text = node.text?.toString()?.lowercase(Locale.ROOT).orEmpty()
-                val desc = node.contentDescription?.toString()?.lowercase(Locale.ROOT).orEmpty()
-                val parentText = node.parent?.let { p ->
-                    (0 until p.childCount).joinToString(" ") { idx ->
-                        p.getChild(idx)?.text?.toString().orEmpty()
-                    }.lowercase(Locale.ROOT)
-                }.orEmpty()
-                if (needle.isBlank() || text.contains(needle) || desc.contains(needle) || parentText.contains(needle)) {
+                val text = extractNodeLabel(node).lowercase(Locale.ROOT)
+                val parentText = node.parent?.let { collectCombinedLabel(it, maxDepth = 1).lowercase(Locale.ROOT) }.orEmpty()
+                if (needle.isBlank() || text.contains(needle) || parentText.contains(needle)) {
+                    @Suppress("DEPRECATION")
                     return node.isChecked
                 }
             }
@@ -273,8 +427,14 @@ class DolphinAccessibilityService : AccessibilityService() {
             if (text.isBlank()) return null
             val low = text.lowercase(Locale.ROOT)
             return when {
-                listOf("soma ekrani", "read screen", "what is on my screen", "what's on screen", "lis l'écran", "lis lecran", "soma skrini", "iri kuri ekrani").any { low.contains(it) } ->
-                    EyesHandsCommand.ReadScreen
+                listOf(
+                    "soma ekrani", "raba ekrani", "ibiri kuri ekrani", "iri kuri ekrani", "uri kubona iki",
+                    "urabona iki", "soma iyi page", "raba iyi page", "soma hano", "ibiri hano", "sobanura ibiri kuri",
+                    "read screen", "read my screen", "read the screen", "what is on my screen", "what's on screen",
+                    "what's on my screen", "look at my screen", "describe my screen", "what do you see",
+                    "lis l'écran", "lis lecran", "regarde mon écran", "regarde l'écran", "qu'y a-t-il sur mon écran",
+                    "soma skrini", "angalia skrini", "kuna nini kwenye skrini",
+                ).any { low.contains(it) } -> EyesHandsCommand.ReadScreen
                 low in setOf("back", "go back", "subira inyuma", "retour", "rudi nyuma") ->
                     EyesHandsCommand.Back
                 low in setOf("home", "go home", "accueil", "nyumbani") ->
@@ -287,8 +447,13 @@ class DolphinAccessibilityService : AccessibilityService() {
                     EyesHandsCommand.Scroll(forward = true)
                 listOf("scroll up", "zamuka", "monter", "panda juu").any { low.contains(it) } ->
                     EyesHandsCommand.Scroll(forward = false)
-                low.startsWith("fyonda ") || low.startsWith("click ") || low.startsWith("tap ") || low.startsWith("clique ") || low.startsWith("bonyeza ") -> {
-                    val label = text.substringAfter(' ').trim().trim('"', '\'')
+                low.startsWith("fyonda ") || low.startsWith("click ") || low.startsWith("tap ") ||
+                    low.startsWith("clique ") || low.startsWith("clique sur ") ||
+                    low.startsWith("bonyeza ") || low.startsWith("press ") -> {
+                    val label = text
+                        .replace(Regex("""^(?:fyonda|click|tap|clique\s+sur|clique|bonyeza|press)\s+""", RegexOption.IGNORE_CASE), "")
+                        .replace(Regex("""^(?:kuri|on|the|buto\s+ya|button)\s+""", RegexOption.IGNORE_CASE), "")
+                        .trim().trim('"', '\'')
                     if (label.isNotBlank()) EyesHandsCommand.ClickLabel(label) else null
                 }
                 low.startsWith("andika ") || low.startsWith("type ") || low.startsWith("écris ") || low.startsWith("ecris ") -> {

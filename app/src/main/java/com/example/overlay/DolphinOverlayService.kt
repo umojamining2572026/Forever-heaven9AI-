@@ -268,8 +268,15 @@ class DolphinOverlayService : Service() {
                     ensureBubbles()
                 }
                 if (spoken.isNotBlank()) {
-                    // Execute directly WITHOUT opening text card, writing spoken words, or repeating back.
-                    sendQuickReply(spoken, speakResult = false, silentVoice = true)
+                    // Understand EVERYTHING spoken — commands, screen reading, OR natural conversation —
+                    // show the reply in the mini window, remember context, and answer aloud.
+                    sendQuickReply(
+                        rawPrompt = spoken,
+                        speakResult = true,
+                        silentVoice = false,
+                        forceSpeak = true,
+                        showUserLine = true,
+                    )
                 }
             }
 
@@ -1375,7 +1382,7 @@ class DolphinOverlayService : Service() {
         card.addView(inputRow)
 
         val quickHint = TextView(this).apply {
-            text = "AI = Andika · Mic = Vuga ikore yonyene · WhatsApp · Facebook · Settings · Ifoto"
+            text = "Ganira canke tegeka · Mic = Vuga igusubize · ⏹ = Hagarika · + = Ikiyago"
             setTextColor(Color.parseColor("#7AA2D6"))
             textSize = 10.5f
             setPadding(dp(2), dp(6), dp(2), 0)
@@ -1415,19 +1422,27 @@ class DolphinOverlayService : Service() {
         }.trim()
     }
 
+    private fun ensurePopupCardOpen() {
+        if (cardView == null && Settings.canDrawOverlays(this)) {
+            showPopupCard()
+        }
+    }
+
     private fun updateBubbleReply(
         text: String,
         actionUrl: String = "",
         speak: Boolean = false,
+        forceSpeak: Boolean = false,
         actionLabel: String = "Soma Inkuru",
     ) {
         lastMessageText = text
         lastActionUrl = actionUrl
         lastActionLabel = actionLabel
+        ensurePopupCardOpen()
         messageTextView?.text = formatMiniCardText()
         actionBtnView?.text = actionLabel
         actionBtnView?.visibility = if (actionUrl.isNotBlank()) View.VISIBLE else View.GONE
-        if (speak) speakShort(text)
+        if (speak) speakShort(text, forceSpeak = forceSpeak)
     }
 
     private fun showKeyboard(view: View?) {
@@ -1445,7 +1460,13 @@ class DolphinOverlayService : Service() {
         view.clearFocus()
     }
 
-    private fun sendQuickReply(rawPrompt: String, speakResult: Boolean, silentVoice: Boolean = false) {
+    private fun sendQuickReply(
+        rawPrompt: String,
+        speakResult: Boolean,
+        silentVoice: Boolean = false,
+        forceSpeak: Boolean = false,
+        showUserLine: Boolean = false,
+    ) {
         val prompt = rawPrompt
             .trim()
             .replace(Regex("""^(?:hey|ok|hello|mwaramutse)\s+dolphin[,:\s]*""", RegexOption.IGNORE_CASE), "")
@@ -1456,16 +1477,27 @@ class DolphinOverlayService : Service() {
                 updateBubbleReply(
                     "Emergency Stop iracanye — ibikorwa vyikora vyahagaritswe. Genda muri Owner Dashboard kugira usubize system gukora.",
                     speak = speakResult,
+                    forceSpeak = forceSpeak,
                 )
             }
             return
+        }
+        // Snapshot the real underlying app screen BEFORE we show or update our own overlay card!
+        val isScreenReq = com.example.agent.DolphinScreenAgent.isScreenContextRequest(prompt)
+        val directMechanicalAction = com.example.agent.DolphinAccessibilityService.parseEyesOrHandsAction(prompt)
+        val screenSnapshotBeforeCard = if (com.example.agent.DolphinAccessibilityService.isRunning()) {
+            com.example.agent.DolphinAccessibilityService.readVisibleScreen()
+        } else {
+            null
         }
         // Capture real previous context BEFORE replacing message text with the loading status!
         val rawPrev = lastMessageText.trim()
         val previousContext = if (
             rawPrev.startsWith("Ndiriko ndabikora") ||
             rawPrev.startsWith("Ndiriko ndagukorera") ||
+            rawPrev.startsWith("Ndiriko ndiyumvira") ||
             rawPrev.startsWith("Mwaramutse! Ntegeka") ||
+            rawPrev.startsWith("Wewe:") ||
             rawPrev.startsWith("Ikosa:")
         ) {
             ""
@@ -1473,25 +1505,30 @@ class DolphinOverlayService : Service() {
             rawPrev
         }
         if (!silentVoice) {
+            ensurePopupCardOpen()
             sendBtnView?.isEnabled = false
             replyInputView?.setText("")
             hideKeyboard(replyInputView)
-            val isAgent = PhoneAiAgentExecutor.isPhoneRelatedCommand(prompt)
-            val progressText = if (isAgent) {
-                val nextNum = (com.example.ai.AgentTaskRunner.loadPlans(this).maxOfOrNull { it.taskNumber } ?: 0) + 1
-                "⏳ #$nextNum Ndiriko ndabikora..."
-            } else {
-                "Ndiriko ndabikora..."
+            val isAgent = PhoneAiAgentExecutor.isPhoneRelatedCommand(prompt) && !isScreenReq
+            val progressText = when {
+                showUserLine -> "Wewe: $prompt\n⏳ Ndiriko ndiyumvira..."
+                isAgent -> {
+                    val nextNum = (com.example.ai.AgentTaskRunner.loadPlans(this).maxOfOrNull { it.taskNumber } ?: 0) + 1
+                    "⏳ #$nextNum Ndiriko ndabikora..."
+                }
+                else -> "Ndiriko ndiyumvira..."
             }
-            if (!speakResult) updateBubbleReply(progressText)
+            updateBubbleReply(progressText, speak = false)
         }
 
         serviceScope.launch {
             try {
-                // Automatically route every phone-related command (single or multi-step, including
-                // Facebook photos/news, WhatsApp/calls, Settings, GPS, battery/storage, apps, VidMate)
-                // through the unified AI Agent with truthful step-by-step reporting.
-                if (PhoneAiAgentExecutor.isPhoneRelatedCommand(prompt)) {
+                // 1. Direct instant Accessibility hands actions (Back/Home/Recents/Notifications/Scroll/Click/Type)
+                //    NOT ReadScreen — ReadScreen flows to the AI screen brain below when online so Dolphin
+                //    truly explains what's on the screen and answers naturally instead of dumping raw labels.
+                val isDirectHandsOnly = directMechanicalAction != null &&
+                    directMechanicalAction !is com.example.agent.DolphinAccessibilityService.Companion.EyesHandsCommand.ReadScreen
+                if (isDirectHandsOnly || (!isScreenReq && PhoneAiAgentExecutor.isPhoneRelatedCommand(prompt))) {
                     val agentResult = PhoneAiAgentExecutor.executePhoneGoal(
                         context = this@DolphinOverlayService,
                         rawPrompt = prompt,
@@ -1500,17 +1537,48 @@ class DolphinOverlayService : Service() {
                         isOnline = hasActiveInternet(),
                         language = settingsStore.current().appLanguage,
                     )
-                    if (agentResult.shouldNotifyConfirmation) {
-                        val title = if (agentResult.didSendDirect) "Dolphin AI · Byarungitswe" else "Dolphin AI · Facebook / Messenger"
-                        postActionConfirmationNotification(title, agentResult.replyText, agentResult.actionUrl)
+                    // If PhoneAiAgentExecutor didn't actually handle a real tool (single unhandled local_agent step),
+                    // fall through cleanly to full conversational AI instead of giving a robotic refusal!
+                    val wasUnhandledLocal = agentResult.toolCalls == listOf("local_agent") &&
+                        agentResult.plan.overallStatus == com.example.ai.AgentTaskStatus.FAILED
+                    if (!wasUnhandledLocal) {
+                        if (agentResult.shouldNotifyConfirmation) {
+                            val title = if (agentResult.didSendDirect) "Dolphin AI · Byarungitswe" else "Dolphin AI · Facebook / Messenger"
+                            postActionConfirmationNotification(title, agentResult.replyText, agentResult.actionUrl)
+                        }
+                        recordMiniTurn(prompt, agentResult.replyText)
+                        if (!silentVoice) {
+                            DolphinMemoryStore.recordConversationMemory(
+                                context = this@DolphinOverlayService,
+                                userText = prompt,
+                                assistantText = agentResult.replyText,
+                            )
+                            val displayText = if (showUserLine) "Wewe: $prompt\n\n${agentResult.replyText}" else agentResult.replyText
+                            updateBubbleReply(displayText, agentResult.actionUrl, speak = speakResult, forceSpeak = forceSpeak)
+                        }
+                        return@launch
                     }
-                    recordMiniTurn(prompt, agentResult.replyText)
+                }
+
+                // 2. Explicit screen question/request when Accessibility Eyes & Hands isn't enabled yet
+                if (isScreenReq && !com.example.agent.DolphinAccessibilityService.isRunning()) {
+                    val enabledInSettings = com.example.agent.DolphinAccessibilityService.isEnabledInSettings(this@DolphinOverlayService)
+                    if (!enabledInSettings) {
+                        com.example.agent.DolphinAccessibilityService.openAccessibilitySettings(this@DolphinOverlayService)
+                    }
+                    val gateMsg = if (enabledInSettings) {
+                        "Dolphin AI Eyes & Hands iracanye ariko serivisi ntirafata — subira muri Accessibility Settings uyizimye hama uyicane kugira isome ekrani."
+                    } else {
+                        "Kugira Dolphin isome ekrani ya phone kandi ikore ivyo uyibwiye, cana \"Dolphin AI Eyes & Hands\" muri Accessibility Settings (nafunguye Settings ubu)."
+                    }
+                    recordMiniTurn(prompt, gateMsg)
                     if (!silentVoice) {
-                        updateBubbleReply(agentResult.replyText, agentResult.actionUrl, speak = speakResult)
+                        updateBubbleReply(gateMsg, speak = speakResult, forceSpeak = forceSpeak)
                     }
                     return@launch
                 }
-                // 5. Natural-language Image Generation right from the floating bubble (saved to Gallery!)
+
+                // 3. Natural-language Image Generation right from the floating bubble (saved to Gallery!)
                 val imgPrompt = ChatIntentDetector.extractImageGenerationPrompt(prompt)
                 if (imgPrompt != null) {
                     if (!silentVoice) {
@@ -1524,16 +1592,15 @@ class DolphinOverlayService : Service() {
                         } ?: GeneratedImageAspect.SQUARE,
                     )
                     AiImageGenerator.saveToGallery(this@DolphinOverlayService, generated.filePath)
+                    val doneMsg = "Ifoto yakozwe kandi yabitswe muri Gallery (Pictures/DolphinAI)! Fyonda 'App' kugira uyirabe neza."
+                    recordMiniTurn(prompt, doneMsg)
                     if (!silentVoice) {
-                        updateBubbleReply(
-                            "Ifoto yakozwe kandi yabitswe muri Gallery (Pictures/DolphinAI)! Fyonda 'App' kugira uyirabe neza.",
-                            speak = speakResult,
-                        )
+                        updateBubbleReply(doneMsg, speak = speakResult, forceSpeak = forceSpeak)
                     }
                     return@launch
                 }
 
-                // 6. Real YouTube search & floating mini-window playback
+                // 4. Real YouTube search & floating mini-window playback
                 val musicQuery = PhoneMusicRepository.extractMusicQuery(prompt)
                 if (musicQuery != null) {
                     val videos = YouTubeSearchClient.searchVideos(
@@ -1546,38 +1613,43 @@ class DolphinOverlayService : Service() {
                         val win = youtubeWindow ?: DolphinFloatingYouTubeWindow(this@DolphinOverlayService, windowManager)
                             .also { youtubeWindow = it }
                         win.show(videos)
+                        val msg = "Nakuzaniye \"${top.title}\" (${top.channel}) mu kadirisha ka YouTube!"
+                        recordMiniTurn(prompt, msg)
                         if (!silentVoice) {
                             updateBubbleReply(
-                                text = "Nakuzaniye \"${top.title}\" (${top.channel}) mu kadirisha ka YouTube!",
+                                text = msg,
                                 actionUrl = top.watchUrl,
                                 speak = speakResult,
+                                forceSpeak = forceSpeak,
                                 actionLabel = "Fungura YouTube",
                             )
                         }
                     } else if (top != null) {
                         YouTubeSearchClient.openVideoOnYouTube(this@DolphinOverlayService, top.videoId)
+                        val msg = "Nafunguye \"${top.title}\" kuri YouTube. Emera 'Display over other apps' kugira ivugire mu kadirisha gato."
+                        recordMiniTurn(prompt, msg)
                         if (!silentVoice) {
                             updateBubbleReply(
-                                text = "Nafunguye \"${top.title}\" kuri YouTube. Emera 'Display over other apps' kugira ivugire mu kadirisha gato.",
+                                text = msg,
                                 actionUrl = top.watchUrl,
                                 speak = speakResult,
+                                forceSpeak = forceSpeak,
                                 actionLabel = "Fungura YouTube",
                             )
                         }
                     } else {
                         val opened = PhoneMusicRepository.openOnYouTube(this@DolphinOverlayService, musicQuery)
+                        val msg = if (opened) "Sinashoboye kuyizana mu kadirisha ubu, naciye nkuronderera \"$musicQuery\" kuri YouTube."
+                        else "Sinashoboye kuronka \"$musicQuery\" kuri YouTube ubu. Suzuma internet."
+                        recordMiniTurn(prompt, msg)
                         if (!silentVoice) {
-                            updateBubbleReply(
-                                text = if (opened) "Sinashoboye kuyizana mu kadirisha ubu, naciye nkuronderera \"$musicQuery\" kuri YouTube."
-                                else "Sinashoboye kuronka \"$musicQuery\" kuri YouTube ubu. Suzuma internet.",
-                                speak = speakResult,
-                            )
+                            updateBubbleReply(text = msg, speak = speakResult, forceSpeak = forceSpeak)
                         }
                     }
                     return@launch
                 }
 
-                // 7. Live News / Stories with exact matched article URL first (never unrelated YouTube search!)
+                // 5. Live News / Stories with exact matched article URL first
                 val newsQuery = ChatIntentDetector.extractNewsQuery(prompt)
                 if (newsQuery != null) {
                     val newsRes = newsClient.fetchNewsWithMedia(
@@ -1589,27 +1661,43 @@ class DolphinOverlayService : Service() {
                         if (full.length <= 700) full
                         else full.substring(0, 700).substringBeforeLast('\n').ifBlank { full.take(700) }
                     }
+                    recordMiniTurn(prompt, cleanSummary)
                     if (!silentVoice) {
                         updateBubbleReply(
                             text = cleanSummary,
                             actionUrl = actionUrl,
                             speak = speakResult,
+                            forceSpeak = forceSpeak,
                             actionLabel = actionLabel.ifBlank { "Soma Inkuru" },
                         )
                     }
                     return@launch
                 }
 
-                // 8. Direct assistant answer for the owner inside the floating bubble
+                // 6. Full intelligent natural conversation + optional live screen understanding & action execution!
                 val settings = settingsStore.current()
                 val langDirective = when (settings.appLanguage.lowercase(Locale.ROOT)) {
-                    "fr" -> "French (unless the user explicitly wrote in another language, then match their language)"
-                    "en" -> "English (unless the user explicitly wrote in another language, then match their language)"
-                    "sw" -> "Swahili (unless the user explicitly wrote in another language, then match their language)"
-                    "auto" -> "the exact same language the user just wrote in (default to Kirundi if unclear)"
-                    else -> "natural Kirundi (unless the user explicitly wrote in another language, then match their language)"
+                    "fr" -> "French (unless the user spoke/wrote in another language, then match their language)"
+                    "en" -> "English (unless the user spoke/wrote in another language, then match their language)"
+                    "sw" -> "Swahili (unless the user spoke/wrote in another language, then match their language)"
+                    "auto" -> "the exact same language the user just spoke/wrote in (default to Kirundi if unclear)"
+                    else -> "natural Kirundi (unless the user spoke/wrote in another language, then match their language)"
                 }
                 val memoryContext = DolphinMemoryStore.buildContextPrompt(this@DolphinOverlayService, prompt)
+                val historyContext = if (miniHistory.isNotEmpty()) {
+                    buildString {
+                        appendLine("Recent conversation in floating Dolphin window:")
+                        miniHistory.takeLast(6).forEach { (u, a) ->
+                            appendLine("Owner: $u")
+                            appendLine("Dolphin: $a")
+                        }
+                    }.trim()
+                } else if (previousContext.isNotBlank()) {
+                    "Recent bubble message: ${previousContext.take(260)}"
+                } else {
+                    ""
+                }
+                val activeSnapshot = screenSnapshotBeforeCard
                 val raw = backendClient.postJson(
                     endpointPath = RenderBackendClient.CHAT_ENDPOINT,
                     payload = JSONObject().apply {
@@ -1619,41 +1707,69 @@ class DolphinOverlayService : Service() {
                         put(
                             "systemPrompt",
                             buildString {
-                                append("You are Dolphin, Delphine's intelligent, accurate, and warm personal assistant inside a compact floating bubble. ")
-                                append("Answer the user's actual question directly, accurately, and concisely in $langDirective. ")
-                                append("Do NOT fabricate news, facts, or stories. If the user asks about a current event you cannot verify, say so honestly.")
-                                if (previousContext.isNotBlank()) {
-                                    append("\nRecent bubble message (use ONLY if relevant to the new question): ${previousContext.take(220)}")
+                                append("You are Dolphin, Delphine's intelligent, warm, natural personal AI assistant inside a compact floating window. ")
+                                append("You understand EVERYTHING: casual chat, questions, advice, follow-ups, reading the visible screen, and performing allowed phone screen actions. ")
+                                append("Respond naturally, accurately, and concisely in $langDirective. ")
+                                append("Do NOT fabricate news, facts, or stories. If unsure about a current fact, say so honestly.")
+                                if (activeSnapshot != null && (isScreenReq || activeSnapshot.visibleTexts.isNotEmpty() || activeSnapshot.clickableLabels.isNotEmpty())) {
+                                    append("\n\n")
+                                    append(com.example.agent.DolphinScreenAgent.buildScreenPromptContext(activeSnapshot))
+                                }
+                                if (historyContext.isNotBlank()) {
+                                    append("\n\n")
+                                    append(historyContext.take(1100))
                                 }
                                 if (memoryContext.isNotBlank()) {
-                                    append("\n")
+                                    append("\n\n")
                                     append(memoryContext.take(600))
                                 }
                             }
                         )
                     },
                 )
-                val reply = RenderBackendClient.extractTextFromResponse(raw).trim()
+                val rawReply = RenderBackendClient.extractTextFromResponse(raw).trim()
                     .ifBlank { "Sinashoboye kuronka igisubizo ubu. Subira ugerageze." }
-                recordMiniTurn(prompt, reply)
+                val plannedAction = if (activeSnapshot != null) {
+                    com.example.agent.DolphinScreenAgent.extractScreenAction(rawReply)
+                } else {
+                    null
+                }
+                val cleanReply = com.example.agent.DolphinScreenAgent.stripActionTags(rawReply)
+                val finalReply = if (plannedAction != null) {
+                    val (_, actionNote) = com.example.agent.DolphinScreenAgent.executePlannedAction(plannedAction)
+                    if (cleanReply.isNotBlank()) "$cleanReply\n\n• $actionNote" else actionNote
+                } else {
+                    cleanReply.ifBlank { rawReply }
+                }
+                recordMiniTurn(prompt, finalReply)
                 if (!silentVoice) {
                     DolphinMemoryStore.recordConversationMemory(
                         context = this@DolphinOverlayService,
                         userText = prompt,
-                        assistantText = reply,
+                        assistantText = finalReply,
                     )
-                    updateBubbleReply(reply, speak = speakResult && settings.speakCommandReplies)
+                    val displayText = if (showUserLine) "Wewe: $prompt\n\n$finalReply" else finalReply
+                    updateBubbleReply(displayText, speak = speakResult, forceSpeak = forceSpeak)
                 }
             } catch (_: BackendNotConfiguredException) {
+                val fallback = if (isScreenReq && screenSnapshotBeforeCard != null) {
+                    screenSnapshotBeforeCard.toCompactSummary()
+                } else {
+                    "Andika link ya server muri Settings → Render Backend URL kugira tuganire kuri buri kimwe cose canke ukore amafoto. Ariko amategeko ya telefone n'ugusoma ekrani birakora ubu!"
+                }
+                recordMiniTurn(prompt, fallback)
                 if (!silentVoice) {
-                    updateBubbleReply(
-                        "Andika link ya server muri Settings → Render Backend URL kugira ubaze ibibazo canke ukore amafoto. Ariko amategeko ya telefone (WhatsApp, Facebook, Settings, Apps, Itara, Volume) arakora ubu!",
-                        speak = false,
-                    )
+                    updateBubbleReply(fallback, speak = speakResult, forceSpeak = forceSpeak)
                 }
             } catch (e: Exception) {
+                // Even if offline/network fails, still truthfully return what Dolphin Eyes sees on screen!
+                val fallback = if (isScreenReq && screenSnapshotBeforeCard != null) {
+                    screenSnapshotBeforeCard.toCompactSummary()
+                } else {
+                    "Ikosa: ${e.localizedMessage ?: "Suzuma internet canke Settings."}"
+                }
                 if (!silentVoice) {
-                    updateBubbleReply("Ikosa: ${e.localizedMessage ?: "Suzuma internet canke Settings."}", speak = false)
+                    updateBubbleReply(fallback, speak = isScreenReq && screenSnapshotBeforeCard != null && speakResult, forceSpeak = forceSpeak)
                 }
             } finally {
                 if (!silentVoice) {
