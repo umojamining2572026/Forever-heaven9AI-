@@ -144,7 +144,8 @@ fun AuthScreen(
                 }
             },
             onError = { code, msg ->
-                val isUserCancel = code == android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED
+                val isUserCancel = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P &&
+                    code == android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED
                 if (!isUserCancel && msg.isNotBlank()) {
                     errorMessage = msg
                 }

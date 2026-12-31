@@ -475,6 +475,7 @@ class WorkspaceViewModel(
 
             if (isPhoneAgentTask) {
                 _agentThinking.value = true
+                var fellThroughToChat = false
                 try {
                     val agentResult = PhoneAiAgentExecutor.executePhoneGoal(
                         context = appContext,
@@ -484,29 +485,35 @@ class WorkspaceViewModel(
                         isOnline = online,
                         language = appSettings.value.appLanguage,
                     )
-                    if (agentResult.needsContactsPermission && agentResult.pendingContactAction != null) {
-                        pendingContactAction = agentResult.pendingContactAction
-                        _requestContactsPermissionEvent.value += 1
-                    }
-                    _bannerMessage.value = agentResult.replyText.take(120)
-                    val codeBlocks = if (agentResult.returnedPhotos.isNotEmpty()) {
-                        listOf(RichMediaPayload(images = agentResult.returnedPhotos).toCodeBlockMap())
+                    val wasUnhandledLocal = agentResult.toolCalls == listOf("local_agent") &&
+                        agentResult.plan.overallStatus == com.example.ai.AgentTaskStatus.FAILED
+                    if (wasUnhandledLocal && online) {
+                        fellThroughToChat = true
                     } else {
-                        emptyList()
+                        if (agentResult.needsContactsPermission && agentResult.pendingContactAction != null) {
+                            pendingContactAction = agentResult.pendingContactAction
+                            _requestContactsPermissionEvent.value += 1
+                        }
+                        _bannerMessage.value = agentResult.replyText.take(120)
+                        val codeBlocks = if (agentResult.returnedPhotos.isNotEmpty()) {
+                            listOf(RichMediaPayload(images = agentResult.returnedPhotos).toCodeBlockMap())
+                        } else {
+                            emptyList()
+                        }
+                        repository.addAiMessage(
+                            conversationId = targetConvId,
+                            role = "assistant",
+                            text = agentResult.replyText,
+                            status = "delivered",
+                            model = "Dolphin AI Agent (${agentResult.plan.overallStatus.displayLabel})",
+                            toolCalls = agentResult.toolCalls,
+                            codeBlocks = codeBlocks,
+                        )
                     }
-                    repository.addAiMessage(
-                        conversationId = targetConvId,
-                        role = "assistant",
-                        text = agentResult.replyText,
-                        status = "delivered",
-                        model = "Dolphin AI Agent (${agentResult.plan.overallStatus.displayLabel})",
-                        toolCalls = agentResult.toolCalls,
-                        codeBlocks = codeBlocks,
-                    )
                 } finally {
                     _agentThinking.value = false
                 }
-                return@launch
+                if (!fellThroughToChat) return@launch
             }
 
             if (musicQuery != null) {

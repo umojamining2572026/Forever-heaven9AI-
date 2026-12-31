@@ -44,6 +44,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.diagnostics.OwnerDiagnosticsHelper
 import com.example.overlay.DolphinAlwaysOnHelper
 import com.example.overlay.DolphinNotificationStore
@@ -74,6 +75,7 @@ fun PhoneCleanerCard(
     var cleaning by remember { mutableStateOf(false) }
     var scanReport by remember { mutableStateOf<OwnerDiagnosticsHelper.CacheScanReport?>(null) }
     var lastCleanResult by remember { mutableStateOf<OwnerDiagnosticsHelper.CacheCleanResult?>(null) }
+    val isOverlayRunning by DolphinNotificationStore.overlayRunning.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
         scanReport = OwnerDiagnosticsHelper.scanAppCacheAndRam(context)
@@ -278,7 +280,7 @@ fun PhoneCleanerCard(
                     Icon(Icons.Rounded.RestartAlt, contentDescription = null, tint = Sapphire400, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
                     Text(
-                        text = if (DolphinNotificationStore.overlayRunning.value) "24/7 Settings" else "Subiza 24/7",
+                        text = if (isOverlayRunning) "24/7 Settings" else "Subiza 24/7",
                         style = MaterialTheme.typography.labelMedium,
                         color = Sapphire400,
                     )

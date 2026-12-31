@@ -229,7 +229,7 @@ fun PhoneFavoritesAndHelperCard(
                 OutlinedTextField(
                     value = favDraft,
                     onValueChange = { favDraft = it },
-                    placeholder = { Text("Ongerako ico ukunda (ex: YouTube, AI Ivyigwa)") },
+                    placeholder = { Text("Ongerako ico ukunda (ex: YouTube, Ikirere & Amabuye)") },
                     singleLine = true,
                     modifier = Modifier
                         .weight(1f)

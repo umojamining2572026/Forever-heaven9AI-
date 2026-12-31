@@ -117,7 +117,13 @@ class DolphinMusicService : Service() {
     }
 
     private fun ensureForegroundPlaceholder() {
-        val notif = Notification.Builder(this, CHANNEL_ID)
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+        val notif = builder
             .setSmallIcon(R.drawable.ic_dolphin_fish)
             .setContentTitle("Dolphin Music")
             .setContentText("Hagaritswe")
@@ -223,7 +229,13 @@ class DolphinMusicService : Service() {
             .setMediaSession(mediaSession?.sessionToken)
             .setShowActionsInCompactView(0, 1, 2)
 
-        return Notification.Builder(this, CHANNEL_ID)
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+        builder
             .setSmallIcon(R.drawable.ic_dolphin_fish)
             .setLargeIcon(dolphinArtwork)
             .setContentTitle(song.title)
@@ -234,13 +246,15 @@ class DolphinMusicService : Service() {
             .setOngoing(state.isPlaying)
             .setOnlyAlertOnce(true)
             .setColor(Color.parseColor("#2B7BF7"))
-            .setColorized(true)
             .setStyle(style)
             .addAction(prevAction)
             .addAction(playPauseAction)
             .addAction(nextAction)
             .addAction(stopAction)
-            .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            builder.setColorized(true)
+        }
+        return builder.build()
     }
 
     private fun servicePendingIntent(action: String, reqCode: Int): PendingIntent {
