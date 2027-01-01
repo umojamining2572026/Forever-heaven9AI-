@@ -43,10 +43,11 @@ object DolphinNotificationStore {
     private const val MAX_ITEMS = 120
     private const val MAX_THREAD_TURNS_PER_CONTACT = 24
     private const val MAX_SAVED_CONTACTS = 60
-    private const val AUTO_REPLY_COOLDOWN_MS = 800L
+    private const val AUTO_REPLY_COOLDOWN_MS = 4_000L
     private const val STALE_INFLIGHT_MS = 35_000L
-    private const val SELF_REPLY_ECHO_WINDOW_MS = 35_000L
-    private const val DUPLICATE_INCOMING_WINDOW_MS = 6_000L
+    private const val SELF_REPLY_ECHO_WINDOW_MS = 45_000L
+    private const val DUPLICATE_INCOMING_WINDOW_MS = 120_000L
+    private const val DUPLICATE_OUTGOING_WINDOW_MS = 90_000L
 
     private val _notifications = MutableStateFlow<List<CapturedNotification>>(emptyList())
     val notifications: StateFlow<List<CapturedNotification>> = _notifications.asStateFlow()
@@ -71,6 +72,7 @@ object DolphinNotificationStore {
     private val replyHandlesByContact = ConcurrentHashMap<String, ReplyActionHandle>()
     private val lastAutoReplyBySender = ConcurrentHashMap<String, Long>()
     private val inFlightAutoReplyBySender = ConcurrentHashMap<String, Long>()
+    private val inFlightMessageBySender = ConcurrentHashMap<String, String>()
     private val pendingFollowUpBySender = ConcurrentHashMap<String, Boolean>()
     private val lastSentReplyByContact = ConcurrentHashMap<String, Pair<String, Long>>()
     private val lastIncomingByContact = ConcurrentHashMap<String, Pair<String, Long>>()
@@ -149,10 +151,29 @@ object DolphinNotificationStore {
         }
         val canReplyNow = replyHandle != null || replyHandles.containsKey(item.id) || replyHandlesByContact.containsKey(pKey)
         val storedItem = item.copy(canDirectReply = canReplyNow)
-        val updated = (listOf(storedItem) + _notifications.value.filterNot {
+        val existingMatch = _notifications.value.firstOrNull {
             it.packageName == storedItem.packageName &&
-                it.senderTitle == storedItem.senderTitle &&
-                it.messageText == storedItem.messageText
+                it.senderTitle.equals(storedItem.senderTitle, ignoreCase = true) &&
+                it.messageText.equals(storedItem.messageText, ignoreCase = true)
+        }
+        val mergedItem = if (existingMatch != null) {
+            storedItem.copy(
+                id = if (existingMatch.wasAutoReplied) existingMatch.id else storedItem.id,
+                handled = storedItem.handled || existingMatch.handled,
+                wasAutoReplied = storedItem.wasAutoReplied || existingMatch.wasAutoReplied,
+                lastReplyText = storedItem.lastReplyText.ifBlank { existingMatch.lastReplyText },
+                autoReplyStatus = if (existingMatch.wasAutoReplied) existingMatch.autoReplyStatus else storedItem.autoReplyStatus,
+            )
+        } else {
+            storedItem
+        }
+        if (replyHandle != null && mergedItem.id != storedItem.id) {
+            replyHandles[mergedItem.id] = replyHandle
+        }
+        val updated = (listOf(mergedItem) + _notifications.value.filterNot {
+            it.packageName == mergedItem.packageName &&
+                it.senderTitle.equals(mergedItem.senderTitle, ignoreCase = true) &&
+                it.messageText.equals(mergedItem.messageText, ignoreCase = true)
         }).take(MAX_ITEMS)
         _notifications.value = updated
         persist(context, updated)
@@ -178,21 +199,44 @@ object DolphinNotificationStore {
         if (clean.isBlank()) return false
         val pair = lastSentReplyByContact[contactKey(appKey, senderTitle)] ?: return false
         val withinWindow = System.currentTimeMillis() - pair.second < SELF_REPLY_ECHO_WINDOW_MS
-        return withinWindow && pair.first.equals(clean, ignoreCase = true)
+        return withinWindow && normalizeTextForDedupe(pair.first) == normalizeTextForDedupe(clean)
+    }
+
+    fun wasSameReplyJustSent(appKey: String, senderTitle: String, candidateReply: String): Boolean {
+        val clean = normalizeTextForDedupe(candidateReply)
+        if (clean.isBlank()) return true
+        val pair = lastSentReplyByContact[contactKey(appKey, senderTitle)] ?: return false
+        val withinWindow = System.currentTimeMillis() - pair.second < DUPLICATE_OUTGOING_WINDOW_MS
+        return withinWindow && normalizeTextForDedupe(pair.first) == clean
+    }
+
+    fun isSameIncomingAlreadyReplied(appKey: String, senderTitle: String, incomingText: String): Boolean {
+        val clean = normalizeTextForDedupe(incomingText)
+        if (clean.isBlank()) return false
+        return _notifications.value.any {
+            it.appKey == appKey &&
+                it.senderTitle.equals(senderTitle, ignoreCase = true) &&
+                it.wasAutoReplied &&
+                normalizeTextForDedupe(it.messageText) == clean &&
+                System.currentTimeMillis() - it.timestampMs < 30 * 60_000L
+        }
     }
 
     fun isDuplicateIncoming(appKey: String, senderTitle: String, incomingText: String): Boolean {
-        val clean = incomingText.trim()
+        val clean = normalizeTextForDedupe(incomingText)
         if (clean.isBlank()) return true
         val key = contactKey(appKey, senderTitle)
         val now = System.currentTimeMillis()
         val prev = lastIncomingByContact[key]
-        if (prev != null && prev.first.equals(clean, ignoreCase = true) && now - prev.second < DUPLICATE_INCOMING_WINDOW_MS) {
+        if (prev != null && prev.first == clean && now - prev.second < DUPLICATE_INCOMING_WINDOW_MS) {
             return true
         }
         lastIncomingByContact[key] = clean to now
         return false
     }
+
+    private fun normalizeTextForDedupe(raw: String): String =
+        raw.trim().lowercase().replace(Regex("""\s+"""), " ")
 
     fun clearDuplicateIncoming(appKey: String, senderTitle: String) {
         lastIncomingByContact.remove(contactKey(appKey, senderTitle))
@@ -210,30 +254,43 @@ object DolphinNotificationStore {
         return (System.currentTimeMillis() - started) < STALE_INFLIGHT_MS
     }
 
-    fun tryBeginAutoReply(appKey: String, senderTitle: String): Boolean {
+    fun tryBeginAutoReply(appKey: String, senderTitle: String, incomingText: String = ""): Boolean {
         val key = contactKey(appKey, senderTitle)
+        val normMsg = normalizeTextForDedupe(incomingText)
+        if (normMsg.isNotBlank() && isSameIncomingAlreadyReplied(appKey, senderTitle, incomingText)) {
+            return false
+        }
         val now = System.currentTimeMillis()
         val existingStart = inFlightAutoReplyBySender[key]
         if (existingStart != null) {
             if (now - existingStart < STALE_INFLIGHT_MS) {
-                // Mark follow-up so a newer message arriving during generation is NOT dropped
-                pendingFollowUpBySender[key] = true
+                // Queue a follow-up ONLY when the incoming message text is genuinely NEW (or unspecified).
+                val activeMsg = inFlightMessageBySender[key].orEmpty()
+                if (normMsg.isBlank() || normMsg != activeMsg) {
+                    pendingFollowUpBySender[key] = true
+                }
                 return false
             }
             // Recover automatically if a previous coroutine stalled/died during Doze
             inFlightAutoReplyBySender.remove(key, existingStart)
+            inFlightMessageBySender.remove(key)
         }
         val last = lastAutoReplyBySender[key] ?: 0L
         if (now - last < AUTO_REPLY_COOLDOWN_MS) {
-            // Queue follow-up instead of silently dropping rapid back-to-back messages
-            pendingFollowUpBySender[key] = true
+            if (normMsg.isBlank() || !isSameIncomingAlreadyReplied(appKey, senderTitle, incomingText)) {
+                pendingFollowUpBySender[key] = true
+            }
             return false
         }
         val race = inFlightAutoReplyBySender.putIfAbsent(key, now)
         if (race != null) {
-            pendingFollowUpBySender[key] = true
+            val activeMsg = inFlightMessageBySender[key].orEmpty()
+            if (normMsg.isBlank() || normMsg != activeMsg) {
+                pendingFollowUpBySender[key] = true
+            }
             return false
         }
+        if (normMsg.isNotBlank()) inFlightMessageBySender[key] = normMsg
         return true
     }
 
@@ -246,6 +303,7 @@ object DolphinNotificationStore {
             lastAutoReplyBySender[key] = System.currentTimeMillis()
         }
         val hasFollowUp = pendingFollowUpBySender.remove(key) == true
+        inFlightMessageBySender.remove(key)
         inFlightAutoReplyBySender.remove(key)
         return hasFollowUp
     }
@@ -459,6 +517,11 @@ object DolphinNotificationStore {
             return false
         }
         val item = _notifications.value.firstOrNull { it.id == notificationId }
+        // Hard guard against sending duplicate identical auto-replies to the same contact.
+        if (autoReplied && item != null && wasSameReplyJustSent(item.appKey, item.senderTitle, clean)) {
+            Log.i(TAG, "Blocked duplicate auto-reply to ${item.senderTitle}: '$clean'")
+            return false
+        }
         // Always prefer the freshest contact handle so updated WhatsApp/Messenger notifications don't fail
         val handle = item?.let { replyHandlesByContact[pkgContactKey(it.packageName, it.senderTitle)] }
             ?: replyHandles[notificationId]
@@ -557,6 +620,7 @@ object DolphinNotificationStore {
         lastIncomingByContact.clear()
         lastAutoReplyBySender.clear()
         inFlightAutoReplyBySender.clear()
+        inFlightMessageBySender.clear()
         pendingFollowUpBySender.clear()
         _notifications.value = emptyList()
         _lastIncomingSummary.value = ""

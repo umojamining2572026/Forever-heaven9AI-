@@ -71,6 +71,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -115,6 +116,7 @@ fun SettingsScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var backendUrlDraft by remember(settings.renderBackendUrl) { mutableStateOf(settings.renderBackendUrl) }
+    var apiTokenDraft by remember(settings.renderApiToken) { mutableStateOf(settings.renderApiToken) }
     var canOverlay by remember { mutableStateOf(DolphinPermissionsHelper.canDrawOverlays(context)) }
     var notifAccess by remember { mutableStateOf(DolphinPermissionsHelper.isNotificationListenerEnabled(context)) }
     val overlayRunning by DolphinNotificationStore.overlayRunning.collectAsStateWithLifecycle()
@@ -331,11 +333,22 @@ fun SettingsScreen(
                         value = backendUrlDraft,
                         onValueChange = { backendUrlDraft = it },
                         label = { Text("HTTPS Backend URL") },
-                        placeholder = { Text("https://your-service.onrender.com") },
+                        placeholder = { Text("https://forever-heaven9ai.onrender.com") },
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("render_backend_url_input"),
+                    )
+                    OutlinedTextField(
+                        value = apiTokenDraft,
+                        onValueChange = { apiTokenDraft = it },
+                        label = { Text("API Token (DOLPHIN_API_TOKEN - Optional)") },
+                        placeholder = { Text("Bearer token yashizwe kuri Render") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("render_api_token_input"),
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -344,8 +357,10 @@ fun SettingsScreen(
                         Button(
                             onClick = {
                                 val cleaned = backendUrlDraft.trim().trimEnd('/')
+                                val cleanedToken = apiTokenDraft.trim()
                                 backendUrlDraft = cleaned
-                                onUpdateSettings { it.copy(renderBackendUrl = cleaned) }
+                                apiTokenDraft = cleanedToken
+                                onUpdateSettings { it.copy(renderBackendUrl = cleaned, renderApiToken = cleanedToken) }
                             },
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
@@ -362,8 +377,10 @@ fun SettingsScreen(
                         OutlinedButton(
                             onClick = {
                                 val cleaned = backendUrlDraft.trim().trimEnd('/')
+                                val cleanedToken = apiTokenDraft.trim()
                                 backendUrlDraft = cleaned
-                                onUpdateSettings { it.copy(renderBackendUrl = cleaned) }
+                                apiTokenDraft = cleanedToken
+                                onUpdateSettings { it.copy(renderBackendUrl = cleaned, renderApiToken = cleanedToken) }
                                 onTestBackendUrl(cleaned)
                             },
                             enabled = !backendTesting,

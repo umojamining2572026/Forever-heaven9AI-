@@ -10,7 +10,13 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      - key: DATABASE_URL
+        sync: false
       - key: GEMINI_API_KEY
+        sync: false
+      - key: DOLPHIN_API_TOKEN
+        sync: false
+      - key: ALLOWED_ORIGINS
         sync: false
       - key: FB_PAGE_ID
         sync: false
@@ -18,3 +24,13 @@ services:
         sync: false
       - key: IG_USER_ID
         sync: false
+      - key: ALLOW_PAID_GEMINI_IMAGE
+        value: "false"
+      - key: CF_ACCOUNT_ID
+        sync: false
+      - key: CF_API_TOKEN
+        sync: false
+      - key: HF_TOKEN
+        sync: false
+      # Optional: set RENDER_PERSISTENT_DISK=true only if you attach a paid Render Disk to /data
+      # Recommended free/permanent option: attach a Render PostgreSQL database and paste its Internal Database URL into DATABASE_URL.

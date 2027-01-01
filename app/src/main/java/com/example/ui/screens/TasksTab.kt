@@ -86,6 +86,7 @@ fun TasksTab(
     onCycleStatus: (AutomationTask) -> Unit,
     onDeleteTask: (String) -> Unit,
     onCreateTask: (String, String) -> Unit,
+    onOpenReports: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -128,6 +129,39 @@ fun TasksTab(
                 }
 
                 Column(modifier = Modifier.fillMaxSize()) {
+                    // ROG Agent Pipeline Checklist Header (matches PDF Reference Page 4)
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = Obsidian850,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 16.dp, top = 12.dp)
+                            .border(1.dp, Emerald400.copy(alpha = 0.55f), RoundedCornerShape(14.dp)),
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Agent Tasks · DOLPHIN AI 10", style = MaterialTheme.typography.titleSmall, color = Color.White)
+                            listOf(
+                                "Understanding your request",
+                                "Planning the task",
+                                "Executing with tools",
+                                "Checking results & verification",
+                                "Generating report",
+                            ).forEach { stage ->
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = Emerald400, modifier = Modifier.size(16.dp))
+                                    Text(stage, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            Button(
+                                onClick = onOpenReports,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth().padding(top = 4.dp).testTag("tasks_view_report_button"),
+                            ) {
+                                Text("View Report / Export PDF")
+                            }
+                        }
+                    }
+
                     // Status summary metrics
                     Row(
                         modifier = Modifier

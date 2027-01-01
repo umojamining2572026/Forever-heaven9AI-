@@ -22,3 +22,8 @@ debug.keystore
 app/build/
 node_modules/
 *-debug.log
+/data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.backup_*/

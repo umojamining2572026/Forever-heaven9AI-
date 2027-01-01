@@ -318,9 +318,9 @@ object OwnerDiagnosticsHelper {
         // Honest status for external integrations managed outside this Android binary
         results.add(
             DiagnosticCheckResult(
-                name = "Firebase & GitHub Connections",
+                name = "Firebase, GitHub & Render Status",
                 status = "warn",
-                detail = "Preserved untouched (no Firebase SDK in Android build; app uses Render HTTPS + local storage). Not reconnected.",
+                detail = "Active mode: Render HTTPS + Local Room DB (owner choice). Firebase SDK is not linked in this build; GitHub workflow is configured for DOLPHIN AI 10 APK builds.",
             )
         )
 

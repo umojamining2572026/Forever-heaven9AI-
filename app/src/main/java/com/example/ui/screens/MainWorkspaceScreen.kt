@@ -2,9 +2,12 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -33,6 +36,7 @@ import androidx.compose.material.icons.outlined.Cloud
 import android.content.Intent
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Cloud
@@ -42,10 +46,13 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.WifiOff
+import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.ui.graphics.Color
@@ -89,8 +96,11 @@ import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
@@ -164,6 +174,9 @@ fun MainWorkspaceScreen(
     var capabilityInitialTab by rememberSaveable { mutableIntStateOf(0) }
     var showPhoneMenu by rememberSaveable { mutableStateOf(false) }
     var showLocationTracker by rememberSaveable { mutableStateOf(false) }
+    var showImageStudio by rememberSaveable { mutableStateOf(false) }
+    var showPdfTools by rememberSaveable { mutableStateOf(false) }
+    var showReports by rememberSaveable { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(activeTab, studioSubTab, showSettings) {
@@ -289,7 +302,7 @@ fun MainWorkspaceScreen(
             PhoneMenuDestination.OVERLAY_CHAT -> {
                 if (DolphinPermissionsHelper.canDrawOverlays(context)) {
                     val digest = DolphinNotificationStore.buildProactiveDigest()
-                        ?: "Mwaramutse Delphine! Ndi Dolphin AI — mbwira ico ushaka ko ngufasha."
+                        ?: "Mwaramutse! Ndi DOLPHIN AI 10 (ROG) — mbwira ico ushaka ko ngufasha."
                     DolphinPermissionsHelper.startOverlay(context, digest, expand = true)
                 } else {
                     DolphinPermissionsHelper.openOverlayPermissionSettings(context)
@@ -382,19 +395,20 @@ fun MainWorkspaceScreen(
             PhoneMenuDestination.MY_LOCATION -> {
                 showLocationTracker = true
             }
+            PhoneMenuDestination.IMAGE_STUDIO -> {
+                showImageStudio = true
+            }
+            PhoneMenuDestination.PDF_TOOLS -> {
+                showPdfTools = true
+            }
+            PhoneMenuDestination.REPORTS -> {
+                showReports = true
+            }
         }
     }
 
-    if (showPhoneMenu) {
-        PhoneMenuScreen(
-            onClose = { showPhoneMenu = false },
-            onSelect = { dest ->
-                showPhoneMenu = false
-                routeDestination(dest)
-            },
-        )
-        return
-    }
+    // PhoneMenuScreen is now rendered as an animated slide-over drawer overlay
+    // right over the Home Dashboard (and inner workspace) to match the user's exact photo!
 
     if (showLocationTracker) {
         LocationTrackerScreen(onClose = { showLocationTracker = false })
@@ -421,95 +435,210 @@ fun MainWorkspaceScreen(
         return
     }
 
+    if (showImageStudio) {
+        val defaultImgAspect = GeneratedImageAspect.entries.firstOrNull {
+            it.wireValue == appSettings.defaultImageAspect
+        } ?: GeneratedImageAspect.SQUARE
+        ImageStudioScreen(
+            backendClient = viewModel.backendClient,
+            defaultAspect = defaultImgAspect,
+            onClose = { showImageStudio = false },
+            onOpenSettings = {
+                showImageStudio = false
+                showSettings = true
+            },
+            onOpenVideoStudio = {
+                showImageStudio = false
+                showHomeGrid = false
+                activeTab = WorkspaceTab.STUDIO
+                studioSubTab = 0
+            },
+        )
+        return
+    }
+
+    if (showPdfTools) {
+        PdfToolsScreen(
+            backendClient = viewModel.backendClient,
+            appLanguage = appSettings.appLanguage,
+            onClose = { showPdfTools = false },
+            onOpenSettings = {
+                showPdfTools = false
+                showSettings = true
+            },
+        )
+        return
+    }
+
+    if (showReports) {
+        ReportsScreen(
+            backendClient = viewModel.backendClient,
+            onClose = { showReports = false },
+        )
+        return
+    }
+
     if (showHomeGrid) {
-        Scaffold(
-            containerColor = Color(0xFF030816),
-            snackbarHost = { SnackbarHost(snackbarHostState) },
-            contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            bottomBar = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color(0xFF071530), Color(0xFF030918))
-                            )
-                        )
-                        .navigationBarsPadding(),
-                ) {
+        val pendingCount = (tasksState as? com.example.data.UiState.Success)
+            ?.data
+            ?.count { !it.status.equals("done", ignoreCase = true) && !it.status.equals("completed", ignoreCase = true) }
+            ?: 0
+
+        Box(modifier = Modifier.fillMaxSize()) {
+            Scaffold(
+                containerColor = Color(0xFF01081F),
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                bottomBar = {
+                    // EXACT glowing cyan-framed bottom bar with raised protruding circular ROG Crown orb!
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(1.dp)
-                            .background(
-                                Brush.horizontalGradient(
-                                    listOf(Color(0xFF0D2554), Color(0xFF38BDF8), Color(0xFF0D2554))
-                                )
-                            )
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically,
+                            .background(Color(0xFF010923))
+                            .navigationBarsPadding()
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                        contentAlignment = Alignment.BottomCenter,
                     ) {
-                        @Composable
-                        fun bottomSlot(label: String, icon: ImageVector, selected: Boolean, tag: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = modifier
-                                    .minimumInteractiveComponentSize()
-                                    .clickable { onClick() }
-                                    .padding(horizontal = 4.dp, vertical = 4.dp)
-                                    .testTag(tag),
-                            ) {
-                                Icon(
-                                    imageVector = icon,
-                                    contentDescription = label,
-                                    tint = if (selected) Color(0xFFFFD54F) else Color(0xFFCBD5E1),
-                                    modifier = Modifier.size(23.dp),
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(60.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(
+                                    Brush.verticalGradient(listOf(Color(0xFF06256B), Color(0xFF021038)))
                                 )
-                                Text(
-                                    text = label,
-                                    color = if (selected) Color(0xFFFFD54F) else Color(0xFFCBD5E1),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                .border(
+                                    width = 1.6.dp,
+                                    brush = Brush.horizontalGradient(listOf(Color(0xFF38E8FF), Color(0xFF00A6FF), Color(0xFF38E8FF))),
+                                    shape = RoundedCornerShape(18.dp),
                                 )
-                                if (selected) {
-                                    Spacer(Modifier.height(2.dp))
-                                    Box(
-                                        modifier = Modifier
-                                            .width(28.dp)
-                                            .height(2.dp)
-                                            .background(Color(0xFFFFD54F), RoundedCornerShape(2.dp))
-                                    )
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            @Composable
+                            fun bottomSlot(label: String, icon: ImageVector, selected: Boolean, tag: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = modifier
+                                        .fillMaxHeight()
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(13.dp))
+                                        .then(
+                                            if (selected) {
+                                                Modifier
+                                                    .background(
+                                                        Brush.verticalGradient(listOf(Color(0xFF0088FF), Color(0xFF0047AB))),
+                                                        RoundedCornerShape(13.dp),
+                                                    )
+                                                    .border(1.3.dp, Color(0xFF6CF2FF), RoundedCornerShape(13.dp))
+                                            } else Modifier
+                                        )
+                                        .clickable { onClick() }
+                                        .testTag(tag),
+                                ) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Icon(
+                                            imageVector = icon,
+                                            contentDescription = label,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(22.dp),
+                                        )
+                                        Text(
+                                            text = label,
+                                            color = Color.White,
+                                            fontSize = 9.5.sp,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                             }
+                            bottomSlot("Home", Icons.Rounded.Home, true, "studio_nav_home", Modifier.weight(1f)) {}
+                            bottomSlot("History", Icons.Rounded.History, false, "studio_nav_history", Modifier.weight(1f)) {
+                                showHomeGrid = false
+                                activeTab = WorkspaceTab.PLAN
+                                planSubTab = 1
+                            }
+                            // Reserve space for protruding centered ROG Crown Orb
+                            Spacer(modifier = Modifier.width(74.dp))
+                            bottomSlot("Notifications", Icons.Rounded.Notifications, false, "studio_nav_notifications", Modifier.weight(1f)) {
+                                showHomeGrid = false
+                                activeTab = WorkspaceTab.PLAN
+                                planSubTab = 1
+                            }
+                            bottomSlot("Account", Icons.Rounded.Person, false, "studio_nav_account", Modifier.weight(1f)) {
+                                showSettings = true
+                            }
                         }
-                        bottomSlot("Home", Icons.Rounded.Home, true, "studio_nav_home", Modifier.weight(1f)) {}
-                        bottomSlot("Tools", Icons.Rounded.GridView, false, "studio_nav_tools", Modifier.weight(1f)) {
-                            capabilityInitialTab = 0
-                            showCapabilityCenter = true
-                        }
-                        bottomSlot("History", Icons.Rounded.History, false, "studio_nav_history", Modifier.weight(1f)) {
-                            showHomeGrid = false
-                            activeTab = WorkspaceTab.CONSOLE
-                        }
-                        bottomSlot("More", Icons.Rounded.MoreHoriz, false, "studio_nav_more", Modifier.weight(1f)) {
-                            showSettings = true
+
+                        // Raised double-ring glowing ROG Crown Orb protruding right above the bar!
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .size(70.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    Brush.radialGradient(listOf(Color(0xFF0E5AE0), Color(0xFF041C59), Color(0xFF020E30)))
+                                )
+                                .border(2.5.dp, Color(0xFF5CF2FF), CircleShape)
+                                .padding(4.dp)
+                                .border(1.4.dp, Color(0xFF0099FF), CircleShape)
+                                .clickable {
+                                    showHomeGrid = false
+                                    activeTab = WorkspaceTab.CONSOLE
+                                }
+                                .testTag("studio_nav_rog_orb"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                RogGoldCrown(modifier = Modifier.size(width = 28.dp, height = 16.dp))
+                                Text(
+                                    text = "ROG",
+                                    color = Color(0xFFFFD54F),
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontStyle = FontStyle.Italic,
+                                    maxLines = 1,
+                                    lineHeight = 16.sp,
+                                )
+                            }
                         }
                     }
+                },
+            ) { homePadding ->
+                Box(modifier = Modifier.fillMaxSize().padding(homePadding)) {
+                    StudioAiHomeScreen(
+                        isOnline = isOnline,
+                        onSelect = ::routeDestination,
+                        onMicClick = { routeDestination(PhoneMenuDestination.VOICE_BUBBLE) },
+                        onLockClick = onLockApp,
+                        customPhotoPath = appSettings.customPhotoPath,
+                        renderConfigured = viewModel.backendClient.activeBaseUrl().startsWith("https://"),
+                        pendingTaskCount = pendingCount,
+                        onOpenMenu = { showPhoneMenu = true },
+                    )
                 }
-            },
-        ) { homePadding ->
-            Box(modifier = Modifier.fillMaxSize().padding(homePadding)) {
-                StudioAiHomeScreen(
-                    isOnline = isOnline,
-                    onSelect = ::routeDestination,
-                    onMicClick = { routeDestination(PhoneMenuDestination.VOICE_BUBBLE) },
-                    onLockClick = onLockApp,
+            }
+
+            // Slide-over Drawer Menu hovering right over the live Home Dashboard (matches photo!)
+            AnimatedVisibility(
+                visible = showPhoneMenu,
+                enter = slideInHorizontally(tween(260)) { -it } + fadeIn(tween(200)),
+                exit = slideOutHorizontally(tween(220)) { -it } + fadeOut(tween(180)),
+            ) {
+                PhoneMenuScreen(
+                    onClose = { showPhoneMenu = false },
+                    onSelect = { dest ->
+                        showPhoneMenu = false
+                        routeDestination(dest)
+                    },
+                    customPhotoPath = appSettings.customPhotoPath,
+                    onLockClick = {
+                        showPhoneMenu = false
+                        onLockApp()
+                    },
                 )
             }
         }
@@ -606,7 +735,7 @@ fun MainWorkspaceScreen(
                             onClick = {
                                 if (DolphinPermissionsHelper.canDrawOverlays(context)) {
                                     val digest = DolphinNotificationStore.buildProactiveDigest()
-                                        ?: "Mwaramutse Delphine! Ndi Dolphin AI — mbwira ico ushaka ko ngufasha."
+                                        ?: "Mwaramutse! Ndi DOLPHIN AI 10 (ROG) — mbwira ico ushaka ko ngufasha."
                                     DolphinPermissionsHelper.startOverlay(context, digest, expand = true)
                                 } else {
                                     DolphinPermissionsHelper.openOverlayPermissionSettings(context)
@@ -956,10 +1085,19 @@ fun MainWorkspaceScreen(
                                     onCycleStatus = viewModel::cycleTaskStatus,
                                     onDeleteTask = viewModel::deleteTask,
                                     onCreateTask = viewModel::createManualTask,
+                                    onOpenReports = { showReports = true },
                                 )
                                 else -> ModulesTab(
                                     modulesState = modulesState,
                                     onDeleteModule = viewModel::deleteModule,
+                                    onOpenDiagnostics = {
+                                        dashboardInitialSection = 0
+                                        showOwnerDashboard = true
+                                    },
+                                    onOpenAiChat = {
+                                        showHomeGrid = false
+                                        activeTab = WorkspaceTab.CONSOLE
+                                    },
                                 )
                             }
                         }
@@ -979,6 +1117,25 @@ fun MainWorkspaceScreen(
                     }
                 }
             }
+        }
+
+        AnimatedVisibility(
+            visible = showPhoneMenu,
+            enter = slideInHorizontally(tween(260)) { -it } + fadeIn(tween(200)),
+            exit = slideOutHorizontally(tween(220)) { -it } + fadeOut(tween(180)),
+        ) {
+            PhoneMenuScreen(
+                onClose = { showPhoneMenu = false },
+                onSelect = { dest ->
+                    showPhoneMenu = false
+                    routeDestination(dest)
+                },
+                customPhotoPath = appSettings.customPhotoPath,
+                onLockClick = {
+                    showPhoneMenu = false
+                    onLockApp()
+                },
+            )
         }
     }
 }

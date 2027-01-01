@@ -124,6 +124,10 @@ class DolphinOverlayService : Service() {
     private var pendingUnlockActionUrl: String = ""
     private var pendingUnlockActionLabel: String = "Soma Inkuru"
     private var pendingUnlockActions: List<MiniCardAction> = emptyList()
+    private var lastPopupNotifId: String = ""
+    private var lastPopupNotifSender: String = ""
+    private var lastPopupNotifAppLabel: String = ""
+    private var lastPopupNotifPkg: String = ""
     private var screenReceiverRegistered = false
     private var stoppedByUser = false
     private var heartbeatStarted = false
@@ -397,6 +401,15 @@ class DolphinOverlayService : Service() {
                 val targetPkg = intent.getStringExtra(EXTRA_TARGET_PKG).orEmpty().trim()
                 val openSocialTab = intent.getBooleanExtra(EXTRA_OPEN_SOCIAL_TAB, false)
                 val openNotifSettings = intent.getBooleanExtra(EXTRA_OPEN_NOTIF_SETTINGS, false)
+                val notifId = intent.getStringExtra(EXTRA_NOTIF_ID).orEmpty().trim()
+                val notifSender = intent.getStringExtra(EXTRA_NOTIF_SENDER).orEmpty().trim()
+                val notifAppLabel = intent.getStringExtra(EXTRA_NOTIF_APP_LABEL).orEmpty().trim()
+                if (notifId.isNotBlank()) {
+                    lastPopupNotifId = notifId
+                    lastPopupNotifSender = notifSender
+                    lastPopupNotifAppLabel = notifAppLabel
+                    lastPopupNotifPkg = targetPkg
+                }
                 // Always replace (or clear!) prior action buttons so tapping never opens an old unrelated item.
                 lastActionUrl = actionUrl
                 lastActionLabel = actionLabel.ifBlank {
@@ -1795,7 +1808,7 @@ class DolphinOverlayService : Service() {
         if (view == null) return
         view.post {
             val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-            imm?.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT)
+            imm?.showSoftInput(view, 0)
         }
     }
 
@@ -1872,6 +1885,119 @@ class DolphinOverlayService : Service() {
 
         serviceScope.launch {
             try {
+                // 0. Direct follow-up reply from the floating notification card ("mubwire ...", "tell him ...", "dis-lui ...", "mwambie ...")
+                val followUpBody = parseFollowUpReplyInstruction(prompt)
+                if (followUpBody != null) {
+                    DolphinNotificationStore.hydrate(this@DolphinOverlayService)
+                    val target = DolphinNotificationStore.notifications.value.firstOrNull {
+                        lastPopupNotifId.isNotBlank() && it.id == lastPopupNotifId
+                    } ?: DolphinNotificationStore.notifications.value.firstOrNull {
+                        lastPopupNotifSender.isNotBlank() &&
+                            it.senderTitle.equals(lastPopupNotifSender, ignoreCase = true) &&
+                            DolphinNotificationStore.hasReplyHandle(it.id)
+                    } ?: DolphinNotificationStore.notifications.value
+                        .filter { DolphinNotificationStore.hasReplyHandle(it.id) }
+                        .maxByOrNull { it.timestampMs }
+                        ?: DolphinNotificationStore.notifications.value.maxByOrNull { it.timestampMs }
+
+                    if (target != null) {
+                        val polishedReply = if (hasActiveInternet()) {
+                            runCatching {
+                                val raw = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                                    backendClient.postJson(
+                                        endpointPath = RenderBackendClient.CHAT_ENDPOINT,
+                                        payload = JSONObject().apply {
+                                            put("prompt", "Write the exact short natural message Delphine wants to send to ${target.senderTitle}: \"$followUpBody\"")
+                                            put("model", settingsStore.current().defaultAiModelId)
+                                            put("isAutoReply", true)
+                                            put(
+                                                "systemPrompt",
+                                                "You are writing a direct WhatsApp/chat message AS Delphine to ${target.senderTitle} (${target.appLabel}). " +
+                                                    "Keep Delphine's exact meaning faithfully in 1 short natural human sentence (4 to 22 words). " +
+                                                    "Match the language Delphine wrote in. Output ONLY the ready-to-send message, no quotes or explanations."
+                                            )
+                                        },
+                                        readTimeoutMs = 10_000,
+                                    )
+                                }
+                                val cleaned = DolphinNotificationListener.trimToConciseHumanReply(
+                                    RenderBackendClient.extractTextFromResponse(raw).trim(),
+                                    maxWords = 24,
+                                )
+                                cleaned.takeIf { it.isNotBlank() }
+                            }.getOrNull() ?: followUpBody
+                        } else {
+                            followUpBody
+                        }
+                        val sentOk = DolphinNotificationStore.sendDirectReply(
+                            context = this@DolphinOverlayService,
+                            notificationId = target.id,
+                            replyText = polishedReply,
+                            autoReplied = false,
+                        )
+                        if (sentOk) {
+                            val okMsg = "Nasubije ${target.senderTitle} kuri ${target.appLabel}: \"$polishedReply\""
+                            recordMiniTurn(prompt, okMsg)
+                            if (!silentVoice) {
+                                updateBubbleReply(
+                                    text = okMsg,
+                                    speak = speakResult,
+                                    forceSpeak = forceSpeak,
+                                    extraActions = listOf(
+                                        MiniCardAction(
+                                            label = "Fungura ${target.appLabel}",
+                                            targetPackage = target.packageName,
+                                        )
+                                    ),
+                                )
+                            }
+                            return@launch
+                        }
+                        // If notification handle expired, use AI hands-free screen agent or open chat with text ready!
+                        if (com.example.agent.DolphinAccessibilityService.isRunning() && hasActiveInternet()) {
+                            val goal = "Open ${target.appLabel}, open chat with ${target.senderTitle}, type \"$polishedReply\", and tap Send."
+                            val runRes = com.example.agent.DolphinAutonomousLoop.runGoal(
+                                context = this@DolphinOverlayService,
+                                goal = goal,
+                                settingsStore = settingsStore,
+                                backendClient = backendClient,
+                                languageDirective = "natural Kirundi",
+                                isCancelled = { autonomousLoopCancelRequested },
+                                onProgress = { _, _, statusText ->
+                                    if (!silentVoice) mainHandler.post { updateBubbleReply(statusText, speak = false) }
+                                },
+                            )
+                            recordMiniTurn(prompt, runRes.summary)
+                            if (!silentVoice) {
+                                updateBubbleReply(runRes.summary, speak = speakResult, forceSpeak = forceSpeak)
+                            }
+                            return@launch
+                        }
+                        // Copy to clipboard + open the app so owner can tap Send in 1 second!
+                        val cb = getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                        cb?.setPrimaryClip(android.content.ClipData.newPlainText("Dolphin Reply", polishedReply))
+                        packageManager.getLaunchIntentForPackage(target.packageName)?.apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }?.let { runCatching { startActivity(it) } }
+                        val fallbackMsg = "Notification ya ${target.senderTitle} yararenze igihe — nafunguye ${target.appLabel} nashira ubutumwa \"$polishedReply\" muri clipboard (paste hama wohereze)."
+                        recordMiniTurn(prompt, fallbackMsg)
+                        if (!silentVoice) {
+                            updateBubbleReply(
+                                text = fallbackMsg,
+                                speak = speakResult,
+                                forceSpeak = forceSpeak,
+                                extraActions = listOf(
+                                    MiniCardAction(
+                                        label = "Fungura ${target.appLabel}",
+                                        targetPackage = target.packageName,
+                                    )
+                                ),
+                            )
+                        }
+                        return@launch
+                    }
+                }
+
                 // 1. Direct instant Accessibility hands actions (Back/Home/Recents/Notifications/Scroll/Click/Type)
                 //    NOT ReadScreen — ReadScreen flows to the AI screen brain below when online so Dolphin
                 //    truly explains what's on the screen and answers naturally instead of dumping raw labels.
@@ -2389,6 +2515,28 @@ class DolphinOverlayService : Service() {
         const val EXTRA_TARGET_PKG = "extra_target_pkg"
         const val EXTRA_OPEN_SOCIAL_TAB = "extra_open_social_tab"
         const val EXTRA_OPEN_NOTIF_SETTINGS = "extra_open_notif_settings"
+        const val EXTRA_NOTIF_ID = "extra_notif_id"
+        const val EXTRA_NOTIF_SENDER = "extra_notif_sender"
+        const val EXTRA_NOTIF_APP_LABEL = "extra_notif_app_label"
+
+        internal fun parseFollowUpReplyInstruction(rawPrompt: String): String? {
+            val trimmed = rawPrompt.trim()
+            if (trimmed.isBlank()) return null
+            val patterns = listOf(
+                Regex("""^(?:mubwire|umubwire|musubize|umwishure|mwishure|mvugire|omubwire)\s+(?:ngo\s+|ko\s+)?(.+)$""", RegexOption.IGNORE_CASE),
+                Regex("""^(?:subiza\s+uyu|andikira\s+uyu)\s+(?:ngo\s+|ko\s+)?(.+)$""", RegexOption.IGNORE_CASE),
+                Regex("""^(?:tell\s+him|tell\s+her|tell\s+them|reply\s+to\s+him|reply\s+to\s+her|reply\s+saying|say\s+to\s+him|say\s+to\s+her)\s+(?:that\s+|to\s+)?(.+)$""", RegexOption.IGNORE_CASE),
+                Regex("""^(?:dis[- ]lui|r[ée]ponds[- ]lui|[ée]cris[- ]lui)\s+(?:que\s+|de\s+)?(.+)$""", RegexOption.IGNORE_CASE),
+                Regex("""^(?:mwambie|mjibu)\s+(?:kuwa\s+|kwamba\s+)?(.+)$""", RegexOption.IGNORE_CASE),
+            )
+            for (rx in patterns) {
+                val match = rx.find(trimmed) ?: continue
+                val body = match.groupValues.getOrNull(1)?.trim().orEmpty()
+                    .trim('"', '\'', ' ')
+                if (body.isNotBlank()) return body
+            }
+            return null
+        }
         const val EXTRA_WAKE_REASON = "extra_wake_reason"
         const val EXTRA_VOICE_TEXT = "extra_voice_text"
         const val EXTRA_VOICE_LISTENING = "extra_voice_listening"

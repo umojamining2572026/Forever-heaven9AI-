@@ -2,8 +2,14 @@ package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,6 +26,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -72,14 +79,17 @@ import com.example.auth.PinSecurityManager
 import com.example.data.AppSettingsStore
 import com.example.ui.theme.Cyan400
 import com.example.ui.theme.Emerald400
-import com.example.ui.theme.Chocolate800
-import com.example.ui.theme.Chocolate850
-import com.example.ui.theme.Chocolate950
+import com.example.ui.theme.Obsidian950
+import com.example.ui.theme.RogBorderBlue
+import com.example.ui.theme.RogElectric
+import com.example.ui.theme.RogGlassNavy
+import com.example.ui.theme.RogGold
 import com.example.ui.theme.Rose400
 import com.example.ui.theme.Rose900
 import com.example.ui.theme.Sapphire400
 import com.example.ui.theme.Sapphire500
 import com.example.ui.theme.Sapphire900
+import androidx.compose.ui.graphics.Color
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -127,7 +137,7 @@ fun AuthScreen(
         activeBioSignal?.cancel()
         activeBioSignal = BiometricFaceLockHelper.promptFaceOrBiometric(
             context = context,
-            title = "Dolphin AI · Face Lock",
+            title = "DOLPHIN AI 10 · Face Lock",
             subtitle = "Emeza mu maso (canke urutoke) ko ari wewe nyene telefone.",
             negativeText = "Koresha PIN",
             onSuccess = {
@@ -272,11 +282,23 @@ fun AuthScreen(
         return
     }
 
+    val rogGlowTransition = rememberInfiniteTransition(label = "lockRogGlow")
+    val rogBorderAlpha by rogGlowTransition.animateFloat(
+        initialValue = 0.6f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1800, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "lockRogBorderAlpha",
+    )
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Chocolate950)
+            .background(Color(0xFF020B24))
     ) {
+        // Full-bleed atmospheric artwork backdrop
         AsyncImage(
             model = customCoverModel,
             contentDescription = null,
@@ -285,16 +307,17 @@ fun AuthScreen(
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize(),
         )
+        // Futuristic dark-blue vignette so foreground controls stay crisp & readable
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
-                            Chocolate950.copy(alpha = 0.22f),
-                            Chocolate950.copy(alpha = 0.42f),
-                            Chocolate950.copy(alpha = 0.62f),
-                            Chocolate950.copy(alpha = 0.78f),
+                            Color(0xCC020B24),
+                            Color(0xDD031033),
+                            Color(0xEA020B24),
+                            Color(0xF5010716),
                         )
                     )
                 )
@@ -305,21 +328,30 @@ fun AuthScreen(
                 .fillMaxSize()
                 .safeDrawingPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 18.dp)
+                .padding(horizontal = 20.dp, vertical = 12.dp)
                 .widthIn(max = 420.dp)
                 .align(Alignment.Center),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            // Emblem
+            // Official ROG + DOLPHIN AI 10 uncropped showcase artwork (1:1 ratio preserves crown, faces, aliens & banner!)
             Box(
                 modifier = Modifier
-                    .size(72.dp)
-                    .clip(RoundedCornerShape(20.dp))
+                    .fillMaxWidth(0.68f)
+                    .sizeIn(maxWidth = 250.dp, maxHeight = 250.dp)
+                    .aspectRatio(1f)
+                    .clip(RoundedCornerShape(24.dp))
                     .border(
-                        width = 1.5.dp,
-                        brush = Brush.linearGradient(listOf(Sapphire400, Cyan400)),
-                        shape = RoundedCornerShape(20.dp),
+                        width = 2.5.dp,
+                        brush = Brush.linearGradient(
+                            listOf(
+                                RogElectric.copy(alpha = rogBorderAlpha),
+                                RogGold.copy(alpha = rogBorderAlpha),
+                                Sapphire500,
+                                RogElectric.copy(alpha = rogBorderAlpha),
+                            )
+                        ),
+                        shape = RoundedCornerShape(24.dp),
                     ),
                 contentAlignment = Alignment.Center,
             ) {
@@ -333,32 +365,35 @@ fun AuthScreen(
                 )
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
-            Text(
-                text = "Dolphin AI",
-                style = MaterialTheme.typography.headlineMedium,
-                color = MaterialTheme.colorScheme.onBackground,
-                textAlign = TextAlign.Center,
-            )
-
-            Spacer(modifier = Modifier.height(6.dp))
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            // Compact glass Lock Status pill
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = RogGlassNavy.copy(alpha = 0.9f),
+                modifier = Modifier.border(
+                    1.dp,
+                    if (successFlash) Emerald400.copy(alpha = 0.8f) else RogBorderBlue.copy(alpha = 0.7f),
+                    RoundedCornerShape(50),
+                ),
             ) {
-                Icon(
-                    imageVector = if (successFlash) Icons.Rounded.LockOpen else Icons.Rounded.Lock,
-                    contentDescription = null,
-                    tint = if (successFlash) Emerald400 else Sapphire400,
-                    modifier = Modifier.size(16.dp),
-                )
-                Text(
-                    text = stringResource(R.string.pin_title),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = if (successFlash) Emerald400 else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = if (successFlash) Icons.Rounded.LockOpen else Icons.Rounded.Lock,
+                        contentDescription = null,
+                        tint = if (successFlash) Emerald400 else RogGold,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.pin_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = if (successFlash) Emerald400 else Color.White,
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(4.dp))
@@ -366,11 +401,11 @@ fun AuthScreen(
             Text(
                 text = stringResource(R.string.pin_subtitle),
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = Color(0xFFB4D3FF),
                 textAlign = TextAlign.Center,
             )
 
-            Spacer(modifier = Modifier.height(22.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
             // 8-digit PIN dots
             Row(
@@ -385,21 +420,21 @@ fun AuthScreen(
                     val dotColor = when {
                         successFlash -> Emerald400
                         errorMessage != null -> Rose400
-                        filled -> Cyan400
-                        else -> Chocolate800
+                        filled -> RogElectric
+                        else -> Obsidian950.copy(alpha = 0.7f)
                     }
                     Box(
                         modifier = Modifier
-                            .size(if (filled) 16.dp else 14.dp)
+                            .size(if (filled) 15.dp else 13.dp)
                             .clip(CircleShape)
                             .background(dotColor)
                             .border(
-                                width = 1.dp,
+                                width = 1.2.dp,
                                 color = when {
                                     successFlash -> Emerald400
                                     errorMessage != null -> Rose400
-                                    filled -> Sapphire400
-                                    else -> MaterialTheme.colorScheme.outline
+                                    filled -> RogGold
+                                    else -> RogBorderBlue.copy(alpha = 0.85f)
                                 },
                                 shape = CircleShape,
                             )
@@ -488,7 +523,7 @@ fun AuthScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
             // Numeric Keypad
             val rows = listOf(
@@ -498,13 +533,13 @@ fun AuthScreen(
             )
 
             Column(
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 rows.forEach { rowDigits ->
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(18.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         rowDigits.forEach { digit ->
@@ -518,7 +553,7 @@ fun AuthScreen(
 
                 // Bottom row: Backspace, 0, Unlock
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     KeypadIconButton(
@@ -580,10 +615,10 @@ private fun KeypadDigitButton(
 ) {
     Surface(
         shape = CircleShape,
-        color = Chocolate850.copy(alpha = 0.62f),
+        color = RogGlassNavy.copy(alpha = 0.85f),
         modifier = Modifier
-            .size(72.dp)
-            .border(1.5.dp, Cyan400.copy(alpha = 0.72f), CircleShape)
+            .size(64.dp)
+            .border(1.5.dp, RogElectric.copy(alpha = 0.72f), CircleShape)
             .clip(CircleShape)
             .clickable { onClick() }
             .testTag("pin_key_$digit"),
@@ -591,8 +626,8 @@ private fun KeypadDigitButton(
         Box(contentAlignment = Alignment.Center) {
             Text(
                 text = digit,
-                style = MaterialTheme.typography.headlineMedium,
-                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.headlineSmall,
+                color = Color.White,
             )
         }
     }
@@ -609,12 +644,12 @@ private fun KeypadIconButton(
 ) {
     Surface(
         shape = CircleShape,
-        color = if (highlighted) Sapphire500 else Sapphire900.copy(alpha = if (enabled) 0.7f else 0.35f),
+        color = if (highlighted) Sapphire500 else Sapphire900.copy(alpha = if (enabled) 0.82f else 0.4f),
         modifier = Modifier
-            .size(72.dp)
+            .size(64.dp)
             .border(
-                1.dp,
-                if (highlighted) Cyan400 else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                1.2.dp,
+                if (highlighted) RogGold else RogBorderBlue.copy(alpha = 0.65f),
                 CircleShape,
             )
             .clip(CircleShape)
@@ -626,9 +661,9 @@ private fun KeypadIconButton(
                 imageVector = icon,
                 contentDescription = contentDescription,
                 tint = when {
-                    highlighted -> MaterialTheme.colorScheme.onPrimary
-                    enabled -> Sapphire400
-                    else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                    highlighted -> Color.White
+                    enabled -> RogElectric
+                    else -> Color(0xFF94A3B8).copy(alpha = 0.45f)
                 },
                 modifier = Modifier.size(24.dp),
             )

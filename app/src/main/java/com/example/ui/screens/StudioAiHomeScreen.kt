@@ -1,5 +1,12 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -13,544 +20,535 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Backup
+import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Bedtime
-import androidx.compose.material.icons.rounded.BugReport
-import androidx.compose.material.icons.rounded.ChatBubble
-import androidx.compose.material.icons.rounded.Checklist
-import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.MyLocation
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
-import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PrivacyTip
 import androidx.compose.material.icons.rounded.Psychology
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material.icons.rounded.VerifiedUser
-import androidx.compose.material.icons.rounded.WorkspacePremium
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.ui.theme.Amber400
+import com.example.ui.theme.RogElectric
+import com.example.ui.theme.RogGold
+import com.example.ui.theme.RogPdfRed
 
-private data class StudioTile(
+private data class RogTile(
     val id: String,
-    val destination: PhoneMenuDestination,
+    val destination: PhoneMenuDestination?,
     val title: String,
     val subtitle: String,
     val icon: ImageVector,
-    val gradStart: Color,
-    val gradEnd: Color,
-    val borderGlow: Color,
-    val keywords: String,
+    val isPdfBadge: Boolean = false,
+    val isMoreTools: Boolean = false,
 )
 
+/**
+ * Exact golden 5-point ROG crown matching the user's reference photo.
+ */
+@Composable
+internal fun RogGoldCrown(
+    modifier: Modifier = Modifier,
+    alpha: Float = 1f,
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val crownPath = Path().apply {
+            moveTo(w * 0.08f, h * 0.80f)
+            lineTo(w * 0.04f, h * 0.28f)
+            lineTo(w * 0.28f, h * 0.54f)
+            lineTo(w * 0.50f, h * 0.12f)
+            lineTo(w * 0.72f, h * 0.54f)
+            lineTo(w * 0.96f, h * 0.28f)
+            lineTo(w * 0.92f, h * 0.80f)
+            close()
+        }
+        drawPath(
+            path = crownPath,
+            brush = Brush.verticalGradient(
+                listOf(
+                    Color(0xFFFFF3A1).copy(alpha = alpha),
+                    Color(0xFFFFD026).copy(alpha = alpha),
+                    Color(0xFFE09400).copy(alpha = alpha),
+                )
+            ),
+        )
+        // Crown base band
+        drawRoundRect(
+            brush = Brush.horizontalGradient(
+                listOf(Color(0xFFC97B00).copy(alpha = alpha), Color(0xFFFFE566).copy(alpha = alpha), Color(0xFFC97B00).copy(alpha = alpha))
+            ),
+            topLeft = Offset(w * 0.09f, h * 0.80f),
+            size = androidx.compose.ui.geometry.Size(w * 0.82f, h * 0.14f),
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * 0.06f, w * 0.06f),
+        )
+        // Center jewel dots
+        drawCircle(Color(0xFFFFFBE0).copy(alpha = alpha), radius = w * 0.045f, center = Offset(w * 0.50f, h * 0.12f))
+        drawCircle(Color(0xFFFFFBE0).copy(alpha = alpha), radius = w * 0.035f, center = Offset(w * 0.04f, h * 0.28f))
+        drawCircle(Color(0xFFFFFBE0).copy(alpha = alpha), radius = w * 0.035f, center = Offset(w * 0.96f, h * 0.28f))
+    }
+}
+
+/**
+ * Exact folded-corner red PDF document badge matching the user's reference photo.
+ */
+@Composable
+internal fun RogPdfFileBadge(badgeSize: Dp) {
+    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(badgeSize)) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val fold = w * 0.28f
+            val body = Path().apply {
+                moveTo(w * 0.12f, 0f)
+                lineTo(w - fold, 0f)
+                lineTo(w, fold)
+                lineTo(w, h)
+                lineTo(w * 0.12f, h)
+                close()
+            }
+            drawPath(
+                path = body,
+                brush = Brush.verticalGradient(listOf(Color(0xFFFF2B38), RogPdfRed, Color(0xFFB50B16))),
+            )
+            val corner = Path().apply {
+                moveTo(w - fold, 0f)
+                lineTo(w - fold, fold)
+                lineTo(w, fold)
+                close()
+            }
+            drawPath(path = corner, color = Color(0xFFFF9CA3))
+        }
+        Text(
+            text = "PDF",
+            color = Color.White,
+            fontSize = (badgeSize.value * 0.28f).sp,
+            fontWeight = FontWeight.ExtraBold,
+            maxLines = 1,
+            modifier = Modifier.padding(top = badgeSize * 0.14f, start = badgeSize * 0.1f),
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StudioAiHomeScreen(
     isOnline: Boolean,
     onSelect: (PhoneMenuDestination) -> Unit,
     onMicClick: () -> Unit,
     onLockClick: () -> Unit,
+    customPhotoPath: String = "",
+    renderConfigured: Boolean = false,
+    pendingTaskCount: Int = 0,
+    onOpenMenu: () -> Unit = { onSelect(PhoneMenuDestination.SETTINGS) },
 ) {
-    var query by rememberSaveable { mutableStateOf("") }
-    val inspectionMode = LocalInspectionMode.current
-    val heroPlaceholder = if (inspectionMode) painterResource(R.drawable.ic_fh_custom_cover) else null
-    val orbPlaceholder = if (inspectionMode) painterResource(R.drawable.ic_fh_custom_cover) else null
+    var showMoreToolsSheet by remember { mutableStateOf(false) }
 
-    val coreTiles = remember {
+    val rogTransition = rememberInfiniteTransition(label = "rogLogoGlow")
+    val rogGlowAlpha by rogTransition.animateFloat(
+        initialValue = 0.78f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1800, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "rogGlowAlpha",
+    )
+
+    val inspectionMode = LocalInspectionMode.current
+    val fallbackPainter = if (inspectionMode) painterResource(R.drawable.ic_rog_home_hero) else null
+
+    // EXACT 4x3 (12 tiles) Home Dashboard grid matching the user's photo word-for-word!
+    val primaryTiles = remember {
         listOf(
             // Row 1
-            StudioTile("dolphin_ai", PhoneMenuDestination.DOLPHIN_AI, "Dolphin AI", "Chat & Ubumenyi", Icons.Rounded.ChatBubble, Color(0xFF007BFF), Color(0xFF003B9E), Color(0xFF60C5FF), "ai chat ubwenge"),
-            StudioTile("weather_stone", PhoneMenuDestination.WEATHER_STONE, "Ikirere & Amabuye", "Imvura & AI Scan", Icons.Rounded.Cloud, Color(0xFF0284C7), Color(0xFF0C4A6E), Color(0xFF7DD3FC), "ikirere imvura weather rain ibuye ibiye amabuye stone mineral rock"),
-            StudioTile("voice_bubble", PhoneMenuDestination.VOICE_BUBBLE, "Ijwi Bubble", "Hura Ijwi", Icons.Rounded.Mic, Color(0xFF22C55E), Color(0xFF14532D), Color(0xFF86EFAC), "voice ijwi mic"),
+            RogTile("ai_chat", PhoneMenuDestination.DOLPHIN_AI, "AI Chat", "Guganira n'Ikiganiro", Icons.Rounded.Forum),
+            RogTile("voice", PhoneMenuDestination.VOICE_BUBBLE, "Voice Assistant", "Uvuga n'Umviriza", Icons.Rounded.Mic),
+            RogTile("image_studio", PhoneMenuDestination.IMAGE_STUDIO, "Image Studio", "Gutunganya Amafoto", Icons.Rounded.Image),
             // Row 2
-            StudioTile("overlay_chat", PhoneMenuDestination.OVERLAY_CHAT, "Akadirisha", "Floating chat", Icons.Rounded.PictureInPictureAlt, Color(0xFFFF6B00), Color(0xFF9A1C00), Color(0xFFFFB066), "overlay floating akadirisha"),
-            StudioTile("video_studio", PhoneMenuDestination.VIDEO_STUDIO, "Video Studio", "AI Films", Icons.Rounded.PlayCircle, Color(0xFF06B6D4), Color(0xFF0E4F6B), Color(0xFF67E8F9), "video film studio"),
-            StudioTile("music", PhoneMenuDestination.MUSIC, "Indirimbo", "Music player", Icons.Rounded.MusicNote, Color(0xFFEC4899), Color(0xFF701A75), Color(0xFFF9A8D4), "music song indirimbo"),
+            RogTile("video_studio", PhoneMenuDestination.VIDEO_STUDIO, "Video Studio", "Gukora Ama video", Icons.Rounded.PlayArrow),
+            RogTile("pdf_docs", PhoneMenuDestination.PDF_TOOLS, "PDF & Documents", "Soma no Kora PDF", Icons.Rounded.GridView, isPdfBadge = true),
+            RogTile("internet", PhoneMenuDestination.AUTOMATE, "Internet Search", "Gushakisha amakuru", Icons.Rounded.Language),
             // Row 3
-            StudioTile("recorder", PhoneMenuDestination.RECORDER, "Recorder", "Fata amajwi", Icons.Rounded.GraphicEq, Color(0xFF10B981), Color(0xFF064E3B), Color(0xFF6EE7B7), "recorder audio"),
-            StudioTile("social", PhoneMenuDestination.SOCIAL, "Social", "Auto reply", Icons.Rounded.Hub, Color(0xFFF59E0B), Color(0xFF78350F), Color(0xFFFDE68A), "social whatsapp facebook"),
-            StudioTile("photo_search", PhoneMenuDestination.PHOTO_SEARCH, "Rondera Ifoto", "Social lookup", Icons.Rounded.Image, Color(0xFF0EA5E9), Color(0xFF0C4A6E), Color(0xFF7DD3FC), "photo ifoto search"),
+            RogTile("dev_studio", PhoneMenuDestination.MODULES, "Developer Studio", "Kwandika Code", Icons.Rounded.Code),
+            RogTile("social", PhoneMenuDestination.SOCIAL, "Social Media", "Gukoresha Imbuga", Icons.Rounded.Groups),
+            RogTile("agent_tasks", PhoneMenuDestination.TASKS, "Agent Tasks", "Gukora Imirimo", Icons.Rounded.SmartToy),
             // Row 4
-            StudioTile("planner", PhoneMenuDestination.PLANNER, "Ejo Planner", "Tegura umusi", Icons.Rounded.Bedtime, Color(0xFF8B5CF6), Color(0xFF3B0764), Color(0xFFD8B4FE), "plan ejo tomorrow"),
-            StudioTile("tasks", PhoneMenuDestination.TASKS, "Tasks", "Ibikorwa", Icons.Rounded.Checklist, Color(0xFF16A34A), Color(0xFF052E16), Color(0xFF86EFAC), "tasks todo"),
-            StudioTile("modules", PhoneMenuDestination.MODULES, "Modules", "Code & Tools", Icons.Rounded.Code, Color(0xFF2563EB), Color(0xFF172554), Color(0xFF93C5FD), "modules code"),
-            // Row 5
-            StudioTile("business", PhoneMenuDestination.BUSINESS, "Business Hub", "Ubucuruzi & stock", Icons.Rounded.Storefront, Color(0xFF14B8A6), Color(0xFF115E59), Color(0xFF5EEAD4), "business shop orders"),
-            StudioTile("memory", PhoneMenuDestination.MEMORY, "Memory", "Ibuka vyose", Icons.Rounded.Psychology, Color(0xFFA855F7), Color(0xFF4C1D95), Color(0xFFE9D5FF), "memory ibuka"),
-            StudioTile("automate", PhoneMenuDestination.AUTOMATE, "Automate", "Docs & Rules", Icons.Rounded.AutoFixHigh, Color(0xFFF97316), Color(0xFF7C2D12), Color(0xFFFDBA74), "automate docs"),
-            // Row 6
-            StudioTile("diagnostics", PhoneMenuDestination.DIAGNOSTICS, "Diagnostics", "Status & health", Icons.Rounded.VerifiedUser, Color(0xFF4ADE80), Color(0xFF14532D), Color(0xFFBBF7D0), "diagnostics health"),
-            StudioTile("security", PhoneMenuDestination.SECURITY, "Security", "PIN & Camera", Icons.Rounded.Lock, Color(0xFFF43F5E), Color(0xFF881337), Color(0xFFFDA4AF), "security pin camera"),
-            StudioTile("settings", PhoneMenuDestination.SETTINGS, "Settings", "API, Ijwi & URL", Icons.Rounded.Settings, Color(0xFF4F70B8), Color(0xFF1E2E5C), Color(0xFFA5B4FC), "settings url voice api"),
+            RogTile("reports", PhoneMenuDestination.REPORTS, "Reports", "Raporo n'Amakuru", Icons.Rounded.BarChart),
+            RogTile("settings", PhoneMenuDestination.SETTINGS, "Settings", "Guhindura Igenamiterere", Icons.Rounded.Settings),
+            RogTile("more_tools", null, "More Tools", "Ibindi Bikorwa", Icons.Rounded.GridView, isMoreTools = true),
         )
     }
 
-    val centerTiles = remember {
+    // All 17 preserved existing programs inside the More Tools sheet so the Home screen matches the photo 100%!
+    val extraTiles = remember {
         listOf(
-            StudioTile("ai_brain", PhoneMenuDestination.AI_BRAIN, "AI Brain", "Model Router", Icons.Rounded.Psychology, Color(0xFF0284C7), Color(0xFF082F49), Color(0xFF38BDF8), "brain router"),
-            StudioTile("speed_center", PhoneMenuDestination.SPEED_CENTER, "Speed Center", "Latency & Cache", Icons.Rounded.Speed, Color(0xFF059669), Color(0xFF022C22), Color(0xFF34D399), "speed benchmark"),
-            StudioTile("knowledge", PhoneMenuDestination.KNOWLEDGE, "Knowledge", "Research Lib", Icons.Rounded.MenuBook, Color(0xFF4F46E5), Color(0xFF1E1B4B), Color(0xFF818CF8), "knowledge research"),
-            StudioTile("backup", PhoneMenuDestination.BACKUP, "Backup", "AES Recovery", Icons.Rounded.Backup, Color(0xFF0D9488), Color(0xFF042F2E), Color(0xFF2DD4BF), "backup restore"),
-            StudioTile("privacy", PhoneMenuDestination.PRIVACY, "Privacy", "Data Controls", Icons.Rounded.Lock, Color(0xFFE11D48), Color(0xFF4C0519), Color(0xFFFB7185), "privacy memory"),
-            StudioTile("developer", PhoneMenuDestination.DEVELOPER, "Developer", "Logs & Health", Icons.Rounded.BugReport, Color(0xFFD97706), Color(0xFF451A03), Color(0xFFFCD34D), "developer logs"),
+            RogTile("weather_stone", PhoneMenuDestination.WEATHER_STONE, "Ikirere & Amabuye", "Imvura & AI Scan", Icons.Rounded.Cloud),
+            RogTile("overlay_chat", PhoneMenuDestination.OVERLAY_CHAT, "Akadirisha", "Floating chat", Icons.Rounded.PictureInPictureAlt),
+            RogTile("music", PhoneMenuDestination.MUSIC, "Indirimbo", "Music player", Icons.Rounded.MusicNote),
+            RogTile("recorder", PhoneMenuDestination.RECORDER, "Recorder", "Fata amajwi", Icons.Rounded.GraphicEq),
+            RogTile("photo_search", PhoneMenuDestination.PHOTO_SEARCH, "Rondera Ifoto", "Social lookup", Icons.Rounded.Image),
+            RogTile("planner", PhoneMenuDestination.PLANNER, "Ejo Planner", "Tegura umusi", Icons.Rounded.Bedtime),
+            RogTile("business", PhoneMenuDestination.BUSINESS, "Business Hub", "Ubucuruzi & stock", Icons.Rounded.Storefront),
+            RogTile("memory", PhoneMenuDestination.MEMORY, "Memory", "Ibuka vyose", Icons.Rounded.Psychology),
+            RogTile("automate", PhoneMenuDestination.AUTOMATE, "Automate", "Docs & Rules", Icons.Rounded.AutoFixHigh),
+            RogTile("diagnostics", PhoneMenuDestination.DIAGNOSTICS, "Diagnostics", "Status & health", Icons.Rounded.VerifiedUser),
+            RogTile("security", PhoneMenuDestination.SECURITY, "Security", "PIN & Camera", Icons.Rounded.Lock),
+            RogTile("ai_brain", PhoneMenuDestination.AI_BRAIN, "AI Brain", "Ubwenge & Models", Icons.Rounded.Psychology),
+            RogTile("speed", PhoneMenuDestination.SPEED_CENTER, "Speed Center", "Umuvuduko", Icons.Rounded.Speed),
+            RogTile("knowledge", PhoneMenuDestination.KNOWLEDGE, "Knowledge", "Isomero", Icons.Rounded.Code),
+            RogTile("backup", PhoneMenuDestination.BACKUP, "Backup", "Kubika neza", Icons.Rounded.Backup),
+            RogTile("privacy", PhoneMenuDestination.PRIVACY, "Privacy", "Ibanga", Icons.Rounded.PrivacyTip),
+            RogTile("location", PhoneMenuDestination.MY_LOCATION, "My Location", "Aho Ndi (GPS)", Icons.Rounded.LocationOn),
         )
     }
 
-    val q = query.trim().lowercase()
-    val filteredCore = remember(q, coreTiles) {
-        if (q.isBlank()) coreTiles else coreTiles.filter {
-            it.title.lowercase().contains(q) || it.subtitle.lowercase().contains(q) || it.keywords.contains(q)
-        }
-    }
-    val filteredCenters = remember(q, centerTiles) {
-        if (q.isBlank()) centerTiles else centerTiles.filter {
-            it.title.lowercase().contains(q) || it.subtitle.lowercase().contains(q) || it.keywords.contains(q)
+    if (showMoreToolsSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showMoreToolsSheet = false },
+            sheetState = sheetState,
+            containerColor = Color(0xFF04143B),
+            contentColor = Color.White,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp)
+                    .padding(bottom = 24.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "More Tools · Ibindi Bikorwa",
+                        color = Color.White,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 16.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = { showMoreToolsSheet = false }) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Funga", tint = RogElectric)
+                    }
+                }
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 8.dp),
+                    modifier = Modifier.heightIn(max = 460.dp),
+                ) {
+                    items(extraTiles, key = { it.id }) { tile ->
+                        RogGridButtonCard(
+                            tile = tile,
+                            onClick = {
+                                showMoreToolsSheet = false
+                                tile.destination?.let(onSelect)
+                            },
+                            modifier = Modifier.fillMaxWidth().height(92.dp),
+                        )
+                    }
+                }
+            }
         }
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF041336)),
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color(0xFF010B2B), Color(0xFF04226E), Color(0xFF021447), Color(0xFF010923))
+                )
+            )
     ) {
-        // Royal Heaven photo spanning full-screen behind all menu buttons
-        AsyncImage(
-            model = R.drawable.ic_fh_custom_cover,
-            contentDescription = null,
-            placeholder = heroPlaceholder,
-            error = heroPlaceholder,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            Color(0x38041336),
-                            Color(0x66041336),
-                            Color(0x7A041336),
-                        )
-                    )
+        // Subtle cosmic starlight & electric blue glow behind top hero
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color(0x5500B4FF), Color(0x180052CC), Color.Transparent),
+                    center = Offset(size.width * 0.5f, size.height * 0.24f),
+                    radius = size.width * 0.9f,
                 ),
-        )
+                center = Offset(size.width * 0.5f, size.height * 0.24f),
+                radius = size.width * 0.9f,
+            )
+            val stars = listOf(
+                0.08f to 0.04f, 0.22f to 0.07f, 0.78f to 0.03f, 0.91f to 0.09f,
+                0.35f to 0.02f, 0.65f to 0.05f, 0.14f to 0.12f, 0.86f to 0.14f,
+            )
+            stars.forEachIndexed { idx, (fx, fy) ->
+                drawCircle(
+                    color = if (idx % 2 == 0) Color(0xAA80ECFF) else Color(0x88FFFFFF),
+                    radius = if (idx % 3 == 0) 2.4f else 1.5f,
+                    center = Offset(size.width * fx, size.height * fy),
+                )
+            }
+        }
 
-        LazyColumn(
+        // Single-screen non-scrolling exact layout matching the user's photo!
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding(),
-            contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // 1. Hero Header
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 8.dp, bottom = 6.dp, start = 2.dp, end = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    // Glowing Royal Gold Orb Emblem
-                    Box(
-                        modifier = Modifier
-                            .size(64.dp)
-                            .clip(CircleShape)
-                            .border(
-                                width = 2.dp,
-                                brush = Brush.sweepGradient(
-                                    listOf(Color(0xFFFFD54F), Color(0xFF2B7BF7), Color(0xFFFFCA28), Color(0xFFFFD54F))
-                                ),
-                                shape = CircleShape,
-                            )
-                            .clickable { onSelect(PhoneMenuDestination.OVERLAY_CHAT) }
-                            .testTag("hero_dolphin_orb"),
-                    ) {
-                        AsyncImage(
-                            model = R.drawable.ic_fh_custom_cover,
-                            contentDescription = "Dolphin AI Emblem",
-                            placeholder = orbPlaceholder,
-                            error = orbPlaceholder,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    }
-
-                    // Center Brand Title: Dolphin AI 🐬 + Crown
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.WorkspacePremium,
-                                contentDescription = null,
-                                tint = Color(0xFFFFD54F),
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Text(
-                                text = "SMART ASSISTANT",
-                                color = Color(0xFF67E8F9),
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.8.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Text(
-                            text = buildAnnotatedString {
-                                withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.ExtraBold)) {
-                                    append("Dolphin ")
-                                }
-                                withStyle(SpanStyle(color = Color(0xFFFFD54F), fontWeight = FontWeight.ExtraBold, fontStyle = FontStyle.Italic)) {
-                                    append("AI 🐬")
-                                }
-                            },
-                            fontSize = 21.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = "Create • Automate • Innovate",
-                            color = Color(0xFFD5E4F7),
-                            fontSize = 10.sp,
-                            fontStyle = FontStyle.Italic,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-
-                    // Right Status / Lock Badge (tap to lock app)
-                    Box(
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(
-                                Brush.linearGradient(
-                                    listOf(Color(0xFF4C1D95), Color(0xFF1D4ED8))
-                                )
-                            )
-                            .border(1.2.dp, Color(0xFF60A5FA), RoundedCornerShape(14.dp))
-                            .clickable { onLockClick() }
-                            .padding(horizontal = 10.dp, vertical = 7.dp)
-                            .testTag("hero_lock_badge"),
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(if (isOnline) Color(0xFF00F090) else Color(0xFFFFB020)),
-                                )
-                                Text(
-                                    text = if (isOnline) "ONLINE" else "OFFLINE",
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 9.5.sp,
-                                )
-                            }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Lock,
-                                    contentDescription = "Funga App",
-                                    tint = Color(0xFFBAE6FD),
-                                    modifier = Modifier.size(11.dp),
-                                )
-                                Text("Funga", color = Color(0xFFE0F2FE), fontWeight = FontWeight.SemiBold, fontSize = 10.sp, maxLines = 1)
-                            }
-                        }
-                    }
+            // 1. Top Header: Hamburger Menu • Big Golden Crown ROG • Bell with red badge
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp)
+                    .height(52.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onOpenMenu, modifier = Modifier.testTag("home_menu_button")) {
+                    Icon(Icons.Rounded.Menu, contentDescription = "Menu", tint = Color.White, modifier = Modifier.size(30.dp))
                 }
-            }
-
-            // 2. Glowing Search Pill Bar
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(26.dp))
-                        .background(Color(0xEE08152E))
-                        .border(
-                            width = 1.4.dp,
-                            brush = Brush.horizontalGradient(
-                                listOf(Color(0xFF38BDF8), Color(0xFF2563EB), Color(0xFF00E5FF))
-                            ),
-                            shape = RoundedCornerShape(26.dp),
-                        )
-                        .padding(start = 14.dp, end = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = null,
-                        tint = Color(0xFFE0F2FE),
-                        modifier = Modifier.size(20.dp),
+                    RogGoldCrown(
+                        alpha = rogGlowAlpha,
+                        modifier = Modifier.size(width = 34.dp, height = 18.dp),
                     )
-                    Spacer(Modifier.width(8.dp))
-                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                        if (query.isEmpty()) {
-                            Text(
-                                text = "Rondera igice (urugero: Social, Memory, Ijwi...)",
-                                color = Color(0xFF9EB5D4),
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        BasicTextField(
-                            value = query,
-                            onValueChange = { query = it },
-                            singleLine = true,
-                            textStyle = TextStyle(color = Color.White, fontSize = 13.sp),
-                            cursorBrush = SolidColor(Color(0xFF00E5FF)),
-                            modifier = Modifier.fillMaxWidth().testTag("studio_home_search"),
-                        )
-                    }
-                    if (query.isNotEmpty()) {
-                        IconButton(onClick = { query = "" }) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Futa", tint = Color(0xFF9EB5D4), modifier = Modifier.size(18.dp))
-                        }
-                    }
-                    IconButton(
-                        onClick = onMicClick,
-                        modifier = Modifier.testTag("studio_home_mic"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Mic,
-                            contentDescription = "Vuga itegeko",
-                            tint = Color(0xFF38BDF8),
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
+                    Text(
+                        text = "ROG",
+                        color = RogGold.copy(alpha = rogGlowAlpha),
+                        fontSize = 23.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontStyle = FontStyle.Italic,
+                        letterSpacing = 1.5.sp,
+                        lineHeight = 22.sp,
+                    )
                 }
-            }
-
-            // 2b. Quick-Access Live GPS & Route Trail Banner
-            if (q.isBlank() || "gps map location aho ndi inzira satellite".contains(q)) {
-                item {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 54.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(
-                                Brush.horizontalGradient(
-                                    listOf(Color(0xE60B2A6B), Color(0xE61E3A8A), Color(0xE63B2505))
-                                )
-                            )
-                            .border(
-                                width = 1.2.dp,
-                                brush = Brush.horizontalGradient(
-                                    listOf(Color(0xFF38BDF8), Color(0xFFFFD54F))
-                                ),
-                                shape = RoundedCornerShape(16.dp),
-                            )
-                            .clickable { onSelect(PhoneMenuDestination.MY_LOCATION) }
-                            .padding(horizontal = 12.dp, vertical = 9.dp)
-                            .testTag("studio_home_location_banner"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
+                Box(contentAlignment = Alignment.Center) {
+                    IconButton(onClick = { onSelect(PhoneMenuDestination.TASKS) }, modifier = Modifier.testTag("home_bell_button")) {
+                        Icon(Icons.Rounded.Notifications, contentDescription = "Notifications & Tasks", tint = Color.White, modifier = Modifier.size(28.dp))
+                    }
+                    val badgeNum = if (pendingTaskCount > 0) pendingTaskCount.coerceAtMost(99) else 0
+                    if (badgeNum > 0) {
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(Color(0x33FFD54F))
-                                .border(1.dp, Color(0xFFFFD54F), CircleShape),
+                                .align(Alignment.TopEnd)
+                                .offset(x = (-6).dp, y = 6.dp)
+                                .size(19.dp)
+                                .background(Color(0xFFEF233C), CircleShape)
+                                .border(1.2.dp, Color.White, CircleShape),
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.MyLocation,
-                                contentDescription = "Aho Ndi & Inzira GPS",
-                                tint = Color(0xFFFFD54F),
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Aho Ndi & Inzira (Live GPS)",
+                                text = badgeNum.toString(),
                                 color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = "Reba aho ugiye hose kuri Satellite Map",
-                                color = Color(0xFFFFE082),
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
                             )
                         }
+                    }
+                }
+            }
+
+            // 2. Full-bleed seamless Hero Banner (exact photo UFO + Aliens + Owner + Child + Dolphin + "DOLPHIN AI 10 / Powered by ROG")
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(0.36f)
+                    .clickable { onSelect(PhoneMenuDestination.SETTINGS) }
+                    .testTag("hero_real_portrait"),
+            ) {
+                AsyncImage(
+                    model = R.drawable.ic_rog_home_hero,
+                    contentDescription = "DOLPHIN AI 10 Powered by ROG",
+                    placeholder = fallbackPainter,
+                    error = fallbackPainter,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                // Soft blend at very top and bottom edges so hero melts seamlessly into starry blue & welcome card
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(14.dp)
+                        .align(Alignment.TopCenter)
+                        .background(Brush.verticalGradient(listOf(Color(0x88010B2B), Color.Transparent)))
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(14.dp)
+                        .align(Alignment.BottomCenter)
+                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0x9902184F))))
+                )
+            }
+
+            Spacer(Modifier.height(6.dp))
+
+            // 3. Exact Welcome Bar (Gold Crown • "Mwaramutse Dolphin !" • Solid Emerald Check Circle)
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = Color.Transparent,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp)
+                    .height(58.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(
+                        Brush.horizontalGradient(listOf(Color(0xFF062C85), Color(0xFF093CAE), Color(0xFF052470))),
+                        RoundedCornerShape(16.dp),
+                    )
+                    .border(
+                        width = 1.6.dp,
+                        brush = Brush.horizontalGradient(listOf(Color(0xFF38E8FF), Color(0xFF00A6FF), Color(0xFF38E8FF))),
+                        shape = RoundedCornerShape(16.dp),
+                    )
+                    .clickable { onSelect(PhoneMenuDestination.DOLPHIN_AI) }
+                    .testTag("home_welcome_bubble"),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    RogGoldCrown(modifier = Modifier.size(width = 36.dp, height = 24.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Mwaramutse Dolphin !",
+                            color = Color.White,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 15.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "Dolphin AI 10 irakora neza kuri wewe.",
+                            color = Color(0xFFE0F0FF),
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    // Solid bright green circle checkmark matching the photo!
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(if (isOnline) Color(0xFF00D65B) else Amber400)
+                            .border(2.dp, if (isOnline) Color(0xFFA7F3D0) else Color(0xFFFDE68A), CircleShape),
+                    ) {
                         Icon(
-                            imageVector = Icons.Rounded.ChevronRight,
-                            contentDescription = null,
-                            tint = Color(0xFFFFD54F),
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = if (isOnline) "Online" else "Offline",
+                            tint = Color.White,
                             modifier = Modifier.size(22.dp),
                         )
                     }
                 }
             }
 
-            // 3. Vibrant 3-Column Gradient Rows (18 Core Modules)
-            val coreRows = filteredCore.chunked(3)
-            items(coreRows.size) { rowIdx ->
-                val rowItems = coreRows[rowIdx]
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                ) {
-                    rowItems.forEach { tile ->
-                        GradientModuleTile(
-                            tile = tile,
-                            modifier = Modifier.weight(1f),
-                            onClick = { onSelect(tile.destination) },
-                        )
-                    }
-                    repeat(3 - rowItems.size) {
-                        Spacer(modifier = Modifier.weight(1f))
-                    }
-                }
-            }
+            Spacer(Modifier.height(8.dp))
 
-            // 4. Section Divider for 6 New Integrated Centers
-            if (filteredCenters.isNotEmpty()) {
-                item {
+            // 4. EXACT 4x3 Glowing Electric-Blue Grid (fills remaining space cleanly on 1 screen, NO scrolling!)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(0.54f)
+                    .padding(horizontal = 10.dp)
+                    .padding(bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                for (rowIdx in 0 until 4) {
+                    val rowItems = primaryTiles.drop(rowIdx * 3).take(3)
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier.weight(1f).height(1.dp).background(
-                                Brush.horizontalGradient(listOf(Color.Transparent, Color(0xFF00E5FF)))
-                            )
-                        )
-                        Text(
-                            text = "Centres Nshasha (6)",
-                            color = Color(0xFF67E8F9),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Box(
-                            modifier = Modifier.weight(1f).height(1.dp).background(
-                                Brush.horizontalGradient(listOf(Color(0xFF00E5FF), Color.Transparent))
-                            )
-                        )
-                    }
-                }
-
-                val centerRows = filteredCenters.chunked(3)
-                items(centerRows.size) { rowIdx ->
-                    val rowItems = centerRows[rowIdx]
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
                         horizontalArrangement = Arrangement.spacedBy(7.dp),
                     ) {
                         rowItems.forEach { tile ->
-                            GradientModuleTile(
+                            RogGridButtonCard(
                                 tile = tile,
-                                modifier = Modifier.weight(1f),
-                                onClick = { onSelect(tile.destination) },
+                                onClick = {
+                                    if (tile.isMoreTools) {
+                                        showMoreToolsSheet = true
+                                    } else {
+                                        tile.destination?.let(onSelect)
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxSize(),
                             )
                         }
-                        repeat(3 - rowItems.size) {
-                            Spacer(modifier = Modifier.weight(1f))
-                        }
                     }
-                }
-            }
-
-            // 5. Glowing Footer Tagline
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Box(
-                        modifier = Modifier.weight(1f).height(1.5.dp).background(
-                            Brush.horizontalGradient(listOf(Color.Transparent, Color(0xFF38BDF8)))
-                        )
-                    )
-                    Text(
-                        text = "Dolphin AI 🐬 — Your Smart Assistant",
-                        color = Color(0xFFE0F2FE),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        fontStyle = FontStyle.Italic,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Box(
-                        modifier = Modifier.weight(1f).height(1.5.dp).background(
-                            Brush.horizontalGradient(listOf(Color(0xFF38BDF8), Color.Transparent))
-                        )
-                    )
                 }
             }
         }
@@ -558,60 +556,64 @@ fun StudioAiHomeScreen(
 }
 
 @Composable
-private fun GradientModuleTile(
-    tile: StudioTile,
-    modifier: Modifier = Modifier,
+private fun RogGridButtonCard(
+    tile: RogTile,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    val shape = RoundedCornerShape(14.dp)
+    val cardShape = RoundedCornerShape(14.dp)
     Box(
         modifier = modifier
-            .heightIn(min = 78.dp)
-            .minimumInteractiveComponentSize()
-            .clip(shape)
+            .clip(cardShape)
             .background(
-                Brush.linearGradient(
-                    colors = listOf(
-                        tile.gradStart.copy(alpha = 0.24f),
-                        Color(0x85041336),
-                    ),
-                )
+                Brush.verticalGradient(
+                    listOf(Color(0xFF0A47BD), Color(0xFF05246E), Color(0xFF03154B))
+                ),
+                cardShape,
             )
-            .border(1.2.dp, tile.borderGlow.copy(alpha = 0.85f), shape)
-            .clickable { onClick() }
-            .padding(horizontal = 6.dp, vertical = 10.dp)
-            .testTag("home_tile_${tile.id}"),
+            .border(
+                width = 1.5.dp,
+                brush = Brush.verticalGradient(listOf(Color(0xFF66F0FF), Color(0xFF0099FF), Color(0xFF0055CC))),
+                shape = cardShape,
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 4.dp)
+            .testTag("studio_tile_${tile.id}"),
         contentAlignment = Alignment.Center,
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(34.dp)
-                    .background(tile.gradStart.copy(alpha = 0.30f), CircleShape)
-                    .border(1.dp, tile.borderGlow.copy(alpha = 0.85f), CircleShape),
-            ) {
+            if (tile.isPdfBadge) {
+                RogPdfFileBadge(badgeSize = 30.dp)
+            } else {
                 Icon(
                     imageVector = tile.icon,
                     contentDescription = tile.title,
-                    tint = Color.White,
-                    modifier = Modifier.size(20.dp),
+                    tint = Color(0xFF4CE9FF),
+                    modifier = Modifier.size(30.dp),
                 )
             }
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(3.dp))
             Text(
                 text = tile.title,
                 color = Color.White,
-                fontSize = 11.sp,
+                fontSize = 10.5.sp,
                 fontWeight = FontWeight.Bold,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                lineHeight = 13.sp,
+                lineHeight = 12.sp,
+            )
+            Text(
+                text = tile.subtitle,
+                color = Color(0xFFC8E2FF),
+                fontSize = 8.2.sp,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                lineHeight = 10.sp,
             )
         }
     }

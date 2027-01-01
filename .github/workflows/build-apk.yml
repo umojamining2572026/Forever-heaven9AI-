@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   build-apk:
-    name: Build Dolphin AI APK
+    name: Build DOLPHIN AI 10 APK
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -64,7 +64,7 @@ jobs:
             printf 'RENDER_BACKEND_URL=%s\n' "$RENDER_BACKEND_URL" > .env
             echo "Configured RENDER_BACKEND_URL from GitHub Secret."
           else
-            echo "No RENDER_BACKEND_URL secret set; URL can be configured inside app Settings."
+            echo "No RENDER_BACKEND_URL secret set; Gradle uses default https://forever-heaven9ai.onrender.com."
           fi
 
       - name: Prepare debug signing keystore
@@ -96,7 +96,7 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Dolphin-AI-APK
+          name: DOLPHIN-AI-10-ROG-APK
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30

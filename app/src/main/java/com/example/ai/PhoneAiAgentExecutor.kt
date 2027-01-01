@@ -774,7 +774,7 @@ object PhoneAiAgentExecutor {
                     return SingleStepOutcome(
                         status = AgentTaskStatus.FAILED,
                         replyText = cmdRes.replyText,
-                        toolName = "android_device_api",
+                        toolName = "local_agent",
                     )
                 }
                 val failed = cmdRes.replyText.startsWith("Sinashoboye")

@@ -332,11 +332,14 @@ class DolphinNotificationListener : NotificationListenerService() {
             replyHandle != null &&
             text.isNotBlank()
         ) {
-            // Suppress exact duplicate incoming notifications only for messages actively eligible for auto-reply
+            // Suppress exact duplicate incoming notifications AND messages already auto-replied!
+            if (DolphinNotificationStore.isSameIncomingAlreadyReplied(appKey, senderName, text)) {
+                return false
+            }
             if (!fromActiveScan && DolphinNotificationStore.isDuplicateIncoming(appKey, senderName, text)) {
                 return false
             }
-            if (DolphinNotificationStore.tryBeginAutoReply(appKey, captured.senderTitle)) {
+            if (DolphinNotificationStore.tryBeginAutoReply(appKey, captured.senderTitle, text)) {
                 try {
                     launchAutoReplyJob(
                         captured = captured,
@@ -376,7 +379,7 @@ class DolphinNotificationListener : NotificationListenerService() {
         ) {
             lastAutoPopupMs = now
             val msg = if (needsReply) {
-                "Delphine, ${captured.senderTitle} yakwandikiye kuri $appLabel: \"${captured.messageText.take(90)}\". Ushaka ko ngufasha kwishura?"
+                "Delphine, ${captured.senderTitle} yakwandikiye kuri $appLabel: \"${captured.messageText.take(90)}\". Andika \"mubwire ...\" nmusubize!"
             } else {
                 "Icirarane kuri $appLabel: ${captured.senderTitle} — \"${captured.messageText.take(90)}\"."
             }
@@ -385,6 +388,9 @@ class DolphinNotificationListener : NotificationListenerService() {
                 message = msg,
                 actionLabel = "Fungura $appLabel",
                 targetPackage = captured.packageName,
+                notifId = captured.id,
+                notifSender = captured.senderTitle,
+                notifAppLabel = appLabel,
             )
         }
         return needsReply
@@ -410,9 +416,10 @@ class DolphinNotificationListener : NotificationListenerService() {
                     it.appKey == appKey &&
                         it.senderTitle.equals(senderTitle, ignoreCase = true) &&
                         !it.wasAutoReplied &&
+                        !DolphinNotificationStore.isSameIncomingAlreadyReplied(appKey, it.senderTitle, it.messageText) &&
                         DolphinNotificationStore.hasReplyHandle(it.id)
                 }
-                if (latestPending != null && DolphinNotificationStore.tryBeginAutoReply(appKey, latestPending.senderTitle)) {
+                if (latestPending != null && DolphinNotificationStore.tryBeginAutoReply(appKey, latestPending.senderTitle, latestPending.messageText)) {
                     launchAutoReplyJob(
                         captured = latestPending,
                         appLabel = latestPending.appLabel,
@@ -501,9 +508,12 @@ class DolphinNotificationListener : NotificationListenerService() {
                         if (interactiveNow && settings.proactiveOverlayEnabled && DolphinPermissionsHelper.canDrawOverlays(this@DolphinNotificationListener)) {
                             DolphinPermissionsHelper.showProactivePopup(
                                 context = this@DolphinNotificationListener,
-                                message = "Nasubije ${captured.senderTitle} kuri $appLabel: \"$replyText\"",
+                                message = "Nasubije ${captured.senderTitle} kuri $appLabel: \"$replyText\"\n(Andika \"mubwire ...\" ushaka kongera kumusubiza)",
                                 actionLabel = "Fungura $appLabel",
                                 targetPackage = captured.packageName,
+                                notifId = captured.id,
+                                notifSender = captured.senderTitle,
+                                notifAppLabel = appLabel,
                             )
                         }
                     } else {
@@ -519,16 +529,18 @@ class DolphinNotificationListener : NotificationListenerService() {
                 runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
             }
 
-            // If another message arrived from the same contact while replying, process it too!
+            // Only reply to a genuinely DIFFERENT message that arrived from the same contact while replying.
             if (hasFollowUp) {
-                delay(1_200L)
+                delay(2_500L)
                 val latestPending = DolphinNotificationStore.notifications.value.firstOrNull {
                     it.appKey == appKey &&
                         it.senderTitle.equals(captured.senderTitle, ignoreCase = true) &&
                         !it.wasAutoReplied &&
+                        !it.messageText.equals(captured.messageText, ignoreCase = true) &&
+                        !DolphinNotificationStore.isSameIncomingAlreadyReplied(appKey, it.senderTitle, it.messageText) &&
                         DolphinNotificationStore.hasReplyHandle(it.id)
                 }
-                if (latestPending != null && DolphinNotificationStore.tryBeginAutoReply(appKey, latestPending.senderTitle)) {
+                if (latestPending != null && DolphinNotificationStore.tryBeginAutoReply(appKey, latestPending.senderTitle, latestPending.messageText)) {
                     launchAutoReplyJob(
                         captured = latestPending,
                         appLabel = latestPending.appLabel,
@@ -862,13 +874,28 @@ class DolphinNotificationListener : NotificationListenerService() {
         fun isConnected(): Boolean = activeInstanceRef?.get() != null
 
         internal fun trimToConciseHumanReply(raw: String, maxWords: Int = 26): String {
-            val cleaned = raw
+            val normalized = raw
                 .replace(Regex("""[*_`#]+"""), "")
                 .replace(Regex("""^\s*[-•]\s+"""), "")
                 .replace(Regex("""\s+"""), " ")
                 .trim()
                 .trim('"', '\'')
-            if (cleaned.isBlank()) return ""
+            if (normalized.isBlank()) return ""
+
+            // Deduplicate repeated identical sentences (e.g. "Amahoro! Amahoro!" -> "Amahoro!")
+            val rawSentences = Regex("""[^.!?]+[.!?]*""").findAll(normalized)
+                .map { it.value.trim() }
+                .filter { it.isNotBlank() }
+                .toList()
+            val dedupedSentences = mutableListOf<String>()
+            val seenNorm = mutableSetOf<String>()
+            for (s in rawSentences) {
+                val key = s.lowercase(Locale.ROOT).replace(Regex("""[^\p{L}\p{N}]+"""), " ").trim()
+                if (key.isNotBlank() && seenNorm.add(key)) {
+                    dedupedSentences.add(s)
+                }
+            }
+            val cleaned = if (dedupedSentences.isNotEmpty()) dedupedSentences.joinToString(" ") else normalized
             val words = cleaned.split(" ")
             if (words.size <= maxWords) return cleaned
 

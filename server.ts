@@ -3,6 +3,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
+import { PersistentJobStore, ServerJobRecord } from "./jobs-store.js";
+import { getFreeImageProviderStatus, resolveFreeImage } from "./free-image-service.js";
 
 function parsePort(raw: string | undefined, fallback = 3000): number {
   const n = Number.parseInt(String(raw ?? "").trim(), 10);
@@ -673,12 +675,22 @@ const app = express();
 app.disable("x-powered-by");
 app.use(express.json({ limit: "25mb" }));
 
-// Security headers & CORS for web, Capacitor, and Android clients
+// Security headers & strict CORS (no wildcard '*' on authenticated API routes)
+const ALLOWED_ORIGINS = String(process.env.ALLOWED_ORIGINS || "")
+  .split(",")
+  .map((s) => s.trim())
+  .filter(Boolean);
+const IS_PRODUCTION = String(process.env.NODE_ENV || "").trim().toLowerCase() === "production";
+
 app.use((req: Request, res: Response, next: NextFunction) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("X-Frame-Options", "DENY");
   res.setHeader("Referrer-Policy", "no-referrer");
-  res.setHeader("Access-Control-Allow-Origin", "*");
+  const origin = String(req.headers.origin || "").trim();
+  if (origin && ALLOWED_ORIGINS.includes(origin)) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Vary", "Origin");
+  }
   res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With");
   if (req.method === "OPTIONS") {
@@ -688,28 +700,67 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   next();
 });
 
-// Optional API bearer auth (only enforced when DOLPHIN_API_TOKEN env var is explicitly set on Render)
-function requireOptionalApiAuth(req: Request, res: Response, next: NextFunction) {
+function timingSafeTokenMatch(headerValue: string, expectedToken: string): boolean {
+  if (!expectedToken) return false;
+  const expected = `Bearer ${expectedToken}`;
+  const a = crypto.createHash("sha256").update(headerValue, "utf8").digest();
+  const b = crypto.createHash("sha256").update(expected, "utf8").digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+// General API auth: enforced whenever DOLPHIN_API_TOKEN is set on Render
+// (native public location-share receiver endpoint uses its own single-use URL token)
+function requireApiAuth(req: Request, res: Response, next: NextFunction) {
+  if (req.path.startsWith("/location-share/") && req.path !== "/location-share/create") {
+    next();
+    return;
+  }
   if (!DOLPHIN_API_TOKEN) {
+    const allowUnauth = String(process.env.ALLOW_UNAUTHENTICATED_API || "").trim().toLowerCase() === "true";
+    if (IS_PRODUCTION && !allowUnauth) {
+      res.status(503).json({
+        error: "DOLPHIN_API_TOKEN is required in production. Configure it in Render Environment Variables.",
+      });
+      return;
+    }
     next();
     return;
   }
   const auth = String(req.headers.authorization || "");
-  if (auth === `Bearer ${DOLPHIN_API_TOKEN}`) {
+  if (timingSafeTokenMatch(auth, DOLPHIN_API_TOKEN)) {
     next();
     return;
   }
   res.status(401).json({ error: "Unauthorized: valid Bearer DOLPHIN_API_TOKEN required." });
 }
-app.use("/api", requireOptionalApiAuth);
+
+// Strict admin/privileged auth: fails closed in production if DOLPHIN_API_TOKEN is missing
+function requireAdminAuth(req: Request, res: Response, next: NextFunction) {
+  if (!DOLPHIN_API_TOKEN) {
+    if (IS_PRODUCTION) {
+      res.status(503).json({
+        error: "Admin endpoint disabled until DOLPHIN_API_TOKEN is configured in Render Environment Variables.",
+      });
+      return;
+    }
+    next();
+    return;
+  }
+  const auth = String(req.headers.authorization || "");
+  if (timingSafeTokenMatch(auth, DOLPHIN_API_TOKEN)) {
+    next();
+    return;
+  }
+  res.status(401).json({ error: "Unauthorized: admin Bearer DOLPHIN_API_TOKEN required." });
+}
+
+app.use("/api", requireApiAuth);
 
 app.get("/", (_req: Request, res: Response) => {
   res.json({
-    service: "Dolphin AI Backend",
-    owner: state.ownerName,
+    service: "DOLPHIN AI 10 (ROG) Backend",
     status: "online",
-    port: PORT,
-    host: HOST,
+    authRequired: Boolean(DOLPHIN_API_TOKEN),
     autonomousMode: state.autonomousMode,
     geminiConfigured: Boolean(GEMINI_API_KEY),
     facebookConfigured: Boolean(FB_PAGE_ID && FB_ACCESS_TOKEN),
@@ -720,13 +771,12 @@ app.get("/", (_req: Request, res: Response) => {
 function healthPayload() {
   return {
     ok: true,
-    service: "Dolphin AI",
-    owner: state.ownerName,
-    port: PORT,
-    host: HOST,
+    service: "DOLPHIN AI 10 (ROG)",
     uptimeSeconds: Math.round(process.uptime()),
+    authRequired: Boolean(DOLPHIN_API_TOKEN),
     autonomousMode: state.autonomousMode,
     geminiConfigured: Boolean(GEMINI_API_KEY),
+    freeImageProviders: getFreeImageProviderStatus(),
     textModel: GEMINI_TEXT_MODEL,
     reasoningModel: GEMINI_REASONING_MODEL,
     fallbackModels: TEXT_MODEL_FALLBACK_CHAIN,
@@ -1128,7 +1178,6 @@ app.post("/api/news", async (req: Request, res: Response) => {
 });
 
 app.post("/api/image", async (req: Request, res: Response) => {
-  if (!requireGeminiKey(res)) return;
   try {
     const {
       prompt = "",
@@ -1138,48 +1187,124 @@ app.post("/api/image", async (req: Request, res: Response) => {
     } = req.body || {};
 
     const cleanPrompt = String(prompt || "").trim();
-    if (!cleanPrompt && !sourceImageBase64) {
+    const hasSourcePhoto = Boolean(sourceImageBase64 && typeof sourceImageBase64 === "string");
+    if (!cleanPrompt && !hasSourcePhoto) {
       res.status(400).json({ error: "prompt is required for image generation." });
       return;
     }
 
-    const parts: Array<Record<string, unknown>> = [];
-    if (sourceImageBase64 && typeof sourceImageBase64 === "string") {
-      parts.push({
-        inlineData: {
-          mimeType: String(sourceImageMimeType || "image/jpeg"),
-          data: sourceImageBase64.replace(/^data:[^;]+;base64,/, ""),
-        },
+    const freeStatus = getFreeImageProviderStatus();
+
+    // Photo editing requires an image-to-image model; never pretend a web search photo edited the user's photo.
+    if (hasSourcePhoto) {
+      if (GEMINI_API_KEY && freeStatus.paidGeminiImageAllowed) {
+        const parts: Array<Record<string, unknown>> = [
+          {
+            inlineData: {
+              mimeType: String(sourceImageMimeType || "image/jpeg"),
+              data: String(sourceImageBase64).replace(/^data:[^;]+;base64,/, ""),
+            },
+          },
+          { text: `${cleanPrompt || "Enhance this photo naturally."} Aspect ratio: ${aspectRatio}.` },
+        ];
+        const { data, modelUsed } = await callGeminiGenerateContent(
+          GEMINI_IMAGE_MODEL,
+          {
+            contents: [{ role: "user", parts }],
+            generationConfig: { responseModalities: ["IMAGE", "TEXT"] },
+          },
+          true
+        );
+        const img = extractGeminiImageBase64(data);
+        if (img) {
+          state.totalMediaGenerated += 1;
+          addLog("image", `Edited image via Gemini (${aspectRatio})`, "ok");
+          res.json({
+            imageBase64: img.base64,
+            mimeType: img.mimeType,
+            dataUrl: `data:${img.mimeType};base64,${img.base64}`,
+            provider: "gemini_paid",
+            model: modelUsed,
+            isGenerated: true,
+            caption: `Ifoto yawe yahinduwe (${aspectRatio}).`,
+          });
+          return;
+        }
+      }
+      res.status(503).json({
+        error:
+          "Guhindura ifoto kuri cloud ntibirahuzwa ku buntu (Gemini paid image irahagaritswe kugira nturihishwe). Koresha ibikoresho vyo kuri telefone muri Studio.",
       });
-    }
-    parts.push({ text: `${cleanPrompt || "Enhance this photo naturally."} Aspect ratio: ${aspectRatio}.` });
-
-    const { data, modelUsed } = await callGeminiGenerateContent(GEMINI_IMAGE_MODEL, {
-      contents: [{ role: "user", parts }],
-      generationConfig: { responseModalities: ["IMAGE", "TEXT"] },
-    }, true);
-
-    const img = extractGeminiImageBase64(data);
-    if (!img) {
-      const textFallback = extractGeminiText(data);
-      throw new Error(
-        textFallback
-          ? `Model did not return an image: ${textFallback.slice(0, 200)}`
-          : "Model did not return image bytes. Check GEMINI_IMAGE_MODEL / billing quota."
-      );
+      return;
     }
 
+    // 1. Try FREE AI image generators first (Cloudflare Workers AI Free, then Hugging Face Free)
+    if (freeStatus.cloudflareConfigured || freeStatus.huggingFaceConfigured) {
+      try {
+        const { result } = await resolveFreeImage(cleanPrompt, String(aspectRatio), false);
+        state.totalMediaGenerated += 1;
+        addLog("image", `Generated FREE image via ${result.provider} (${aspectRatio}): "${cleanPrompt.slice(0, 45)}"`, "ok");
+        res.json({
+          imageBase64: result.imageBase64,
+          mimeType: result.mimeType,
+          dataUrl: `data:${result.mimeType};base64,${result.imageBase64}`,
+          provider: result.provider,
+          model: result.model,
+          isGenerated: result.isGenerated,
+          caption: result.caption,
+        });
+        return;
+      } catch (err: any) {
+        addLog("image", `Free AI image generators failed, trying fallback: ${err?.message || err}`, "info");
+      }
+    }
+
+    // 2. Only call Gemini image generation if explicitly enabled by operator (prevents unwanted billing & 429 delays)
+    if (GEMINI_API_KEY && freeStatus.paidGeminiImageAllowed) {
+      try {
+        const { data, modelUsed } = await callGeminiGenerateContent(
+          GEMINI_IMAGE_MODEL,
+          {
+            contents: [{ role: "user", parts: [{ text: `${cleanPrompt} Aspect ratio: ${aspectRatio}.` }] }],
+            generationConfig: { responseModalities: ["IMAGE", "TEXT"] },
+          },
+          true
+        );
+        const img = extractGeminiImageBase64(data);
+        if (img) {
+          state.totalMediaGenerated += 1;
+          addLog("image", `Generated image via Gemini (${aspectRatio}): "${cleanPrompt.slice(0, 50)}"`, "ok");
+          res.json({
+            imageBase64: img.base64,
+            mimeType: img.mimeType,
+            dataUrl: `data:${img.mimeType};base64,${img.base64}`,
+            provider: "gemini_paid",
+            model: modelUsed,
+            isGenerated: true,
+            caption: `Ifoto yawe yakozwe (${aspectRatio}).`,
+          });
+          return;
+        }
+      } catch (err: any) {
+        addLog("image", `Gemini image failed, falling back to free photo search: ${err?.message || err}`, "info");
+      }
+    }
+
+    // 3. Always-free zero-key fallback: Openverse public Creative Commons photo search (honestly labeled isGenerated: false)
+    const { result } = await resolveFreeImage(cleanPrompt, String(aspectRatio), true);
     state.totalMediaGenerated += 1;
-    addLog("image", `Generated image (${aspectRatio}): "${cleanPrompt.slice(0, 50)}"`, "ok");
-
+    addLog("image", `Returned free Openverse photo for "${cleanPrompt.slice(0, 45)}"`, "ok");
     res.json({
-      imageBase64: img.base64,
-      mimeType: img.mimeType,
-      dataUrl: `data:${img.mimeType};base64,${img.base64}`,
-      model: modelUsed,
-      caption: sourceImageBase64
-        ? `Ifoto yawe yahinduwe (${aspectRatio}).`
-        : `Ifoto yawe yakozwe (${aspectRatio}).`,
+      imageBase64: result.imageBase64,
+      mimeType: result.mimeType,
+      dataUrl: `data:${result.mimeType};base64,${result.imageBase64}`,
+      provider: result.provider,
+      model: result.model,
+      isGenerated: result.isGenerated,
+      license: result.license,
+      creator: result.creator,
+      sourceUrl: result.sourceUrl,
+      caption: result.caption,
     });
   } catch (err: any) {
     const message = err?.message || "Image generation failed.";
@@ -1294,25 +1419,73 @@ Story: ${String(story || "").trim()}`,
 });
 
 app.post("/api/studio/scene-image", async (req: Request, res: Response) => {
-  if (!requireGeminiKey(res)) return;
   try {
     const { prompt = "", style = "Cinematic Realistic", aspectRatio = "16:9", sceneNumber = 1 } = req.body || {};
-    const { data } = await callGeminiGenerateContent(GEMINI_IMAGE_MODEL, {
-      contents: [{ role: "user", parts: [{ text: `${prompt} Style: ${style}. Aspect ratio: ${aspectRatio}. No text overlays.` }] }],
-      generationConfig: { responseModalities: ["IMAGE", "TEXT"] },
-    }, true);
-
-    const img = extractGeminiImageBase64(data);
-    if (!img) {
-      throw new Error(`Scene ${sceneNumber} did not return image bytes. Check GEMINI_IMAGE_MODEL / quota.`);
+    const cleanPrompt = String(prompt || "").trim();
+    if (!cleanPrompt) {
+      res.status(400).json({ error: "prompt is required for scene image." });
+      return;
     }
 
+    const freeStatus = getFreeImageProviderStatus();
+    if (freeStatus.cloudflareConfigured || freeStatus.huggingFaceConfigured) {
+      try {
+        const { result } = await resolveFreeImage(`${cleanPrompt} ${style}`, String(aspectRatio), false);
+        state.totalMediaGenerated += 1;
+        addLog("studio", `Generated free scene ${sceneNumber} image via ${result.provider}`, "ok");
+        res.json({
+          imageBase64: result.imageBase64,
+          mimeType: result.mimeType,
+          dataUrl: `data:${result.mimeType};base64,${result.imageBase64}`,
+          provider: result.provider,
+          isGenerated: result.isGenerated,
+        });
+        return;
+      } catch (err: any) {
+        addLog("studio", `Free scene image generator failed, trying fallback: ${err?.message || err}`, "info");
+      }
+    }
+
+    if (GEMINI_API_KEY && freeStatus.paidGeminiImageAllowed) {
+      try {
+        const { data } = await callGeminiGenerateContent(
+          GEMINI_IMAGE_MODEL,
+          {
+            contents: [{ role: "user", parts: [{ text: `${cleanPrompt} Style: ${style}. Aspect ratio: ${aspectRatio}. No text overlays.` }] }],
+            generationConfig: { responseModalities: ["IMAGE", "TEXT"] },
+          },
+          true
+        );
+        const img = extractGeminiImageBase64(data);
+        if (img) {
+          state.totalMediaGenerated += 1;
+          addLog("studio", `Generated scene ${sceneNumber} image via Gemini`, "ok");
+          res.json({
+            imageBase64: img.base64,
+            mimeType: img.mimeType,
+            dataUrl: `data:${img.mimeType};base64,${img.base64}`,
+            provider: "gemini_paid",
+            isGenerated: true,
+          });
+          return;
+        }
+      } catch (err: any) {
+        addLog("studio", `Gemini scene image failed, using free photo fallback: ${err?.message || err}`, "info");
+      }
+    }
+
+    const { result } = await resolveFreeImage(cleanPrompt, String(aspectRatio), true);
     state.totalMediaGenerated += 1;
-    addLog("studio", `Generated scene ${sceneNumber} image`, "ok");
+    addLog("studio", `Returned free Openverse photo for scene ${sceneNumber}`, "ok");
     res.json({
-      imageBase64: img.base64,
-      mimeType: img.mimeType,
-      dataUrl: `data:${img.mimeType};base64,${img.base64}`,
+      imageBase64: result.imageBase64,
+      mimeType: result.mimeType,
+      dataUrl: `data:${result.mimeType};base64,${result.imageBase64}`,
+      provider: result.provider,
+      isGenerated: result.isGenerated,
+      license: result.license,
+      sourceUrl: result.sourceUrl,
+      caption: result.caption,
     });
   } catch (err: any) {
     const message = err?.message || "Scene image generation failed.";
@@ -1637,7 +1810,7 @@ app.get("/api/autonomous/status", (_req: Request, res: Response) => {
   });
 });
 
-app.post("/api/autonomous/status", (req: Request, res: Response) => {
+app.post("/api/autonomous/status", requireAdminAuth, (req: Request, res: Response) => {
   if (typeof req.body?.autonomousMode === "boolean") {
     state.autonomousMode = req.body.autonomousMode;
     addLog("autonomous", `Autonomous Mode set to ${state.autonomousMode ? "ACTIVE" : "PAUSED"}`, "info");
@@ -1645,7 +1818,7 @@ app.post("/api/autonomous/status", (req: Request, res: Response) => {
   res.json({ autonomousMode: state.autonomousMode });
 });
 
-app.get("/api/admin/logs", (_req: Request, res: Response) => {
+app.get("/api/admin/logs", requireAdminAuth, (_req: Request, res: Response) => {
   res.json({
     ownerName: state.ownerName,
     autonomousMode: state.autonomousMode,
@@ -1792,7 +1965,7 @@ app.get("/api/social/facebook/photos", async (req: Request, res: Response) => {
   }
 });
 
-app.post("/api/social/facebook/post", async (req: Request, res: Response) => {
+app.post("/api/social/facebook/post", requireAdminAuth, async (req: Request, res: Response) => {
   if (!FB_PAGE_ID || !FB_ACCESS_TOKEN) {
     res.status(400).json({
       ok: false,
@@ -1843,14 +2016,18 @@ app.post("/api/social/facebook/post", async (req: Request, res: Response) => {
 });
 
 // Read-only Self-Diagnostics endpoint (never alters existing connections)
-app.get("/api/diagnostics", (_req: Request, res: Response) => {
+app.get("/api/diagnostics", requireAdminAuth, async (_req: Request, res: Response) => {
+  const jobDiag = await jobStore.getDiagnostics();
   res.json({
     ok: true,
-    service: "Dolphin AI Backend",
+    service: "DOLPHIN AI 10 (ROG) Backend",
     uptimeSeconds: Math.round(process.uptime()),
+    authConfigured: Boolean(DOLPHIN_API_TOKEN),
     autonomousMode: state.autonomousMode,
     geminiConfigured: Boolean(GEMINI_API_KEY),
+    freeImageProviders: getFreeImageProviderStatus(),
     facebookConfigured: Boolean(FB_PAGE_ID && FB_ACCESS_TOKEN),
+    instagramConfigured: Boolean(IG_USER_ID && FB_ACCESS_TOKEN),
     textModel: GEMINI_TEXT_MODEL,
     reasoningModel: GEMINI_REASONING_MODEL,
     imageModel: GEMINI_IMAGE_MODEL,
@@ -1859,50 +2036,457 @@ app.get("/api/diagnostics", (_req: Request, res: Response) => {
       totalMediaGenerated: state.totalMediaGenerated,
       totalSocialPosts: state.totalSocialPosts,
       logCount: state.logs.length,
+      persistentJobCount: jobDiag.totalJobs,
+      queuedJobCount: jobDiag.queuedCount,
+      runningJobCount: jobDiag.runningCount,
+      failedJobCount: jobDiag.failedCount,
     },
+    jobStorage: jobDiag,
     externalConnections: {
       render: "active (this server)",
-      firebase: "external / managed outside this server",
+      firebase: "not configured (Render + Android Room architecture active)",
       github: "external / managed outside this server",
     },
     timestamp: new Date().toISOString(),
   });
 });
 
-// Document Intelligence endpoint (summarize, translate, extract, report)
+// Document Intelligence endpoint (supports plain text, PDF, and images via inlineData)
 app.post("/api/document/analyze", async (req: Request, res: Response) => {
   if (!requireGeminiKey(res)) return;
   try {
-    const text = String(req.body?.text || "").trim().slice(0, 12000);
+    const text = String(req.body?.text || "").trim().slice(0, 16000);
+    const fileBase64 = String(req.body?.fileBase64 || "").trim();
+    const mimeType = String(req.body?.mimeType || "application/pdf").trim().toLowerCase();
+    const fileName = String(req.body?.fileName || "document").trim().slice(0, 120);
     const task = String(req.body?.task || "summarize").trim().toLowerCase();
     const language = String(req.body?.language || "rn").trim().toLowerCase();
-    if (!text) {
-      res.status(400).json({ error: "text is required for document analysis." });
+
+    if (!text && !fileBase64) {
+      res.status(400).json({ error: "text or fileBase64 is required for document analysis." });
       return;
     }
-    const langName =
-      language === "en" ? "English" : language === "fr" ? "French" : language === "sw" ? "Swahili" : "Kirundi";
+    const allowedMimePrefixes = ["application/pdf", "image/", "text/"];
+    if (fileBase64 && !allowedMimePrefixes.some((p) => mimeType.startsWith(p))) {
+      res.status(400).json({ error: `Unsupported mimeType: ${mimeType}` });
+      return;
+    }
+    if (fileBase64.length > 9_000_000) {
+      res.status(413).json({ error: "File too large (max ~6 MB encoded)." });
+      return;
+    }
+
+    const langName = resolveLanguageName(language, "Kirundi");
     const taskPrompt =
       task === "translate"
         ? `Translate this document accurately into ${langName}.`
         : task === "extract"
         ? `Extract key facts, dates, numbers, names, and action items as clear bullet points in ${langName}.`
+        : task === "ocr_extract"
+        ? `Transcribe all visible text accurately from this photograph/document, preserving structure and numbers. Add a short 2-line summary in ${langName} at the end.`
+        : task === "business_letter"
+        ? `Draft a polished, formal business letter in ${langName} based strictly on the provided notes (include Date, Recipient, Subject, Body, Closing, Signature placeholder).`
+        : task === "contract"
+        ? `Draft a clear, structured draft agreement/contract outline in ${langName} based on the provided notes (include Parties, Scope, Terms, Payment/Obligations, Termination, Signature lines) and note that it should be reviewed by a lawyer before signing.`
         : task === "report"
         ? `Create a concise executive report with sections (Summary, Key Findings, Next Steps) in ${langName}.`
         : `Summarize this document clearly and concisely in ${langName} using short bullets and a 1-line takeaway.`;
 
-    const activeModel = resolveTextModel(req.body?.model, false);
-    const { data, modelUsed } = await callGeminiGenerateContent(activeModel, {
-      contents: [{ role: "user", parts: [{ text: `${taskPrompt}\n\nDocument:\n${text}` }] }],
-      generationConfig: { maxOutputTokens: 1200, temperature: 0.3 },
+    const parts: any[] = [];
+    if (fileBase64) {
+      parts.push({
+        inlineData: {
+          mimeType,
+          data: fileBase64,
+        },
+      });
+    }
+    parts.push({
+      text: text
+        ? `${taskPrompt}\n\nFile: ${fileName}\nDocument:\n${text}`
+        : `${taskPrompt}\n\nFile: ${fileName}\nInspect the attached document thoroughly and ground every point strictly in what is visible/readable.`,
     });
-    const result = extractGeminiText(data);
-    addLog("system", `Document analyzed (task=${task}, chars=${text.length}, model=${modelUsed})`, "ok");
-    res.json({ result, task, language: langName, model: modelUsed });
+
+    const activeModel = resolveTextModel(req.body?.model, Boolean(fileBase64));
+    const { data, modelUsed } = await callGeminiGenerateContent(activeModel, {
+      contents: [{ role: "user", parts }],
+      generationConfig: { maxOutputTokens: 1600, temperature: 0.25 },
+    });
+    const result = extractGeminiText(data).trim();
+    const verified = result.length >= 12;
+    addLog("system", `Document analyzed (task=${task}, file=${fileName}, verified=${verified}, model=${modelUsed})`, verified ? "ok" : "error");
+    res.json({ result, task, fileName, language: langName, model: modelUsed, verified });
   } catch (err: any) {
     const message = err?.message || "Document analysis failed.";
     addLog("system", message, "error");
     res.status(502).json({ error: message });
+  }
+});
+
+// General Web Search endpoint (real public sources: DuckDuckGo + Wikipedia OpenSearch)
+interface WebSearchResult {
+  title: string;
+  snippet: string;
+  url: string;
+  source: string;
+}
+
+async function performWebSearch(query: string, limit = 6): Promise<WebSearchResult[]> {
+  const cleanQuery = query.trim().slice(0, 200);
+  if (!cleanQuery) return [];
+  const results: WebSearchResult[] = [];
+  const seenUrls = new Set<string>();
+
+  const pushUnique = (item: WebSearchResult) => {
+    const u = item.url.trim();
+    if (!u || (!u.startsWith("https://") && !u.startsWith("http://")) || seenUrls.has(u)) return;
+    seenUrls.add(u);
+    results.push(item);
+  };
+
+  // 1. DuckDuckGo Instant Answer API (free, no key)
+  try {
+    const ddgUrl = `https://api.duckduckgo.com/?q=${encodeURIComponent(cleanQuery)}&format=json&no_redirect=1&no_html=1&skip_disambig=1`;
+    const r = await fetchWithTimeout(ddgUrl, 5000);
+    if (r.ok) {
+      const data = (await r.json()) as any;
+      if (data?.AbstractText && data?.AbstractURL) {
+        pushUnique({
+          title: String(data.Heading || cleanQuery).trim(),
+          snippet: String(data.AbstractText).trim().slice(0, 280),
+          url: String(data.AbstractURL).trim(),
+          source: String(data.AbstractSource || "DuckDuckGo").trim(),
+        });
+      }
+      const related = Array.isArray(data?.RelatedTopics) ? data.RelatedTopics : [];
+      for (const entry of related) {
+        if (results.length >= limit) break;
+        if (entry?.Text && entry?.FirstURL) {
+          pushUnique({
+            title: String(entry.Text).split(" - ")[0].trim().slice(0, 100),
+            snippet: String(entry.Text).trim().slice(0, 240),
+            url: String(entry.FirstURL).trim(),
+            source: "DuckDuckGo",
+          });
+        }
+      }
+    }
+  } catch {
+    // continue to Wikipedia fallback
+  }
+
+  // 2. Wikipedia OpenSearch (English)
+  if (results.length < limit) {
+    try {
+      const wikiUrl = `https://en.wikipedia.org/w/api.php?action=opensearch&search=${encodeURIComponent(cleanQuery)}&limit=${limit}&namespace=0&format=json`;
+      const r = await fetchWithTimeout(wikiUrl, 5000);
+      if (r.ok) {
+        const data = (await r.json()) as any;
+        const titles = Array.isArray(data?.[1]) ? data[1] : [];
+        const snippets = Array.isArray(data?.[2]) ? data[2] : [];
+        const urls = Array.isArray(data?.[3]) ? data[3] : [];
+        for (let i = 0; i < titles.length && results.length < limit; i++) {
+          pushUnique({
+            title: String(titles[i] || "").trim(),
+            snippet: String(snippets[i] || "").trim().slice(0, 240),
+            url: String(urls[i] || "").trim(),
+            source: "Wikipedia",
+          });
+        }
+      }
+    } catch {
+      // ignore timeout
+    }
+  }
+
+  return results.slice(0, limit);
+}
+
+app.post("/api/search", async (req: Request, res: Response) => {
+  try {
+    const query = String(req.body?.query || "").trim();
+    const limit = Math.min(10, Math.max(1, Number(req.body?.limit || 6)));
+    if (!query) {
+      res.status(400).json({ error: "query is required." });
+      return;
+    }
+    const results = await performWebSearch(query, limit);
+    addLog("system", `Web search query="${query.slice(0, 60)}" results=${results.length}`, "info");
+    res.json({
+      ok: true,
+      query,
+      results,
+      count: results.length,
+      verified: results.length > 0,
+    });
+  } catch (err: any) {
+    res.status(502).json({ ok: false, error: err?.message || "Web search failed." });
+  }
+});
+
+// SSRF-safe Website Analysis endpoint
+function isDisallowedHost(hostname: string): boolean {
+  const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!h || h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local")) return true;
+  if (h === "::1" || h === "0.0.0.0" || h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe80")) return true;
+  const ipv4Match = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4Match) {
+    const a = Number(ipv4Match[1]);
+    const b = Number(ipv4Match[2]);
+    if (a === 10 || a === 127 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+  }
+  return false;
+}
+
+function stripHtmlToText(html: string): { title: string; text: string } {
+  const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const title = decodeXml((titleMatch?.[1] || "").replace(/\s+/g, " ").trim()).slice(0, 140);
+  const text = decodeXml(
+    html
+      .replace(/<script[\s\S]*?<\/script>/gi, " ")
+      .replace(/<style[\s\S]*?<\/style>/gi, " ")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+  ).slice(0, 8000);
+  return { title, text };
+}
+
+app.post("/api/web/fetch-analyze", async (req: Request, res: Response) => {
+  try {
+    const rawUrl = String(req.body?.url || "").trim();
+    const language = String(req.body?.language || "rn").trim().toLowerCase();
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      res.status(400).json({ ok: false, error: "Invalid URL format." });
+      return;
+    }
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      res.status(400).json({ ok: false, error: "Only http:// and https:// URLs are supported." });
+      return;
+    }
+    if (isDisallowedHost(parsed.hostname)) {
+      res.status(403).json({ ok: false, error: "Private or local network URLs are blocked for security." });
+      return;
+    }
+    const resp = await fetchWithTimeout(parsed.toString(), 8000);
+    if (!resp.ok) {
+      res.status(502).json({ ok: false, error: `Website returned HTTP ${resp.status}.` });
+      return;
+    }
+    const html = await resp.text();
+    const { title, text } = stripHtmlToText(html);
+    if (!text) {
+      res.status(422).json({ ok: false, error: "Could not extract readable text from this page." });
+      return;
+    }
+    const langName = resolveLanguageName(language, "Kirundi");
+    let summary = text.slice(0, 1200);
+    let verified = false;
+    if (GEMINI_API_KEY) {
+      const { data } = await callGeminiGenerateContent(resolveTextModel(undefined, false), {
+        contents: [
+          {
+            role: "user",
+            parts: [{ text: `Summarize this webpage clearly in ${langName} using short bullets, strictly grounded in the text below.\nTitle: ${title}\nURL: ${parsed.toString()}\nContent:\n${text}` }],
+          },
+        ],
+        generationConfig: { maxOutputTokens: 900, temperature: 0.25 },
+      });
+      const aiSummary = extractGeminiText(data).trim();
+      if (aiSummary.length >= 16) {
+        summary = aiSummary;
+        verified = true;
+      }
+    } else {
+      verified = text.length >= 40;
+    }
+    addLog("system", `Website analyzed: ${parsed.hostname} (verified=${verified})`, verified ? "ok" : "info");
+    res.json({ ok: true, url: parsed.toString(), title, summary, excerpt: text.slice(0, 400), verified });
+  } catch (err: any) {
+    res.status(502).json({ ok: false, error: err?.message || "Website analysis failed." });
+  }
+});
+
+// Persistent Background Job Queue: PostgreSQL (DATABASE_URL) -> local SQLite (node:sqlite) -> JSON fallback
+// Atomic claim locking prevents duplicate execution across restarts/workers.
+const jobStore = new PersistentJobStore(DATA_DIR);
+
+async function executeServerJob(jobId: string) {
+  const job = await jobStore.tryClaimJob(jobId);
+  if (!job) return;
+  job.steps.push(`Attempt ${job.attempts}: Claimed by ${jobStore.workerId}`);
+  await jobStore.saveJob(job);
+
+  try {
+    const langName = resolveLanguageName(job.language, "Kirundi");
+    let sources: WebSearchResult[] = [];
+    if (job.type === "web_research") {
+      job.steps.push("Executing public web research");
+      sources = await performWebSearch(job.prompt, 6);
+    }
+
+    if (!GEMINI_API_KEY) {
+      if (sources.length > 0) {
+        job.result = sources
+          .map((s, idx) => `${idx + 1}. ${s.title} (${s.source})\n   ${s.snippet}\n   ${s.url}`)
+          .join("\n\n");
+        job.sources = sources;
+        job.verified = true;
+        job.status = "completed";
+        job.steps.push("Verified web source results");
+      } else {
+        job.status = "failed";
+        job.error = "GEMINI_API_KEY is not configured on this server and no public web hits were found.";
+        job.steps.push("Failed: missing GEMINI_API_KEY");
+      }
+      job.lockedBy = "";
+      job.lockedAt = null;
+      job.finishedAt = new Date().toISOString();
+      await jobStore.saveJob(job);
+      return;
+    }
+
+    job.steps.push("Generating response with Gemini");
+    const sourceBlock = sources.length
+      ? `\n\nVerified Web Sources:\n${sources.map((s, i) => `[${i + 1}] ${s.title} (${s.source}) - ${s.url}\n${s.snippet}`).join("\n")}`
+      : "";
+
+    const promptText =
+      job.type === "document_report"
+        ? `Write a structured, concise, accurate report in ${langName} (sections: Summary, Key Points, Action Steps) for:\n${job.prompt}`
+        : job.type === "plan"
+        ? `Create a clear step-by-step execution plan with verification checkpoints in ${langName} for:\n${job.prompt}`
+        : `Answer this research request clearly in ${langName}, grounded strictly in verified sources when present. Never invent links or statistics.\nRequest: ${job.prompt}${sourceBlock}`;
+
+    const { data, modelUsed } = await callGeminiGenerateContent(resolveTextModel(undefined, true), {
+      contents: [{ role: "user", parts: [{ text: promptText }] }],
+      generationConfig: { maxOutputTokens: 1400, temperature: 0.25 },
+    });
+    const output = extractGeminiText(data).trim();
+    const verified = output.length >= 16;
+    job.sources = sources;
+    job.result = output;
+    job.verified = verified;
+    job.status = verified ? "completed" : "failed";
+    if (!verified) {
+      job.error = `Model (${modelUsed}) returned an empty or too-short response.`;
+      job.steps.push("Verification failed: empty/short output");
+    } else {
+      job.steps.push(`Verified output (${output.length} chars) & report ready`);
+    }
+    job.lockedBy = "";
+    job.lockedAt = null;
+    job.finishedAt = new Date().toISOString();
+    addLog("autonomous", `Job ${job.id} (${job.type}, attempt ${job.attempts}) -> ${job.status} verified=${verified}`, verified ? "ok" : "error");
+    await jobStore.saveJob(job);
+  } catch (err: any) {
+    const message = err?.message || "Background job failed.";
+    job.error = message;
+    job.verified = false;
+    job.lockedBy = "";
+    job.lockedAt = null;
+    job.steps.push(`Attempt ${job.attempts} error: ${message.slice(0, 120)}`);
+    if (job.attempts < job.maxAttempts) {
+      job.status = "queued";
+      job.steps.push("Retrying automatically...");
+      await jobStore.saveJob(job);
+      setTimeout(() => void executeServerJob(jobId), 2500).unref();
+      return;
+    }
+    job.status = "failed";
+    job.finishedAt = new Date().toISOString();
+    addLog("autonomous", `Job ${job.id} failed after ${job.attempts} attempts: ${message}`, "error");
+    await jobStore.saveJob(job);
+  }
+}
+
+app.post("/api/jobs", async (req: Request, res: Response) => {
+  try {
+    const prompt = String(req.body?.prompt || "").trim().slice(0, 6000);
+    const rawType = String(req.body?.type || "web_research").trim().toLowerCase();
+    const language = String(req.body?.language || "rn").trim().toLowerCase();
+    if (!prompt) {
+      res.status(400).json({ error: "prompt is required." });
+      return;
+    }
+    const type: ServerJobRecord["type"] =
+      rawType === "document_report" || rawType === "plan" ? rawType : "web_research";
+    const job = await jobStore.createJob({ type, prompt, language, maxAttempts: 2 });
+    const diag = await jobStore.getDiagnostics();
+    setImmediate(() => {
+      void executeServerJob(job.id);
+    });
+    res.status(202).json({
+      ok: true,
+      storageBackend: diag.storageBackend,
+      permanentPersistence: diag.permanentPersistence,
+      job,
+    });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "Could not enqueue job." });
+  }
+});
+
+app.get("/api/jobs", async (_req: Request, res: Response) => {
+  try {
+    const [jobs, diag] = await Promise.all([jobStore.listJobs(25), jobStore.getDiagnostics()]);
+    res.json({
+      ok: true,
+      storageBackend: diag.storageBackend,
+      permanentPersistence: diag.permanentPersistence,
+      persistenceNote: diag.note,
+      totalJobs: diag.totalJobs,
+      queuedCount: diag.queuedCount,
+      runningCount: diag.runningCount,
+      failedCount: diag.failedCount,
+      jobs,
+    });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "Could not list jobs." });
+  }
+});
+
+app.get("/api/jobs/:id", async (req: Request, res: Response) => {
+  try {
+    const job = await jobStore.getJob(String(req.params.id || "").trim());
+    if (!job) {
+      res.status(404).json({ ok: false, error: "Job not found." });
+      return;
+    }
+    res.json({ ok: true, job });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "Could not fetch job." });
+  }
+});
+
+app.post("/api/jobs/:id/retry", async (req: Request, res: Response) => {
+  try {
+    const job = await jobStore.getJob(String(req.params.id || "").trim());
+    if (!job) {
+      res.status(404).json({ ok: false, error: "Job not found." });
+      return;
+    }
+    if (job.status === "running") {
+      res.status(409).json({ ok: false, error: "Job is already running." });
+      return;
+    }
+    job.status = "queued";
+    job.error = "";
+    job.lockedBy = "";
+    job.lockedAt = null;
+    job.maxAttempts = Math.max(job.maxAttempts, job.attempts + 1);
+    job.steps.push("Manual retry requested");
+    await jobStore.saveJob(job);
+    setImmediate(() => void executeServerJob(job.id));
+    res.status(202).json({ ok: true, job });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "Could not retry job." });
   }
 });
 
@@ -2070,7 +2654,7 @@ Instruction: ${goal}`;
 });
 
 // Truthful Multi-Platform Social Publishing Orchestrator (never fabricates unconfirmed posts!)
-app.post("/api/social/publish", async (req: Request, res: Response) => {
+app.post("/api/social/publish", requireAdminAuth, async (req: Request, res: Response) => {
   try {
     const {
       message = "",
@@ -2558,14 +3142,27 @@ server.on("error", (err: NodeJS.ErrnoException) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`Dolphin AI backend listening on http://${HOST}:${PORT} (autonomous=${state.autonomousMode})`);
-  addLog("system", `Dolphin AI backend booted on ${HOST}:${PORT} (Autonomous=${state.autonomousMode})`, "info");
+  console.log(`DOLPHIN AI 10 (ROG) backend listening on http://${HOST}:${PORT} (autonomous=${state.autonomousMode})`);
+  addLog("system", `DOLPHIN AI 10 (ROG) backend booted on ${HOST}:${PORT} (Autonomous=${state.autonomousMode})`, "info");
+  void jobStore
+    .init()
+    .then((resumableIds) => {
+      return jobStore.getDiagnostics().then((diag) => {
+        console.log(`Job store ready: backend=${diag.storageBackend}, permanent=${diag.permanentPersistence}, recovered=${resumableIds.length}`);
+        for (const id of resumableIds) {
+          setImmediate(() => void executeServerJob(id));
+        }
+      });
+    })
+    .catch((err) => {
+      console.error("Failed initializing PersistentJobStore:", err);
+    });
 });
 
 function gracefulShutdown(signal: string) {
   console.log(`Received ${signal} — flushing state and closing server cleanly`);
   server.close(() => {
-    void flushStateToDisk().finally(() => process.exit(0));
+    void Promise.all([flushStateToDisk(), jobStore.close()]).finally(() => process.exit(0));
   });
   setTimeout(() => process.exit(0), 5_000).unref();
 }

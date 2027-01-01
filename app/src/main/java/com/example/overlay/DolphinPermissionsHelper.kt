@@ -202,6 +202,9 @@ object DolphinPermissionsHelper {
         targetPackage: String = "",
         openSocialTab: Boolean = false,
         openNotifSettings: Boolean = false,
+        notifId: String = "",
+        notifSender: String = "",
+        notifAppLabel: String = "",
     ) {
         if (!canDrawOverlays(context)) return
         val intent = Intent(context, DolphinOverlayService::class.java).apply {
@@ -213,6 +216,9 @@ object DolphinPermissionsHelper {
             putExtra(DolphinOverlayService.EXTRA_TARGET_PKG, targetPackage)
             putExtra(DolphinOverlayService.EXTRA_OPEN_SOCIAL_TAB, openSocialTab)
             putExtra(DolphinOverlayService.EXTRA_OPEN_NOTIF_SETTINGS, openNotifSettings)
+            putExtra(DolphinOverlayService.EXTRA_NOTIF_ID, notifId)
+            putExtra(DolphinOverlayService.EXTRA_NOTIF_SENDER, notifSender)
+            putExtra(DolphinOverlayService.EXTRA_NOTIF_APP_LABEL, notifAppLabel)
         }
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -318,6 +324,9 @@ object DolphinPermissionsHelper {
         targetPackage: String = "",
         openSocialTab: Boolean = false,
         openNotifSettings: Boolean = false,
+        notifId: String = "",
+        notifSender: String = "",
+        notifAppLabel: String = "",
     ) {
         startOverlay(
             context = context,
@@ -328,6 +337,9 @@ object DolphinPermissionsHelper {
             targetPackage = targetPackage,
             openSocialTab = openSocialTab,
             openNotifSettings = openNotifSettings,
+            notifId = notifId,
+            notifSender = notifSender,
+            notifAppLabel = notifAppLabel,
         )
     }
 

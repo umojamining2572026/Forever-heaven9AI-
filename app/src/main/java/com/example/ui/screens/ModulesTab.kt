@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -32,14 +33,18 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -70,15 +75,133 @@ import com.example.ui.theme.Sapphire900
 fun ModulesTab(
     modulesState: UiState<List<CodeModule>>,
     onDeleteModule: (String) -> Unit,
+    onOpenDiagnostics: () -> Unit = {},
+    onOpenAiChat: () -> Unit = {},
 ) {
+    val context = LocalContext.current
     var searchQuery by remember { mutableStateOf("") }
     var expandedId by remember { mutableStateOf<String?>(null) }
+    var showApkGuide by remember { mutableStateOf(false) }
+    var copiedGradleCmd by remember { mutableStateOf(false) }
+
+    if (showApkGuide) {
+        val gradleCmd = "./gradlew :app:assembleDebug"
+        AlertDialog(
+            onDismissRequest = {
+                showApkGuide = false
+                copiedGradleCmd = false
+            },
+            title = { Text("Kubaka APK (DOLPHIN AI 10)") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "1. GitHub Actions: Push iyi repo kuri GitHub. Workflow '.github/workflows/build-apk.yml' izobaka artifact 'DOLPHIN-AI-10-ROG-APK'.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(
+                        text = "2. Kuri computer (Android SDK):",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = Obsidian800,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = gradleCmd,
+                            fontFamily = JetBrainsMonoFontFamily,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Cyan400,
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("Gradle APK command", gradleCmd))
+                            copiedGradleCmd = true
+                        },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("copy_gradle_apk_cmd"),
+                    ) {
+                        Icon(
+                            imageVector = if (copiedGradleCmd) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.size(6.dp))
+                        Text(if (copiedGradleCmd) "Yakopiwe!" else "Kopiya command")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showApkGuide = false
+                    copiedGradleCmd = false
+                }) {
+                    Text("Funga")
+                }
+            },
+        )
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(Obsidian950)
     ) {
+        // ROG Developer Studio Header (matches PDF Reference Page 4)
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = Obsidian850,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, top = 12.dp)
+                .border(1.dp, Cyan400.copy(alpha = 0.55f), RoundedCornerShape(14.dp)),
+        ) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Rounded.Code, contentDescription = null, tint = Cyan400, modifier = Modifier.size(22.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Developer Studio · ROG", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onBackground)
+                        Text("Build Android • Code Modules • Logs & APK CI", style = MaterialTheme.typography.labelSmall, color = Cyan400)
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val devActions = listOf(
+                        Triple("Code Modules", "dev_chip_modules") { searchQuery = "" },
+                        Triple("Fix Errors", "dev_chip_fix_errors") { onOpenAiChat() },
+                        Triple("Build APK (GitHub)", "dev_chip_build_apk") { showApkGuide = true },
+                        Triple("View Logs", "dev_chip_view_logs") { onOpenDiagnostics() },
+                    )
+                    devActions.forEach { (chipLabel, tag, onAction) ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Sapphire900,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .heightIn(min = 48.dp)
+                                .border(1.dp, Sapphire400.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onAction() }
+                                .testTag(tag),
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
+                                Text(
+                                    text = chipLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         OutlinedTextField(
             value = searchQuery,
             onValueChange = { searchQuery = it },

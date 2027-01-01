@@ -68,7 +68,7 @@ object AppCommandLauncher {
         for (ri in resolved) {
             val pkg = ri.activityInfo?.packageName ?: continue
             if (pkg == ownPkg || byPackage.containsKey(pkg)) continue
-            val label = ri.loadLabel(pm)?.toString()?.trim().orEmpty().ifBlank { pkg }
+            val label = ri.loadLabel(pm).toString().trim().ifBlank { pkg }
             byPackage[pkg] = InstalledAppInfo(label = label, packageName = pkg)
         }
         return byPackage.values.sortedBy { it.label.lowercase(Locale.ROOT) }
@@ -330,6 +330,12 @@ object AppCommandLauncher {
             "start "
         )
         val low = rawText.trim().lowercase(Locale.ROOT)
+        // Never treat messaging/reply instructions ("mubwire...", "tell him...", etc.) as an app name!
+        val isReplyOrSentence = listOf(
+            "mubwire", "umubwire", "musubize", "umwishure", "mwishure", "mvugire",
+            "ngo ", "andikira", "tell him", "tell her", "dis-lui", "dis lui", "mwambie", "mjibu",
+        ).any { low.contains(it) }
+        if (isReplyOrSentence) return null
         for (prefix in prefixes) {
             if (low.startsWith(prefix)) {
                 val remainder = rawText.trim().substring(prefix.length).trim()
@@ -338,7 +344,7 @@ object AppCommandLauncher {
                     .removeSuffix("!")
                     .removeSuffix("?")
                     .trim()
-                if (cleaned.isNotBlank()) return cleaned
+                if (cleaned.isNotBlank() && cleaned.split(Regex("""\s+""")).size <= 4) return cleaned
             }
         }
         return null

@@ -1209,4 +1209,85 @@ class DolphinCoreUpgradeTest {
         assertFalse(ctrl.wantsScreenToggleFollowThrough("Fungura itara"))
         assertFalse(ctrl.wantsScreenToggleFollowThrough("Shiraho alarme 06:30"))
     }
+
+    @Test
+    fun `auto reply trimmer removes duplicate repeated sentences`() {
+        val dup = "Amahoro! Amahoro! Ndi neza, urakoze. Ndi neza, urakoze."
+        val cleaned = com.example.overlay.DolphinNotificationListener.trimToConciseHumanReply(dup, maxWords = 24)
+        assertEquals("Amahoro! Ndi neza, urakoze.", cleaned)
+    }
+
+    @Test
+    fun `notification store preserves replied state on duplicate reposts and blocks duplicate outgoing reply`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        com.example.overlay.DolphinNotificationStore.clearAll(context)
+        val first = com.example.overlay.CapturedNotification(
+            id = "wa_dup_1",
+            packageName = "com.whatsapp",
+            appLabel = "WhatsApp",
+            appKey = "whatsapp",
+            senderTitle = "Jean",
+            messageText = "Mwaramutse",
+            timestampMs = System.currentTimeMillis(),
+            needsReply = true,
+            isCommitmentOrReminder = false,
+        )
+        com.example.overlay.DolphinNotificationStore.record(context, first)
+        com.example.overlay.DolphinNotificationStore.recordReplySent(
+            context = context,
+            id = "wa_dup_1",
+            replyText = "Mwaramutse! Ndi neza, urakoze.",
+            autoReplied = true,
+        )
+        // Re-post of the exact same notification with wasAutoReplied = false must NOT wipe replied state!
+        val repost = first.copy(id = "wa_dup_2", wasAutoReplied = false, handled = false)
+        com.example.overlay.DolphinNotificationStore.record(context, repost)
+
+        assertTrue(
+            com.example.overlay.DolphinNotificationStore.isSameIncomingAlreadyReplied("whatsapp", "Jean", "Mwaramutse")
+        )
+        assertTrue(
+            com.example.overlay.DolphinNotificationStore.wasSameReplyJustSent(
+                "whatsapp",
+                "Jean",
+                "Mwaramutse! Ndi neza, urakoze.",
+            )
+        )
+        assertFalse(
+            com.example.overlay.DolphinNotificationStore.tryBeginAutoReply("whatsapp", "Jean", "Mwaramutse")
+        )
+        com.example.overlay.DolphinNotificationStore.clearAll(context)
+    }
+
+    @Test
+    fun `floating follow-up reply parser handles kirundi english french and swahili`() {
+        assertEquals(
+            "ndaje vuba",
+            com.example.overlay.DolphinOverlayService.parseFollowUpReplyInstruction("mubwire ngo ndaje vuba"),
+        )
+        assertEquals(
+            "ndahuze gato",
+            com.example.overlay.DolphinOverlayService.parseFollowUpReplyInstruction("Umubwire ko ndahuze gato"),
+        )
+        assertEquals(
+            "I will call you soon",
+            com.example.overlay.DolphinOverlayService.parseFollowUpReplyInstruction("tell him I will call you soon"),
+        )
+        assertEquals(
+            "j'arrive bientôt",
+            com.example.overlay.DolphinOverlayService.parseFollowUpReplyInstruction("dis-lui que j'arrive bientôt"),
+        )
+        assertEquals(
+            "nitakupigia baadaye",
+            com.example.overlay.DolphinOverlayService.parseFollowUpReplyInstruction("mwambie nitakupigia baadaye"),
+        )
+        assertNull(com.example.overlay.DolphinOverlayService.parseFollowUpReplyInstruction("Amakuru y'uyu musi"))
+    }
+
+    @Test
+    fun `app command launcher never mistakes reply instructions for app names`() {
+        assertFalse(com.example.planner.AppCommandLauncher.looksLikePhoneCommand("mubwire ngo ndahari"))
+        assertFalse(com.example.planner.AppCommandLauncher.looksLikePhoneCommand("fungura umubwire ngo ndaje"))
+        assertTrue(com.example.planner.AppCommandLauncher.looksLikePhoneCommand("fungura WhatsApp"))
+    }
 }

@@ -1,8 +1,8 @@
 <resources>
-    <string name="app_name">Dolphin AI</string>
-    <string name="app_tagline">Delphine\'s 24/7 Autonomous AI Assistant</string>
+    <string name="app_name">DOLPHIN AI 10</string>
+    <string name="app_tagline">ROG · Autonomous AI Assistant</string>
     <string name="pin_title">Enter Access PIN</string>
-    <string name="pin_subtitle">Enter your 8-digit PIN to unlock Dolphin AI</string>
+    <string name="pin_subtitle">Enter your 8-digit PIN to unlock DOLPHIN AI 10</string>
     <string name="pin_wrong">Incorrect PIN. Please try again.</string>
     <string name="pin_delete">Delete digit</string>
     <string name="pin_unlock">Unlock</string>
@@ -10,7 +10,7 @@
     <string name="tab_chats">Chats</string>
     <string name="tab_learn">AI Ivyigwa</string>
     <string name="tab_weather">Ikirere</string>
-    <string name="tab_console">Dolphin AI</string>
+    <string name="tab_console">DOLPHIN AI 10</string>
     <string name="tab_studio">Studio</string>
     <string name="tab_social">Social</string>
     <string name="tab_plan">Plan</string>
@@ -41,13 +41,13 @@
     <string name="add">Add</string>
     <string name="start_chat">Chat</string>
     <string name="save">Save</string>
-    <string name="empty_console_title">Dolphin AI Ready</string>
+    <string name="empty_console_title">DOLPHIN AI 10 · ROG Ready</string>
     <string name="empty_console_body">Issue any command in Kirundi, French, English, or Swahili. Offline prompts stay queued on this device and auto-run when internet returns.</string>
     <string name="empty_modules_title">No Dynamic Modules Yet</string>
-    <string name="empty_modules_body">Ask Dolphin AI to build or automate a feature and versioned source modules will appear here automatically.</string>
+    <string name="empty_modules_body">Ask DOLPHIN AI 10 to build or automate a feature and versioned source modules will appear here automatically.</string>
     <string name="empty_tasks_title">No Automated Tasks Yet</string>
     <string name="empty_tasks_body">Autonomous operations tracked by the agent appear here in real time with live status updates.</string>
     <string name="empty_contacts_title">No Saved Contacts Yet</string>
     <string name="empty_contacts_body">Save your own phone number and add teammate contacts locally to keep quick notes and chats offline.</string>
-    <string name="dolphin_accessibility_description">Lets Dolphin AI read visible screen text, tap controls, scroll, type, and navigate only when you ask. Never reads passwords or records silently.</string>
+    <string name="dolphin_accessibility_description">Lets DOLPHIN AI 10 read visible screen text, tap controls, scroll, type, and navigate only when you ask. Never reads passwords or records silently.</string>
 </resources>

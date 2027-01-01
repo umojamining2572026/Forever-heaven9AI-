@@ -44,16 +44,23 @@ class RenderBackendClient(
         val raw = (overrideUrl ?: activeBaseUrl()).trim().trimEnd('/')
         if (raw.isBlank()) {
             throw BackendNotConfiguredException(
-                "Render Backend URL nta yashizwemwo. Genda muri Settings → Render Backend URL ushiremwo link yawe (urugero: https://your-service.onrender.com)."
+                "Render Backend URL nta yashizwemwo. Genda muri Settings → Render Backend URL ushiremwo link yawe (https://forever-heaven9ai.onrender.com)."
             )
         }
         val uri = runCatching { URI(raw) }.getOrNull()
         if (uri == null || uri.scheme?.lowercase() != "https" || uri.host.isNullOrBlank()) {
             throw BackendNotConfiguredException(
-                "Render Backend URL itegerezwa gutangura na https:// (urugero: https://your-service.onrender.com)."
+                "Render Backend URL itegerezwa gutangura na https:// (urugero: https://forever-heaven9ai.onrender.com)."
             )
         }
         return raw
+    }
+
+    private fun applyAuthHeader(conn: HttpURLConnection) {
+        val token = settingsStore.current().renderApiToken.trim()
+        if (token.isNotBlank()) {
+            conn.setRequestProperty("Authorization", "Bearer $token")
+        }
     }
 
     suspend fun postJson(
@@ -74,6 +81,7 @@ class RenderBackendClient(
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
             setRequestProperty("Accept", "application/json")
             setRequestProperty("Connection", "keep-alive")
+            applyAuthHeader(this)
         }
 
         try {
@@ -119,6 +127,7 @@ class RenderBackendClient(
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
             setRequestProperty("Accept", "text/event-stream")
             setRequestProperty("Cache-Control", "no-cache")
+            applyAuthHeader(this)
         }
 
         try {
@@ -187,6 +196,7 @@ class RenderBackendClient(
             connectTimeout = DEFAULT_CONNECT_TIMEOUT_MS
             readTimeout = readTimeoutMs
             setRequestProperty("Accept", "application/json")
+            applyAuthHeader(this)
         }
 
         try {
@@ -216,6 +226,7 @@ class RenderBackendClient(
                     connectTimeout = 15_000
                     readTimeout = 15_000
                     setRequestProperty("Accept", "application/json, text/plain")
+                    applyAuthHeader(this)
                 }
                 try {
                     val code = conn.responseCode
