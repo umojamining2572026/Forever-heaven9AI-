@@ -255,6 +255,9 @@ fun MainWorkspaceScreen(
     val musicPlayerState by viewModel.musicPlayerState.collectAsStateWithLifecycle()
     val phoneSongs by viewModel.phoneSongs.collectAsStateWithLifecycle()
     val phoneSongsLoading by viewModel.phoneSongsLoading.collectAsStateWithLifecycle()
+    val activeAgentPlan by viewModel.activeAgentPlan.collectAsStateWithLifecycle()
+    val pendingTaskConfirmation by viewModel.pendingTaskConfirmation.collectAsStateWithLifecycle()
+    val pendingClarification by viewModel.pendingClarification.collectAsStateWithLifecycle()
 
     LaunchedEffect(bannerMessage) {
         val msg = bannerMessage ?: return@LaunchedEffect
@@ -289,7 +292,7 @@ fun MainWorkspaceScreen(
             }
             PhoneMenuDestination.VOICE_BUBBLE -> {
                 if (DolphinPermissionsHelper.canDrawOverlays(context)) {
-                    DolphinPermissionsHelper.startOverlay(context, expand = false)
+                    DolphinPermissionsHelper.openVoiceWindowInOverlay(context, listening = true)
                 }
                 runCatching {
                     context.startActivity(
@@ -557,16 +560,13 @@ fun MainWorkspaceScreen(
                             }
                             bottomSlot("Home", Icons.Rounded.Home, true, "studio_nav_home", Modifier.weight(1f)) {}
                             bottomSlot("History", Icons.Rounded.History, false, "studio_nav_history", Modifier.weight(1f)) {
-                                showHomeGrid = false
-                                activeTab = WorkspaceTab.PLAN
-                                planSubTab = 1
+                                showReports = true
                             }
                             // Reserve space for protruding centered ROG Crown Orb
                             Spacer(modifier = Modifier.width(74.dp))
                             bottomSlot("Notifications", Icons.Rounded.Notifications, false, "studio_nav_notifications", Modifier.weight(1f)) {
                                 showHomeGrid = false
-                                activeTab = WorkspaceTab.PLAN
-                                planSubTab = 1
+                                activeTab = WorkspaceTab.SOCIAL
                             }
                             bottomSlot("Account", Icons.Rounded.Person, false, "studio_nav_account", Modifier.weight(1f)) {
                                 showSettings = true
@@ -936,6 +936,15 @@ fun MainWorkspaceScreen(
                             onSaveImageToGallery = viewModel::saveGeneratedImageToGallery,
                             requestContactsEvent = requestContactsEvent,
                             onContactsPermissionResult = viewModel::onContactsPermissionResult,
+                            activeAgentPlan = activeAgentPlan,
+                            pendingConfirmation = pendingTaskConfirmation,
+                            pendingClarification = pendingClarification,
+                            renderBackendUrl = appSettings.renderBackendUrl,
+                            onCancelActiveTask = viewModel::stopAutonomousPhoneTask,
+                            onApproveConfirmation = { viewModel.respondToPendingConfirmation(true) },
+                            onDenyConfirmation = { viewModel.respondToPendingConfirmation(false) },
+                            onSubmitClarification = viewModel::submitClarificationReply,
+                            onDismissClarification = viewModel::dismissClarification,
                         )
 
                         WorkspaceTab.STUDIO -> Column(modifier = Modifier.fillMaxSize()) {
@@ -1086,6 +1095,9 @@ fun MainWorkspaceScreen(
                                     onDeleteTask = viewModel::deleteTask,
                                     onCreateTask = viewModel::createManualTask,
                                     onOpenReports = { showReports = true },
+                                    onLaunchMultiTask = viewModel::launchMultiTaskGoal,
+                                    onResumeAgentPlan = viewModel::resumeAgentPlan,
+                                    renderBackendUrl = appSettings.renderBackendUrl,
                                 )
                                 else -> ModulesTab(
                                     modulesState = modulesState,

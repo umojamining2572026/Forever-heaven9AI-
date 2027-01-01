@@ -285,6 +285,23 @@ object DolphinPermissionsHelper {
         }
     }
 
+    fun openVoiceWindowInOverlay(context: Context, listening: Boolean = false) {
+        if (!canDrawOverlays(context)) return
+        val intent = Intent(context, DolphinOverlayService::class.java).apply {
+            action = DolphinOverlayService.ACTION_OPEN_VOICE_WINDOW
+            putExtra(DolphinOverlayService.EXTRA_VOICE_LISTENING, listening)
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }.onFailure {
+            runCatching { context.startService(intent) }
+        }
+    }
+
     fun triggerWifiNewsNow(context: Context) {
         val intent = Intent(context, DolphinOverlayService::class.java).apply {
             action = DolphinOverlayService.ACTION_WIFI_NEWS_NOW

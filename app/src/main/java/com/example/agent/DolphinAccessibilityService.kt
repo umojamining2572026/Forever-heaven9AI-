@@ -5,14 +5,20 @@ import android.accessibilityservice.GestureDescription
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.TextUtils
+import android.view.Display
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import com.example.auth.AgentExecutionLogStore
+import com.example.auth.IntruderGuardStore
+import java.io.File
+import java.io.FileOutputStream
 import java.lang.ref.WeakReference
 import java.util.Locale
 
@@ -519,6 +525,111 @@ class DolphinAccessibilityService : AccessibilityService() {
 
         fun openQuickSettings(): Boolean = instanceRef?.get()?.performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS) == true
 
+        data class ScreenshotCaptureOutcome(
+            val succeeded: Boolean,
+            val filePath: String = "",
+            val message: String,
+        )
+
+        fun takeAuthorizedScreenshot(
+            context: Context,
+            taskId: String = "direct",
+            onResult: (ScreenshotCaptureOutcome) -> Unit,
+        ) {
+            if (IntruderGuardStore.isEmergencyStopActive(context)) {
+                val msg = "Emergency Stop irafunguye: gufata screenshot vyahagaritswe."
+                AgentExecutionLogStore.append(
+                    context, taskId, "Take Screenshot", "screen_control",
+                    "emergency_stop", "blocked", "blocked", msg,
+                )
+                onResult(ScreenshotCaptureOutcome(false, message = msg))
+                return
+            }
+            val service = instanceRef?.get()
+            if (service == null) {
+                val msg = "Dolphin Accessibility Service ntirafungurwa kugira ifate screenshot."
+                AgentExecutionLogStore.append(
+                    context, taskId, "Take Screenshot", "screen_control",
+                    "accessibility_disabled", "denied", "failed", msg,
+                )
+                onResult(ScreenshotCaptureOutcome(false, message = msg))
+                return
+            }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                val msg = "Screenshot yemewe na Android 11+ gusa."
+                onResult(ScreenshotCaptureOutcome(false, message = msg))
+                return
+            }
+            // Refuse silent capture if a password field is currently visible on screen
+            val snap = service.captureVisibleScreen()
+            val hasPassword = (snap?.editableHints.orEmpty() + snap?.visibleTexts.orEmpty()).any { line ->
+                line.contains("password", ignoreCase = true) ||
+                    line.contains("mot de passe", ignoreCase = true) ||
+                    line.contains("ijambo kabanga", ignoreCase = true)
+            }
+            if (hasPassword) {
+                val msg = "Umutekano: Screenshot yahagaritswe kuko hari ahantu handikwa password kuri ekrani."
+                AgentExecutionLogStore.append(
+                    context, taskId, "Take Screenshot", "screen_control",
+                    "password_guard", "blocked", "blocked", msg,
+                )
+                onResult(ScreenshotCaptureOutcome(false, message = msg))
+                return
+            }
+
+            runCatching {
+                service.takeScreenshot(
+                    Display.DEFAULT_DISPLAY,
+                    context.mainExecutor,
+                    object : AccessibilityService.TakeScreenshotCallback {
+                        override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
+                            val hwBuffer = screenshot.hardwareBuffer
+                            try {
+                                val wrapped = Bitmap.wrapHardwareBuffer(hwBuffer, screenshot.colorSpace)
+                                val soft = wrapped?.copy(Bitmap.Config.ARGB_8888, false)
+                                wrapped?.recycle()
+                                if (soft == null) {
+                                    onResult(ScreenshotCaptureOutcome(false, message = "Ntivyashoboye gutunganya ifoto ya ekrani."))
+                                    return
+                                }
+                                val dir = File(context.filesDir, "agent_screenshots").apply { mkdirs() }
+                                val outFile = File(dir, "screen_${System.currentTimeMillis()}.png")
+                                FileOutputStream(outFile).use { fos ->
+                                    soft.compress(Bitmap.CompressFormat.PNG, 95, fos)
+                                }
+                                soft.recycle()
+                                AgentExecutionLogStore.append(
+                                    context, taskId, "Take Screenshot", "screen_control",
+                                    "accessibility_granted", "authorized", "completed",
+                                    "Saved authorized screenshot ${outFile.name}",
+                                )
+                                onResult(
+                                    ScreenshotCaptureOutcome(
+                                        succeeded = true,
+                                        filePath = outFile.absolutePath,
+                                        message = "Ifoto ya ekrani yafashwe kandi ibikwa mu mutekano (${outFile.name}).",
+                                    )
+                                )
+                            } finally {
+                                hwBuffer.close()
+                            }
+                        }
+
+                        override fun onFailure(errorCode: Int) {
+                            val msg = "Ntivyashoboye gufata ifoto ya ekrani (code $errorCode)."
+                            AgentExecutionLogStore.append(
+                                context, taskId, "Take Screenshot", "screen_control",
+                                "accessibility_granted", "authorized", "failed", msg,
+                            )
+                            onResult(ScreenshotCaptureOutcome(false, message = msg))
+                        }
+                    },
+                )
+            }.onFailure { err ->
+                onResult(ScreenshotCaptureOutcome(false, message = err.localizedMessage ?: "Screenshot failed."))
+            }
+        }
+
         /**
          * Detects explicit Dolphin Eyes / Hands natural-language commands in Kirundi, English, French, or Swahili.
          */
@@ -530,6 +641,7 @@ class DolphinAccessibilityService : AccessibilityService() {
 
         sealed class EyesHandsCommand {
             data object ReadScreen : EyesHandsCommand()
+            data object TakeScreenshot : EyesHandsCommand()
             data object Back : EyesHandsCommand()
             data object Home : EyesHandsCommand()
             data object Recents : EyesHandsCommand()
@@ -544,6 +656,10 @@ class DolphinAccessibilityService : AccessibilityService() {
             if (text.isBlank()) return null
             val low = text.lowercase(Locale.ROOT)
             return when {
+                listOf(
+                    "take screenshot", "take a screenshot", "capture screen", "screenshot",
+                    "fata ifoto ya ekrani", "fata screenshot", "capture d'écran", "capture écran", "piga skrini",
+                ).any { low.contains(it) } -> EyesHandsCommand.TakeScreenshot
                 listOf(
                     "soma ekrani", "raba ekrani", "ibiri kuri ekrani", "iri kuri ekrani", "uri kubona iki",
                     "urabona iki", "soma iyi page", "raba iyi page", "soma hano", "ibiri hano", "sobanura ibiri kuri",

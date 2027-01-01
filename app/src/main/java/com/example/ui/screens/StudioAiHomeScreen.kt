@@ -30,7 +30,6 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Bedtime
@@ -45,7 +44,6 @@ import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.LocationOn
-import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MusicNote
@@ -233,7 +231,7 @@ fun StudioAiHomeScreen(
             // Row 2
             RogTile("video_studio", PhoneMenuDestination.VIDEO_STUDIO, "Video Studio", "Gukora Ama video", Icons.Rounded.PlayArrow),
             RogTile("pdf_docs", PhoneMenuDestination.PDF_TOOLS, "PDF & Documents", "Soma no Kora PDF", Icons.Rounded.GridView, isPdfBadge = true),
-            RogTile("internet", PhoneMenuDestination.AUTOMATE, "Internet Search", "Gushakisha amakuru", Icons.Rounded.Language),
+            RogTile("internet", PhoneMenuDestination.AUTOMATE, "Internet Search", "Search & Automate", Icons.Rounded.Language),
             // Row 3
             RogTile("dev_studio", PhoneMenuDestination.MODULES, "Developer Studio", "Kwandika Code", Icons.Rounded.Code),
             RogTile("social", PhoneMenuDestination.SOCIAL, "Social Media", "Gukoresha Imbuga", Icons.Rounded.Groups),
@@ -245,20 +243,17 @@ fun StudioAiHomeScreen(
         )
     }
 
-    // All 17 preserved existing programs inside the More Tools sheet so the Home screen matches the photo 100%!
+    // Distinct extra programs not already on the 4x3 Home grid (zero duplicates)
     val extraTiles = remember {
         listOf(
             RogTile("weather_stone", PhoneMenuDestination.WEATHER_STONE, "Ikirere & Amabuye", "Imvura & AI Scan", Icons.Rounded.Cloud),
             RogTile("overlay_chat", PhoneMenuDestination.OVERLAY_CHAT, "Akadirisha", "Floating chat", Icons.Rounded.PictureInPictureAlt),
             RogTile("music", PhoneMenuDestination.MUSIC, "Indirimbo", "Music player", Icons.Rounded.MusicNote),
             RogTile("recorder", PhoneMenuDestination.RECORDER, "Recorder", "Fata amajwi", Icons.Rounded.GraphicEq),
-            RogTile("photo_search", PhoneMenuDestination.PHOTO_SEARCH, "Rondera Ifoto", "Social lookup", Icons.Rounded.Image),
             RogTile("planner", PhoneMenuDestination.PLANNER, "Ejo Planner", "Tegura umusi", Icons.Rounded.Bedtime),
             RogTile("business", PhoneMenuDestination.BUSINESS, "Business Hub", "Ubucuruzi & stock", Icons.Rounded.Storefront),
             RogTile("memory", PhoneMenuDestination.MEMORY, "Memory", "Ibuka vyose", Icons.Rounded.Psychology),
-            RogTile("automate", PhoneMenuDestination.AUTOMATE, "Automate", "Docs & Rules", Icons.Rounded.AutoFixHigh),
             RogTile("diagnostics", PhoneMenuDestination.DIAGNOSTICS, "Diagnostics", "Status & health", Icons.Rounded.VerifiedUser),
-            RogTile("security", PhoneMenuDestination.SECURITY, "Security", "PIN & Camera", Icons.Rounded.Lock),
             RogTile("ai_brain", PhoneMenuDestination.AI_BRAIN, "AI Brain", "Ubwenge & Models", Icons.Rounded.Psychology),
             RogTile("speed", PhoneMenuDestination.SPEED_CENTER, "Speed Center", "Umuvuduko", Icons.Rounded.Speed),
             RogTile("knowledge", PhoneMenuDestination.KNOWLEDGE, "Knowledge", "Isomero", Icons.Rounded.Code),

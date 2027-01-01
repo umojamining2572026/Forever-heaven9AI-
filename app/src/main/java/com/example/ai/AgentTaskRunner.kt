@@ -72,6 +72,55 @@ data class AgentTaskStep(
     }
 }
 
+enum class AgentExecutionPhase(val wireValue: String, val displayLabel: String) {
+    WAITING("waiting", "Waiting"),
+    PLANNING("planning", "Planning"),
+    EXECUTING("executing", "Executing"),
+    VERIFYING("verifying", "Verifying"),
+    COMPLETED("completed", "Completed"),
+    FAILED("failed", "Failed"),
+    CANCELLED("cancelled", "Cancelled");
+
+    val isActive: Boolean
+        get() = this == WAITING || this == PLANNING || this == EXECUTING || this == VERIFYING
+
+    companion object {
+        fun fromWire(raw: String?, fallbackStatus: AgentTaskStatus): AgentExecutionPhase =
+            when (raw?.trim()?.lowercase(Locale.ROOT)) {
+                "waiting" -> WAITING
+                "planning" -> PLANNING
+                "executing" -> EXECUTING
+                "verifying" -> VERIFYING
+                "completed" -> COMPLETED
+                "failed" -> FAILED
+                "cancelled", "canceled" -> CANCELLED
+                else -> when (fallbackStatus) {
+                    AgentTaskStatus.PENDING, AgentTaskStatus.PAUSED, AgentTaskStatus.REQUIRES_AUTHORIZATION -> WAITING
+                    AgentTaskStatus.IN_PROGRESS -> EXECUTING
+                    AgentTaskStatus.COMPLETED -> COMPLETED
+                    AgentTaskStatus.FAILED -> FAILED
+                    AgentTaskStatus.CANCELLED -> CANCELLED
+                }
+            }
+    }
+}
+
+enum class AgentTaskPriority(val weight: Int, val label: String) {
+    URGENT(3, "Urgent"),
+    HIGH(2, "High"),
+    NORMAL(1, "Normal"),
+    LOW(0, "Low");
+
+    companion object {
+        fun fromWire(raw: String?): AgentTaskPriority = when (raw?.trim()?.lowercase(Locale.ROOT)) {
+            "urgent" -> URGENT
+            "high" -> HIGH
+            "low" -> LOW
+            else -> NORMAL
+        }
+    }
+}
+
 data class AgentTaskPlan(
     val id: String = "plan_${UUID.randomUUID().toString().take(10)}",
     val taskNumber: Int = 0,
@@ -83,6 +132,13 @@ data class AgentTaskPlan(
     val executionTimeMs: Long = 0L,
     val createdAtMs: Long = System.currentTimeMillis(),
     val updatedAtMs: Long = System.currentTimeMillis(),
+    val phase: AgentExecutionPhase = AgentExecutionPhase.fromWire(null, overallStatus),
+    val priority: AgentTaskPriority = AgentTaskPriority.NORMAL,
+    val phaseDetail: String = "",
+    val dedupKey: String = "",
+    val checkpointIndex: Int = 0,
+    val attempts: Int = 0,
+    val scheduledForMs: Long = 0L,
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
@@ -94,6 +150,13 @@ data class AgentTaskPlan(
         put("executionTimeMs", executionTimeMs)
         put("createdAtMs", createdAtMs)
         put("updatedAtMs", updatedAtMs)
+        put("phase", phase.wireValue)
+        put("priority", priority.name)
+        put("phaseDetail", phaseDetail)
+        put("dedupKey", dedupKey)
+        put("checkpointIndex", checkpointIndex)
+        put("attempts", attempts)
+        put("scheduledForMs", scheduledForMs)
         put("steps", JSONArray().apply { steps.forEach { put(it.toJson()) } })
     }
 
@@ -107,17 +170,26 @@ data class AgentTaskPlan(
             } else {
                 emptyList()
             }
+            val status = AgentTaskStatus.fromWire(obj.optString("overallStatus"))
+            val phase = AgentExecutionPhase.fromWire(obj.optString("phase").takeIf { it.isNotBlank() }, status)
             return AgentTaskPlan(
                 id = obj.optString("id").ifBlank { "plan_${UUID.randomUUID().toString().take(10)}" },
                 taskNumber = obj.optInt("taskNumber", 0),
                 goal = obj.optString("goal").trim(),
                 language = obj.optString("language", "auto"),
-                overallStatus = AgentTaskStatus.fromWire(obj.optString("overallStatus")),
+                overallStatus = status,
                 steps = parsedSteps,
                 plannerSource = obj.optString("plannerSource", "local"),
                 executionTimeMs = obj.optLong("executionTimeMs", 0L).coerceAtLeast(0L),
                 createdAtMs = obj.optLong("createdAtMs", System.currentTimeMillis()),
                 updatedAtMs = obj.optLong("updatedAtMs", System.currentTimeMillis()),
+                phase = phase,
+                priority = AgentTaskPriority.fromWire(obj.optString("priority")),
+                phaseDetail = obj.optString("phaseDetail"),
+                dedupKey = obj.optString("dedupKey"),
+                checkpointIndex = obj.optInt("checkpointIndex", 0).coerceAtLeast(0),
+                attempts = obj.optInt("attempts", 0).coerceAtLeast(0),
+                scheduledForMs = obj.optLong("scheduledForMs", 0L).coerceAtLeast(0L),
             )
         }
     }

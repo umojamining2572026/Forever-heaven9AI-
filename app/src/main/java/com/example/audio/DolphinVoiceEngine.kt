@@ -200,9 +200,11 @@ class DolphinVoiceEngine(
                 val useExplicitLang = cleanOverride.isNotBlank() && !cleanOverride.equals("auto", ignoreCase = true)
                 val langKey = preferredLanguage.lowercase(Locale.ROOT).trim()
                 val looksEnglish = !useExplicitLang && (langKey.startsWith("en") || isMostlyEnglish(cleaned))
+                val looksFrench = !useExplicitLang && !looksEnglish && (langKey.startsWith("fr") || isMostlyFrench(cleaned))
                 val effectiveLang = when {
                     useExplicitLang -> cleanOverride
                     looksEnglish -> "en-US"
+                    looksFrench -> "fr-FR"
                     else -> langKey
                 }
                 val genderMode = voiceGenderPref.lowercase(Locale.ROOT).trim().ifBlank { "auto" }
@@ -542,12 +544,41 @@ class DolphinVoiceEngine(
             "english", "clearly", "slowly",
         )
 
+        private val FRENCH_STOPWORDS = setOf(
+            "bonjour", "bonsoir", "salut", "merci", "oui", "non", "avec", "pour",
+            "dans", "sur", "est", "sont", "cette", "cet", "c'est", "vous", "nous",
+            "votre", "notre", "comment", "pourquoi", "quand", "aujourd'hui", "demain",
+            "maintenant", "téléphone", "message", "rapide", "travail", "parler",
+        )
+
+        private val VOICE_CANCEL_EXACT = setOf(
+            "stop", "cancel", "abort", "stop task", "cancel task", "stop everything",
+            "hagarika", "reka", "rekura", "bihagarike", "hagarika vyose",
+            "arrête", "arrete", "arrêter", "arreter", "annuler", "annule", "stoppe",
+        )
+
         fun isMostlyEnglish(text: String): Boolean {
             val words = Regex("[a-zA-Z]+").findAll(text.lowercase(Locale.ROOT)).map { it.value }.toList()
             if (words.isEmpty()) return false
             val matches = words.count { it in ENGLISH_STOPWORDS }
             val distinctMatches = words.filter { it in ENGLISH_STOPWORDS }.toSet().size
             return (distinctMatches >= 2) || (words.size <= 6 && matches >= 1 && matches.toFloat() / words.size >= 0.25f)
+        }
+
+        fun isMostlyFrench(text: String): Boolean {
+            val words = Regex("[\\p{L}']+").findAll(text.lowercase(Locale.ROOT)).map { it.value }.toList()
+            if (words.isEmpty()) return false
+            val matches = words.count { it in FRENCH_STOPWORDS }
+            val distinctMatches = words.filter { it in FRENCH_STOPWORDS }.toSet().size
+            return (distinctMatches >= 2) || (words.size <= 6 && matches >= 1 && matches.toFloat() / words.size >= 0.25f)
+        }
+
+        fun isVoiceCancellationCommand(text: String): Boolean {
+            val clean = text.trim().lowercase(Locale.ROOT).trimEnd('.', '!', '?')
+            if (clean.isBlank()) return false
+            if (clean in VOICE_CANCEL_EXACT) return true
+            return listOf("stop ", "cancel ", "hagarika ", "arrête ", "arrete ", "annule ", "annuler ")
+                .any { clean.startsWith(it) && clean.length <= 36 }
         }
 
         fun cleanTextForSpeech(raw: String): String {

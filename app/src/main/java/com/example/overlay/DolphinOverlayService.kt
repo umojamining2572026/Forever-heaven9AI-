@@ -104,6 +104,7 @@ class DolphinOverlayService : Service() {
     private var callMapWindow: DolphinCallMapWindow? = null
     private var trailMapWindow: DolphinFloatingTrailMapWindow? = null
     private var youtubeWindow: DolphinFloatingYouTubeWindow? = null
+    private var voiceWindow: DolphinFloatingVoiceWindow? = null
 
     private data class MiniCardAction(
         val label: String,
@@ -280,23 +281,25 @@ class DolphinOverlayService : Service() {
                 }
                 if (Settings.canDrawOverlays(this)) {
                     ensureBubbles()
+                    if (voiceWindow?.isShowing == true || listening) {
+                        openOrUpdateVoiceWindow(
+                            listening = listening,
+                            statusText = if (listening) "Listening (En / Rn / Fr)..." else "Voice Agent Ready",
+                            transcript = transcript.ifBlank { null },
+                        )
+                    }
                 }
                 setVoiceBubbleListening(listening)
-                if (transcript.isNotBlank() && Settings.canDrawOverlays(this)) {
-                    lastMessageText = transcript
-                    if (listening) {
-                        lastActionUrl = ""
-                        lastActionLabel = ""
-                        lastActions = emptyList()
-                    }
-                    if (cardView == null) {
-                        showPopupCard()
-                    } else {
-                        messageTextView?.text = formatMiniCardText()
-                        if (listening) {
-                            refreshActionButtons()
-                        }
-                    }
+            }
+
+            ACTION_OPEN_VOICE_WINDOW -> {
+                if (Settings.canDrawOverlays(this)) {
+                    ensureBubbles()
+                    openOrUpdateVoiceWindow(
+                        listening = DolphinVoiceCommandActivity.isListeningNow,
+                        statusText = "Dolphin Voice · En / Rn / Fr",
+                        transcript = null,
+                    )
                 }
             }
 
@@ -307,15 +310,26 @@ class DolphinOverlayService : Service() {
                     ensureBubbles()
                 }
                 if (spoken.isNotBlank()) {
-                    // Understand EVERYTHING spoken — commands, screen reading, OR natural conversation —
-                    // show the reply in the mini window, remember context, and answer aloud.
-                    sendQuickReply(
-                        rawPrompt = spoken,
-                        speakResult = true,
-                        silentVoice = false,
-                        forceSpeak = true,
-                        showUserLine = true,
-                    )
+                    if (DolphinVoiceEngine.isVoiceCancellationCommand(spoken)) {
+                        cancelAllOngoingAgentWork(spoken)
+                    } else {
+                        if (Settings.canDrawOverlays(this)) {
+                            openOrUpdateVoiceWindow(
+                                listening = false,
+                                statusText = "Executing voice command...",
+                                transcript = "Wewe: $spoken",
+                            )
+                        }
+                        // Understand EVERYTHING spoken — commands, screen reading, OR natural conversation —
+                        // show the reply cleanly and answer aloud.
+                        sendQuickReply(
+                            rawPrompt = spoken,
+                            speakResult = true,
+                            silentVoice = false,
+                            forceSpeak = true,
+                            showUserLine = true,
+                        )
+                    }
                 }
             }
 
@@ -482,6 +496,8 @@ class DolphinOverlayService : Service() {
         callMapWindow = null
         trailMapWindow?.dismiss()
         youtubeWindow?.dismiss()
+        voiceWindow?.dismiss()
+        voiceWindow = null
         trailMapWindow = null
         DolphinNotificationStore.setOverlayRunning(false)
         if (!stoppedByUser && !IntruderGuardStore.isEmergencyStopActive(applicationContext)) {
@@ -1339,11 +1355,76 @@ class DolphinOverlayService : Service() {
         if (DolphinVoiceCommandActivity.isListeningNow) {
             DolphinVoiceCommandActivity.stopAndExecuteNow()
         } else {
+            if (Settings.canDrawOverlays(this)) {
+                openOrUpdateVoiceWindow(
+                    listening = false,
+                    statusText = "Voice Window · Tap Vuga",
+                    transcript = null,
+                )
+            }
             val voiceIntent = Intent(this@DolphinOverlayService, DolphinVoiceCommandActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
             }
             runCatching { startActivity(voiceIntent) }
         }
+    }
+
+    private fun openOrUpdateVoiceWindow(
+        listening: Boolean,
+        statusText: String? = null,
+        transcript: String? = null,
+    ) {
+        if (!Settings.canDrawOverlays(this)) return
+        val existing = voiceWindow ?: DolphinFloatingVoiceWindow(
+            context = this,
+            windowManager = windowManager,
+            onStartOrStopListening = { triggerOrStopVoiceCommand() },
+            onCancelTaskAndSpeech = { cancelAllOngoingAgentWork("Cancel button tapped") },
+            onMinimizeToBubble = { setVoiceBubbleListening(DolphinVoiceCommandActivity.isListeningNow) },
+            onCloseWindow = {
+                DolphinVoiceCommandActivity.stopAndExecuteNow()
+                voiceEngine?.stop()
+            },
+            onLanguageSelected = { code ->
+                settingsStore.update { it.copy(appLanguage = code) }
+            },
+        ).also { voiceWindow = it }
+
+        if (existing.isShowing) {
+            existing.updateState(listening, statusText, transcript)
+        } else {
+            existing.show(
+                initialLangCode = settingsStore.current().appLanguage,
+                listening = listening,
+                statusText = statusText ?: "Dolphin Voice · En / Rn / Fr",
+                transcript = transcript.orEmpty(),
+            )
+        }
+    }
+
+    private fun cancelAllOngoingAgentWork(triggerPhrase: String) {
+        autonomousLoopCancelRequested = true
+        voiceEngine?.stop()
+        if (DolphinVoiceCommandActivity.isListeningNow) {
+            DolphinVoiceCommandActivity.stopAndExecuteNow()
+        }
+        val cancelledCount = com.example.ai.AutonomousTaskManager.cancelAllActiveTasks(
+            context = applicationContext,
+            reason = "Voice interruption: $triggerPhrase",
+        )
+        val confirmMsg = if (cancelledCount > 0) {
+            "Ibikorwa ($cancelledCount) n'ijwi vyahagaritswe."
+        } else {
+            "Ijwi n'ibikorwa vyahagaritswe."
+        }
+        if (voiceWindow?.isShowing == true) {
+            voiceWindow?.updateState(
+                listening = false,
+                statusText = "Cancelled",
+                transcript = confirmMsg,
+            )
+        }
+        speakShort(confirmMsg, forceSpeak = true)
     }
 
     private fun loadBubblePosition(
@@ -2507,6 +2588,7 @@ class DolphinOverlayService : Service() {
         const val ACTION_HIDE_TRAIL_MAP = "com.example.overlay.HIDE_TRAIL_MAP"
         const val ACTION_SHOW_YOUTUBE_PLAYER = "com.example.overlay.SHOW_YOUTUBE_PLAYER"
         const val ACTION_HIDE_YOUTUBE_PLAYER = "com.example.overlay.HIDE_YOUTUBE_PLAYER"
+        const val ACTION_OPEN_VOICE_WINDOW = "com.example.overlay.OPEN_VOICE_WINDOW"
         const val ACTION_STOP = "com.example.overlay.STOP"
         const val EXTRA_MESSAGE = "extra_message"
         const val EXTRA_EXPAND = "extra_expand"

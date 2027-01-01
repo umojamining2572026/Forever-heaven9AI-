@@ -50,10 +50,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.ai.AgentExecutionPhase
 import com.example.ai.AgentTaskPlan
+import com.example.ai.AgentTaskPriority
 import com.example.ai.AgentTaskStatus
 import com.example.ui.theme.Amber400
 import com.example.ui.theme.Amber900
+import com.example.ui.theme.Cyan400
 import com.example.ui.theme.Emerald400
 import com.example.ui.theme.Emerald900
 import com.example.ui.theme.Obsidian850
@@ -156,33 +159,62 @@ fun AgentTaskPlanCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = bg,
-                    modifier = Modifier.border(1.dp, fg.copy(alpha = 0.4f), RoundedCornerShape(999.dp)),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = bg,
+                        modifier = Modifier.border(1.dp, fg.copy(alpha = 0.4f), RoundedCornerShape(999.dp)),
                     ) {
-                        Icon(
-                            imageVector = statusIcon,
-                            contentDescription = plan.overallStatus.displayLabel,
-                            tint = fg,
-                            modifier = Modifier.size(14.dp),
-                        )
-                        Text(
-                            text = plan.overallStatus.displayLabel.uppercase(),
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = fg,
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                imageVector = statusIcon,
+                                contentDescription = plan.phase.displayLabel,
+                                tint = fg,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = plan.phase.displayLabel.uppercase(),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = fg,
+                            )
+                        }
+                    }
+                    if (plan.priority != AgentTaskPriority.NORMAL) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Obsidian900,
+                            modifier = Modifier.border(1.dp, Cyan400.copy(alpha = 0.4f), RoundedCornerShape(999.dp)),
+                        ) {
+                            Text(
+                                text = plan.priority.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Cyan400,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
                     }
                 }
                 Text(
                     text = "$completedSteps/${plan.steps.size} · $durationLabel",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            if (plan.phaseDetail.isNotBlank() && plan.phaseDetail != plan.phase.displayLabel) {
+                Text(
+                    text = plan.phaseDetail,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Cyan400.copy(alpha = 0.9f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
 
@@ -215,6 +247,13 @@ fun AgentTaskPlanCard(
                     style = MaterialTheme.typography.labelSmall,
                     color = Rose400,
                 )
+                if (plan.attempts > 1) {
+                    Text(
+                        text = "Attempts: ${plan.attempts}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Cyan400,
+                    )
+                }
             }
 
             if (activeStep != null) {

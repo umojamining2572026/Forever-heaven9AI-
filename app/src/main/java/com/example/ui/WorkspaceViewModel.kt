@@ -9,15 +9,31 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.agent.DolphinAccessibilityService
+import com.example.ai.AgentClarifierAndLearner
+import com.example.ai.AgentExecutionPhase
+import com.example.ai.AgentTaskPlan
+import com.example.ai.AgentTaskPriority
+import com.example.ai.AgentTaskRunner
+import com.example.ai.AgentTaskStatus
+import com.example.ai.AgentTaskStep
+import com.example.ai.AgentToolId
+import com.example.ai.AgentToolRegistry
 import com.example.ai.AiImageGenerator
+import com.example.ai.AutonomousTaskManager
 import com.example.ai.ChatIntentDetector
+import com.example.ai.ClarificationPrompt
 import com.example.ai.ForeverHeavenAgent
 import com.example.ai.GeneratedImageAspect
 import com.example.ai.NewsAndMediaClient
+import com.example.ai.PendingConfirmationRequest
 import com.example.ai.PhoneAiAgentExecutor
 import com.example.ai.RenderBackendClient
 import com.example.ai.RichMediaPayload
 import com.example.ai.SimpleMathEvaluator
+import com.example.ai.StepExecutionOutcome
+import com.example.auth.AgentExecutionLogStore
+import com.example.auth.SafeFileValidator
 import com.example.data.AgentModelOption
 import com.example.data.AppSettings
 import com.example.data.AppSettingsStore
@@ -143,9 +159,200 @@ class WorkspaceViewModel(
     @Volatile
     private var autonomousStopRequested = false
 
+    val agentTaskPlans: StateFlow<List<AgentTaskPlan>> = AutonomousTaskManager.plans
+    val activeAgentPlan: StateFlow<AgentTaskPlan?> = AutonomousTaskManager.activePlan
+    val pendingTaskConfirmation: StateFlow<PendingConfirmationRequest?> = AutonomousTaskManager.pendingConfirmation
+
+    private val _pendingClarification = MutableStateFlow<ClarificationPrompt?>(null)
+    val pendingClarification: StateFlow<ClarificationPrompt?> = _pendingClarification.asStateFlow()
+    private var pendingClarificationAttachmentUri: Uri? = null
+    private var pendingConfirmedEmail: Triple<String, String, String>? = null
+    private var pendingConfirmedConversationId: String? = null
+
     fun stopAutonomousPhoneTask() {
         autonomousStopRequested = true
+        AutonomousTaskManager.cancelAllActiveTasks(appContext, reason = "Yahagaritswe na Stop")
+        AutonomousTaskManager.setLiveBannerPlan(null)
+        _agentThinking.value = false
         _bannerMessage.value = "Ndiriko ndahagarika igikorwa ca AI..."
+    }
+
+    fun dismissClarification() {
+        _pendingClarification.value = null
+        pendingClarificationAttachmentUri = null
+    }
+
+    fun submitClarificationReply(reply: String) {
+        val pending = _pendingClarification.value ?: return
+        val attachment = pendingClarificationAttachmentUri
+        _pendingClarification.value = null
+        pendingClarificationAttachmentUri = null
+        val combined = "${pending.originalPrompt}: ${reply.trim()}".trim()
+        dispatchAiPrompt(combined, attachment, bypassClarification = true)
+    }
+
+    fun respondToPendingConfirmation(approved: Boolean) {
+        val pending = AutonomousTaskManager.pendingConfirmation.value
+        val emailTriple = pendingConfirmedEmail
+        val convId = pendingConfirmedConversationId ?: _activeConversationId.value
+        AutonomousTaskManager.confirmPendingAuthorization(
+            context = appContext,
+            approved = approved,
+            stepExecutor = { _, _, toolId, _ ->
+                if (toolId == AgentToolId.EMAIL_OPERATIONS && emailTriple != null) {
+                    val (to, subject, body) = emailTriple
+                    pendingConfirmedEmail = null
+                    val res = AgentToolRegistry.openEmailComposerDraft(
+                        context = appContext,
+                        recipientEmail = to,
+                        subject = subject,
+                        body = body,
+                        taskId = pending?.planId ?: "email",
+                    )
+                    res.fold(
+                        onSuccess = { msg ->
+                            StepExecutionOutcome(succeeded = true, verified = true, summary = msg)
+                        },
+                        onFailure = { err ->
+                            StepExecutionOutcome(
+                                succeeded = false,
+                                verified = false,
+                                errorDetail = err.localizedMessage ?: "Failed to open email draft",
+                            )
+                        },
+                    )
+                } else {
+                    StepExecutionOutcome(succeeded = true, verified = true, summary = "Confirmed & completed")
+                }
+            },
+        )
+        if (!convId.isNullOrBlank()) {
+            viewModelScope.launch {
+                val reportMsg = if (approved) {
+                    if (emailTriple != null) {
+                        "Wemeje igikorwa (${pending?.toolId?.title ?: "Email"}). App ya Email yafunguwe kuri ${emailTriple.first} kugira urungike ubutumwa."
+                    } else {
+                        "Wemeje igikorwa: ${pending?.stepTitle.orEmpty()}."
+                    }
+                } else {
+                    pendingConfirmedEmail = null
+                    "Wanze ko igikorwa gikorwa: ${pending?.stepTitle.orEmpty()}. Nta butumwa bwasohotse."
+                }
+                repository.addAiMessage(
+                    conversationId = convId,
+                    role = "assistant",
+                    text = reportMsg,
+                    status = "delivered",
+                    model = "Dolphin Security Gate",
+                )
+            }
+        }
+    }
+
+    fun launchMultiTaskGoal(goal: String, priority: AgentTaskPriority = AgentTaskPriority.HIGH) {
+        val clean = goal.trim()
+        if (clean.isEmpty()) return
+        val onlineNow = isOnline.value
+        val result = AutonomousTaskManager.launchAutonomousExecution(
+            context = appContext,
+            goal = clean,
+            language = appSettings.value.appLanguage,
+            priority = priority,
+            backendClient = backendClient,
+            isOnline = onlineNow,
+            stepExecutor = { _, step, toolId, _ ->
+                executeModularStep(step.title, toolId, onlineNow)
+            },
+        )
+        result.onSuccess {
+            _bannerMessage.value = "Igikorwa '${clean.take(40)}' catanguye (${priority.label})."
+        }.onFailure { err ->
+            _bannerMessage.value = err.localizedMessage ?: "Iki gikorwa gisanzwe kiriko kirakorwa."
+        }
+    }
+
+    fun resumeAgentPlan(planId: String) {
+        val plan = AutonomousTaskManager.plans.value.firstOrNull { it.id == planId } ?: return
+        launchMultiTaskGoal(plan.goal, plan.priority)
+    }
+
+    private suspend fun executeModularStep(
+        stepTitle: String,
+        toolId: AgentToolId,
+        onlineNow: Boolean,
+    ): StepExecutionOutcome {
+        return when (toolId) {
+            AgentToolId.CALENDAR_REMINDER -> {
+                AgentToolRegistry.openCalendarEventDraft(appContext, stepTitle).fold(
+                    onSuccess = { StepExecutionOutcome(succeeded = true, verified = true, summary = it) },
+                    onFailure = { StepExecutionOutcome(succeeded = false, errorDetail = it.localizedMessage ?: "Calendar unavailable") },
+                )
+            }
+            AgentToolId.PHONE_FUNCTIONS, AgentToolId.APP_NAVIGATION, AgentToolId.PRODUCTIVITY_TOOLS -> {
+                val res = PhoneAiAgentExecutor.executePhoneGoal(
+                    context = appContext,
+                    rawPrompt = stepTitle,
+                    settingsStore = appSettingsStore,
+                    socialClient = socialClient,
+                    isOnline = onlineNow,
+                    language = appSettings.value.appLanguage,
+                )
+                StepExecutionOutcome(
+                    succeeded = res.plan.overallStatus == AgentTaskStatus.COMPLETED,
+                    verified = res.plan.overallStatus == AgentTaskStatus.COMPLETED,
+                    summary = res.replyText,
+                    errorDetail = if (res.plan.overallStatus == AgentTaskStatus.FAILED) res.replyText else "",
+                )
+            }
+            AgentToolId.SCREEN_CONTROL -> {
+                if (!DolphinAccessibilityService.isRunning()) {
+                    StepExecutionOutcome(succeeded = false, errorDetail = "Accessibility Service ntabwo ifunguye.")
+                } else {
+                    val res = PhoneAiAgentExecutor.executePhoneGoal(
+                        context = appContext,
+                        rawPrompt = stepTitle,
+                        settingsStore = appSettingsStore,
+                        socialClient = socialClient,
+                        isOnline = onlineNow,
+                        language = appSettings.value.appLanguage,
+                    )
+                    StepExecutionOutcome(
+                        succeeded = res.plan.overallStatus == AgentTaskStatus.COMPLETED,
+                        verified = res.plan.overallStatus == AgentTaskStatus.COMPLETED,
+                        summary = res.replyText,
+                    )
+                }
+            }
+            else -> {
+                val reply = buildSmartOfflineReply(stepTitle)
+                if (reply != null) {
+                    StepExecutionOutcome(succeeded = true, verified = true, summary = reply)
+                } else if (!onlineNow) {
+                    StepExecutionOutcome(
+                        succeeded = false,
+                        errorDetail = "Nta internet iriho kugira nkore '${stepTitle.take(40)}'.",
+                        recoverable = true,
+                    )
+                } else {
+                    val aiResp = agent.runAutonomousTurn(
+                        userId = LOCAL_USER_ID,
+                        history = emptyList(),
+                        prompt = stepTitle,
+                        modelOption = _selectedModel.value,
+                        preferredLanguage = appSettings.value.appLanguage,
+                        memoryContext = DolphinMemoryStore.buildContextPrompt(appContext, stepTitle),
+                        autoModelRouting = appSettings.value.autoModelRouting,
+                        streamingEnabled = false,
+                    )
+                    StepExecutionOutcome(
+                        succeeded = aiResp.text.isNotBlank(),
+                        verified = aiResp.text.isNotBlank(),
+                        summary = aiResp.text,
+                        recoverable = false,
+                    )
+                }
+            }
+        }
     }
 
     private var pendingContactAction: ParsedContactAction? = null
@@ -289,6 +496,11 @@ class WorkspaceViewModel(
             repository.ensureUserProfile()
         }
 
+        viewModelScope.launch(Dispatchers.IO) {
+            AutonomousTaskManager.refreshFromDisk(appContext)
+            SafeFileValidator.pruneOldUploads(appContext)
+        }
+
         if (PhoneMusicRepository.hasAudioPermission(appContext)) {
             refreshPhoneSongs()
         }
@@ -387,8 +599,28 @@ class WorkspaceViewModel(
     }
 
     fun sendAiPrompt(rawPrompt: String, attachmentUri: Uri? = null) {
+        dispatchAiPrompt(rawPrompt, attachmentUri, bypassClarification = false)
+    }
+
+    private fun dispatchAiPrompt(rawPrompt: String, attachmentUri: Uri?, bypassClarification: Boolean) {
         val text = rawPrompt.trim()
         if ((text.isEmpty() && attachmentUri == null) || _agentThinking.value) return
+
+        // Always learn explicit owner behavioral instructions in long-term memory
+        AgentClarifierAndLearner.capturePersistentInstructionIfPresent(appContext, text)
+
+        if (!bypassClarification && attachmentUri == null) {
+            val clarification = AgentClarifierAndLearner.analyzeClarificationNeed(
+                prompt = text,
+                hasAttachment = false,
+                preferredLanguage = appSettings.value.appLanguage,
+            )
+            if (clarification != null) {
+                pendingClarificationAttachmentUri = null
+                _pendingClarification.value = clarification
+                return
+            }
+        }
 
         // Check Facebook photo fetch vs share/profile upload BEFORE image generation
         val isFbPhotosFetch = attachmentUri == null && PhoneAiAgentExecutor.isFacebookPhotosFetchCommand(text)
@@ -433,21 +665,52 @@ class WorkspaceViewModel(
                 _activeConversationId.value = targetConvId
             }
 
+            if (attachmentUri != null) {
+                val mime = runCatching { appContext.contentResolver.getType(attachmentUri) }.getOrNull().orEmpty()
+                if (!mime.startsWith("image/")) {
+                    val safeCheck = SafeFileValidator.validateAndCopyToSandbox(appContext, attachmentUri)
+                    if (safeCheck.isFailure) {
+                        val errMsg = safeCheck.exceptionOrNull()?.localizedMessage ?: "Iyi dosiye ntiyemewe kubera umutekano."
+                        repository.addAiMessage(
+                            conversationId = targetConvId,
+                            role = "assistant",
+                            text = "Security guard yahagaritse iyi dosiye: $errMsg",
+                            status = "delivered",
+                            model = "Dolphin Security Guard",
+                        )
+                        return@launch
+                    }
+                }
+            }
+
+            val detectedTool = AgentToolRegistry.selectToolForStep(text, hasImageAttachment = attachmentUri != null)
+            val isCalendarToolRequest = attachmentUri == null &&
+                detectedTool == AgentToolId.CALENDAR_REMINDER &&
+                !text.contains("?") &&
+                text.length >= 6
+            val emailMatch = if (attachmentUri == null && detectedTool == AgentToolId.EMAIL_OPERATIONS) {
+                Regex("[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}").find(text)?.value
+            } else null
+
             val isDownloadFirst = attachmentUri == null && !isFbPhotoShare && !isFbPhotosFetch &&
                 AppCommandLauncher.isDownloadOrVidmateCommand(text)
             val musicQuery = if (attachmentUri == null && !isFbPhotoShare && !isFbPhotosFetch && !isDownloadFirst &&
+                !isCalendarToolRequest && emailMatch == null &&
                 !PhoneAiAgentExecutor.isPhoneRelatedCommand(text)
             ) {
                 PhoneMusicRepository.extractMusicQuery(text)
             } else null
             val isPhoneAgentTask = attachmentUri == null && !isFbPhotoShare && musicQuery == null &&
+                !isCalendarToolRequest && emailMatch == null &&
                 (isFbPhotosFetch || isDownloadFirst || PhoneAiAgentExecutor.isPhoneRelatedCommand(text))
-            val newsQuery = if (attachmentUri == null && !isFbPhotoShare && musicQuery == null && !isPhoneAgentTask) {
+            val newsQuery = if (attachmentUri == null && !isFbPhotoShare && musicQuery == null &&
+                !isCalendarToolRequest && emailMatch == null && !isPhoneAgentTask
+            ) {
                 ChatIntentDetector.extractNewsQuery(text)
             } else null
 
             val online = isOnline.value
-            val handledLocally = isFbPhotoShare || musicQuery != null || isPhoneAgentTask
+            val handledLocally = isFbPhotoShare || musicQuery != null || isPhoneAgentTask || isCalendarToolRequest || emailMatch != null
             val msgStatus = if (online || handledLocally) "sent" else "queued_offline"
             val existingHistory = (activeMessages.value as? UiState.Success)?.data.orEmpty()
             val updateTitle = if (isNewConv || existingHistory.isEmpty()) displayPrompt.take(44) else null
@@ -460,6 +723,44 @@ class WorkspaceViewModel(
                 updateConversationTitle = updateTitle,
             ).getOrElse { e ->
                 _bannerMessage.value = e.localizedMessage ?: "Failed to save message."
+                return@launch
+            }
+
+            if (isCalendarToolRequest) {
+                val calRes = AgentToolRegistry.openCalendarEventDraft(appContext, title = text.take(90))
+                val reply = calRes.getOrElse { it.localizedMessage ?: "Calendar ntishobora gufungurwa ubu." }
+                repository.addAiMessage(
+                    conversationId = targetConvId,
+                    role = "assistant",
+                    text = reply,
+                    status = "delivered",
+                    model = "Dolphin Calendar",
+                    toolCalls = listOf("calendar_reminder"),
+                )
+                return@launch
+            }
+
+            if (emailMatch != null) {
+                pendingConfirmedEmail = Triple(emailMatch, "DOLPHIN AI 10", text)
+                pendingConfirmedConversationId = targetConvId
+                AutonomousTaskManager.launchAutonomousExecution(
+                    context = appContext,
+                    goal = "Send email draft to $emailMatch",
+                    language = appSettings.value.appLanguage,
+                    priority = AgentTaskPriority.HIGH,
+                    backendClient = backendClient,
+                    isOnline = online,
+                    allowDuplicate = true,
+                    stepExecutor = { _, _, _, _ -> StepExecutionOutcome(succeeded = true, summary = "Email draft ready") },
+                )
+                repository.addAiMessage(
+                    conversationId = targetConvId,
+                    role = "assistant",
+                    text = "Rindira gato: emera mu gikarata kiri hasi kugira mfungure email kuri **$emailMatch**.",
+                    status = "delivered",
+                    model = "Dolphin Security Gate",
+                    toolCalls = listOf("email_operations"),
+                )
                 return@launch
             }
 
@@ -484,8 +785,23 @@ class WorkspaceViewModel(
             if (isPhoneAgentTask) {
                 autonomousStopRequested = false
                 _agentThinking.value = true
+                val liveTrackId = "live_${UUID.randomUUID().toString().take(8)}"
+                fun pushPhase(phase: AgentExecutionPhase, detail: String) {
+                    AutonomousTaskManager.setLiveBannerPlan(
+                        AgentTaskPlan(
+                            id = liveTrackId,
+                            goal = text,
+                            phase = phase,
+                            priority = AgentTaskPriority.HIGH,
+                            phaseDetail = detail,
+                            steps = listOf(AgentTaskStep(order = 1, title = text, status = AgentTaskStatus.IN_PROGRESS)),
+                        )
+                    )
+                }
                 var fellThroughToChat = false
                 try {
+                    pushPhase(AgentExecutionPhase.PLANNING, "Irimo gutegura igikorwa ca terefone...")
+                    pushPhase(AgentExecutionPhase.EXECUTING, "Irimo gukoresha ibikoresho vy'imbere...")
                     val agentResult = PhoneAiAgentExecutor.executePhoneGoal(
                         context = appContext,
                         rawPrompt = text,
@@ -494,6 +810,16 @@ class WorkspaceViewModel(
                         isOnline = online,
                         language = appSettings.value.appLanguage,
                     )
+                    AgentExecutionLogStore.append(
+                        context = appContext,
+                        taskId = agentResult.plan.id,
+                        stepTitle = text,
+                        toolId = agentResult.toolCalls.firstOrNull() ?: "phone_agent",
+                        permissionState = if (agentResult.needsContactsPermission) "missing_contacts" else "granted",
+                        confirmationState = "safe_auto",
+                        outcome = if (agentResult.plan.overallStatus == AgentTaskStatus.COMPLETED) "completed" else agentResult.plan.overallStatus.wireValue,
+                        detail = agentResult.replyText.take(160),
+                    )
                     val wasUnhandledLocal = agentResult.toolCalls == listOf("local_agent") &&
                         agentResult.plan.overallStatus == com.example.ai.AgentTaskStatus.FAILED
                     val needsToggleFollowThrough =
@@ -501,6 +827,7 @@ class WorkspaceViewModel(
                             com.example.agent.DolphinAccessibilityService.isRunning() &&
                             online
                     if (needsToggleFollowThrough) {
+                        pushPhase(AgentExecutionPhase.EXECUTING, "Autonomous Screen Agent iriko irakora...")
                         kotlinx.coroutines.delay(950L)
                         val langDir = languageDirectiveForChat(appSettings.value.appLanguage)
                         val loopResult = com.example.agent.DolphinAutonomousLoop.runGoal(
@@ -510,8 +837,12 @@ class WorkspaceViewModel(
                             backendClient = backendClient,
                             languageDirective = langDir,
                             isCancelled = { autonomousStopRequested },
-                            onProgress = { _, _, statusText -> _bannerMessage.value = statusText },
+                            onProgress = { _, _, statusText ->
+                                pushPhase(AgentExecutionPhase.EXECUTING, statusText)
+                                _bannerMessage.value = statusText
+                            },
                         )
+                        pushPhase(AgentExecutionPhase.VERIFYING, "Kugenzura ko vyagenze neza...")
                         _bannerMessage.value = loopResult.summary.take(120)
                         repository.addAiMessage(
                             conversationId = targetConvId,
@@ -522,6 +853,7 @@ class WorkspaceViewModel(
                             toolCalls = (agentResult.toolCalls + "autonomous_screen_agent").distinct(),
                         )
                     } else if (wasUnhandledLocal && online && com.example.agent.DolphinAccessibilityService.isRunning()) {
+                        pushPhase(AgentExecutionPhase.EXECUTING, "Autonomous Screen Agent iriko irakora...")
                         val langDir = languageDirectiveForChat(appSettings.value.appLanguage)
                         val loopResult = com.example.agent.DolphinAutonomousLoop.runGoal(
                             context = appContext,
@@ -530,8 +862,12 @@ class WorkspaceViewModel(
                             backendClient = backendClient,
                             languageDirective = langDir,
                             isCancelled = { autonomousStopRequested },
-                            onProgress = { _, _, statusText -> _bannerMessage.value = statusText },
+                            onProgress = { _, _, statusText ->
+                                pushPhase(AgentExecutionPhase.EXECUTING, statusText)
+                                _bannerMessage.value = statusText
+                            },
                         )
+                        pushPhase(AgentExecutionPhase.VERIFYING, "Kugenzura ko vyagenze neza...")
                         _bannerMessage.value = loopResult.summary.take(120)
                         repository.addAiMessage(
                             conversationId = targetConvId,
@@ -544,6 +880,7 @@ class WorkspaceViewModel(
                     } else if (wasUnhandledLocal && online) {
                         fellThroughToChat = true
                     } else {
+                        pushPhase(AgentExecutionPhase.VERIFYING, "Kugenzura ibyakozwe...")
                         if (agentResult.needsContactsPermission && agentResult.pendingContactAction != null) {
                             pendingContactAction = agentResult.pendingContactAction
                             _requestContactsPermissionEvent.value += 1
@@ -565,6 +902,7 @@ class WorkspaceViewModel(
                         )
                     }
                 } finally {
+                    AutonomousTaskManager.refreshFromDisk(appContext)
                     _agentThinking.value = false
                 }
                 if (!fellThroughToChat) return@launch
@@ -572,6 +910,7 @@ class WorkspaceViewModel(
 
             // Route any natural screen/multi-step hands-free phone request directly to the AI Screen Agent!
             val isAutonomousScreenGoal = attachmentUri == null && !isFbPhotoShare && musicQuery == null && newsQuery == null &&
+                !isCalendarToolRequest && emailMatch == null &&
                 (com.example.agent.DolphinScreenAgent.isMultiStepAutonomousGoal(text) ||
                     com.example.agent.DolphinScreenAgent.isScreenContextRequest(text))
             if (isAutonomousScreenGoal && online) {
@@ -589,6 +928,15 @@ class WorkspaceViewModel(
                 }
                 autonomousStopRequested = false
                 _agentThinking.value = true
+                AutonomousTaskManager.setLiveBannerPlan(
+                    AgentTaskPlan(
+                        goal = text,
+                        phase = AgentExecutionPhase.EXECUTING,
+                        priority = AgentTaskPriority.HIGH,
+                        phaseDetail = "Screen Agent iriko irakora...",
+                        steps = listOf(AgentTaskStep(order = 1, title = text, status = AgentTaskStatus.IN_PROGRESS)),
+                    )
+                )
                 try {
                     val langDir = languageDirectiveForChat(appSettings.value.appLanguage)
                     val loopResult = com.example.agent.DolphinAutonomousLoop.runGoal(
@@ -610,6 +958,7 @@ class WorkspaceViewModel(
                         toolCalls = listOf("autonomous_screen_agent"),
                     )
                 } finally {
+                    AutonomousTaskManager.refreshFromDisk(appContext)
                     _agentThinking.value = false
                 }
                 return@launch
@@ -921,6 +1270,9 @@ class WorkspaceViewModel(
                     val rawErr = e.localizedMessage ?: e.message ?: "Unknown error"
                     val lower = rawErr.lowercase()
                     val friendlyErr = when {
+                        "unable to resolve host" in lower || "no address associated with hostname" in lower ||
+                            "failed to connect" in lower || e is java.net.UnknownHostException || e is java.net.ConnectException ->
+                            "Internet ya telefone ntiriko irashika kuri server ya Render (DNS / Wi-Fi). Suzuma ko connection ikora neza, hama usubiremwo."
                         "timed out" in lower || "timeout" in lower ->
                             "Server yatevye kwishura mu gukora ifoto (timeout). Subira ugerageze."
                         "gemini-2.5-flash-image-preview" in lower || ("404" in lower && "not_found" in lower) ->
@@ -1096,6 +1448,11 @@ class WorkspaceViewModel(
                 val isTimeout = e is java.net.SocketTimeoutException ||
                     rawErr.contains("timed out", ignoreCase = true) ||
                     rawErr.contains("timeout", ignoreCase = true)
+                val isDnsOrConnectError = e is java.net.UnknownHostException ||
+                    e is java.net.ConnectException ||
+                    rawErr.contains("Unable to resolve host", ignoreCase = true) ||
+                    rawErr.contains("No address associated with hostname", ignoreCase = true) ||
+                    rawErr.contains("Failed to connect", ignoreCase = true)
                 PerformanceMonitor.recordModuleIssue(appContext, "AI Chat", rawErr)
                 val visualFallback = if (attachedImage == null && isTimeout) {
                     ChatIntentDetector.extractVisualSearchQuery(prompt)?.let { q ->
@@ -1135,6 +1492,14 @@ class WorkspaceViewModel(
                             conversationId = conversationId,
                             role = "assistant",
                             text = "Server yatevye kwishura (timeout). Subiramwo mu masegonda make canke uhindure kuri **Gemini 3.5 Flash-Lite** kugira yihute.",
+                            status = "error",
+                        )
+                    }
+                    isDnsOrConnectError -> {
+                        repository.addAiMessage(
+                            conversationId = conversationId,
+                            role = "assistant",
+                            text = "Internet ya telefone ntiriko irashika kuri server ya Render (DNS / Wi-Fi). Suzuma ko Wi-Fi canke data ikora neza, hama usubiremwo.",
                             status = "error",
                         )
                     }
@@ -1207,6 +1572,23 @@ class WorkspaceViewModel(
             }
             val lines = mems.joinToString("\n") { "• [${it.category}] ${it.content}" }
             return "Ego, ndavyibuka! Ngibi ibintu vya vuba nabitse:\n$lines"
+        }
+
+        // 5. WhatsApp notifications offline fallback
+        if (com.example.planner.SocialAppActionHelper.isWhatsAppInboxReadCommand(text)) {
+            com.example.overlay.DolphinNotificationStore.hydrate(appContext)
+            val listenerEnabled = com.example.overlay.DolphinPermissionsHelper.isNotificationListenerEnabled(appContext)
+            val waNotifs = com.example.overlay.DolphinNotificationStore.notifications.value.filter {
+                it.appKey.equals("whatsapp", ignoreCase = true) || it.packageName.contains("whatsapp", ignoreCase = true)
+            }.take(8)
+            return when {
+                waNotifs.isNotEmpty() -> "Ngibi ibintu biheruka kuza kuri WhatsApp yawe:\n" +
+                    waNotifs.joinToString("\n") { "• ${it.senderTitle}: ${it.messageText.take(120)}" }
+                !listenerEnabled ->
+                    "Sinshobora gusoma ubutumwa bwa WhatsApp ubu kuko **Notification Listener** itaremerwa muri Settings."
+                else ->
+                    "Notification Listener irakora, ariko nta butumwa bushasha bwa WhatsApp burafatwa ubu."
+            }
         }
 
         return null

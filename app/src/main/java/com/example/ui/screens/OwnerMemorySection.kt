@@ -98,12 +98,15 @@ fun OwnerMemorySection(
                     )
                 }
 
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("Preference", "Business", "Project").forEach { cat ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf("Preference", "Instruction", "Project", "Business").forEach { cat ->
                         val active = selectedCategory == cat
                         OutlinedButton(
                             onClick = { selectedCategory = cat },
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                            modifier = Modifier.heightIn(min = 48.dp),
                         ) {
                             Text(cat, color = if (active) Cyan400 else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                         }
@@ -163,7 +166,7 @@ fun OwnerMemorySection(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    listOf("All", "Preference", "Business", "Project", "Conversation").forEach { cat ->
+                    listOf("All", "Preference", "Instruction", "Project", "TaskResult", "LearnedRule", "Business", "Conversation").forEach { cat ->
                         val active = filterCategory == cat
                         OutlinedButton(
                             onClick = { filterCategory = cat },

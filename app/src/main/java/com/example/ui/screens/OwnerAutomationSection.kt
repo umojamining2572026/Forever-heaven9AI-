@@ -2,8 +2,6 @@ package com.example.ui.screens
 
 import android.content.Intent
 import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -19,7 +17,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoMode
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -29,7 +26,6 @@ import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -50,7 +46,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.ai.DocumentReportHelper
-import com.example.ai.PickedDocumentPayload
 import com.example.ai.RenderBackendClient
 import com.example.auth.IntruderGuardStore
 import com.example.data.AutomationStore
@@ -87,38 +82,12 @@ fun OwnerAutomationSection(
     var deviceName by remember { mutableStateOf("") }
     var deviceRole by remember { mutableStateOf("Owner Device") }
 
-    // Document intelligence (TXT / CSV / JSON / PDF / Images)
-    var docText by remember { mutableStateOf("") }
-    var docTask by remember { mutableStateOf("summarize") }
-    var attachedDoc by remember { mutableStateOf<PickedDocumentPayload?>(null) }
-    var docResult by remember { mutableStateOf<String?>(null) }
-    var docVerified by remember { mutableStateOf<Boolean?>(null) }
-    var docBusy by remember { mutableStateOf(false) }
-
     // Web Search & Background Server Jobs
     var searchQuery by remember { mutableStateOf("") }
     var searchBusy by remember { mutableStateOf(false) }
     var searchResultsText by remember { mutableStateOf<String?>(null) }
     var bgJobStatus by remember { mutableStateOf<String?>(null) }
     var bgJobBusy by remember { mutableStateOf(false) }
-
-    val docPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri != null) {
-            DocumentReportHelper.readDocument(context, uri)
-                .onSuccess { picked ->
-                    attachedDoc = picked
-                    if (!picked.isBinaryAttachment) {
-                        docText = picked.textContent
-                    }
-                    onMessage("File yasomwe: ${picked.fileName} (${picked.sizeBytes / 1024} KB).")
-                }
-                .onFailure { err ->
-                    onMessage(err.localizedMessage ?: "Hitamwo PDF, ifoto canke TXT/CSV/JSON.")
-                }
-        }
-    }
 
     // Communication quick actions
     var commTarget by remember { mutableStateOf("") }
@@ -194,125 +163,6 @@ fun OwnerAutomationSection(
                     Text("Amateka (History):", style = MaterialTheme.typography.labelMedium, color = Amber400)
                     logs.take(4).forEach { l ->
                         Text("${l.formattedTime()} · ${l.workflowTitle} [${l.status}] — ${l.detail}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
-        }
-
-        // Document Intelligence (PDF / Images / TXT / CSV / JSON + PDF Report Export)
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = Obsidian850,
-            modifier = Modifier.fillMaxWidth().border(1.dp, Cyan400.copy(alpha = 0.45f), RoundedCornerShape(16.dp)),
-        ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Rounded.Description, contentDescription = null, tint = Cyan400)
-                    Text("PDF & Document Intelligence", style = MaterialTheme.typography.titleSmall)
-                }
-                OutlinedButton(
-                    onClick = { docPicker.launch(arrayOf("application/pdf", "image/*", "text/*", "application/json")) },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("doc_pick_button"),
-                ) { Text("Hitamwo File (PDF / Ifoto / TXT / CSV / JSON)") }
-                attachedDoc?.let { picked ->
-                    Text(
-                        text = "Yatoranyijwe: ${picked.fileName} (${picked.mimeType}, ${picked.sizeBytes / 1024} KB)",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Emerald400,
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                    listOf("summarize" to "Fupika", "report" to "Report", "extract" to "Kuramo", "translate" to "Hindura").forEach { (key, label) ->
-                        FilterChip(
-                            selected = docTask == key,
-                            onClick = { docTask = key },
-                            label = { Text(label, style = MaterialTheme.typography.labelSmall) },
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        )
-                    }
-                }
-                OutlinedTextField(
-                    value = docText,
-                    onValueChange = { docText = it },
-                    label = { Text("Canke wandike/paste inyandiko hano") },
-                    minLines = 3,
-                    maxLines = 6,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Button(
-                    onClick = {
-                        docBusy = true
-                        docResult = null
-                        docVerified = null
-                        scope.launch {
-                            runCatching {
-                                val payload = JSONObject().apply {
-                                    if (docText.isNotBlank()) put("text", docText.take(16000))
-                                    attachedDoc?.let { picked ->
-                                        put("fileName", picked.fileName)
-                                        put("mimeType", picked.mimeType)
-                                        if (picked.isBinaryAttachment) put("fileBase64", picked.fileBase64)
-                                    }
-                                    put("task", docTask)
-                                    put("language", appLanguage)
-                                }
-                                backendClient.postJson(
-                                    endpointPath = "/api/document/analyze",
-                                    payload = payload,
-                                    readTimeoutMs = 55_000,
-                                )
-                            }.onSuccess { raw ->
-                                val json = runCatching { JSONObject(raw) }.getOrNull()
-                                docResult = json?.optString("result").orEmpty().ifBlank { raw }
-                                docVerified = json?.optBoolean("verified", false)
-                            }.onFailure { err ->
-                                docVerified = false
-                                docResult = "Ntivyashoboye gusuzuma kuri Render: ${err.localizedMessage ?: "Banza ushiremwo Render Backend URL muri Settings."}"
-                            }
-                            docBusy = false
-                        }
-                    },
-                    enabled = (docText.isNotBlank() || attachedDoc != null) && !docBusy,
-                    colors = ButtonDefaults.buttonColors(containerColor = Sapphire900),
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("doc_analyze_button"),
-                ) {
-                    if (docBusy) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Cyan400)
-                    } else {
-                        Text("Suzuma & Kora Report (AI)", color = Cyan400)
-                    }
-                }
-                if (!docResult.isNullOrBlank()) {
-                    Surface(shape = RoundedCornerShape(10.dp), color = Obsidian800, modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            docVerified?.let { ok ->
-                                Text(
-                                    text = if (ok) "Verified result ✓" else "Unverified / error",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (ok) Emerald400 else Amber400,
-                                )
-                            }
-                            Text(docResult.orEmpty(), style = MaterialTheme.typography.bodySmall)
-                            OutlinedButton(
-                                onClick = {
-                                    DocumentReportHelper.exportPdfReport(
-                                        context = context,
-                                        title = attachedDoc?.fileName ?: "AI Report ($docTask)",
-                                        body = docResult.orEmpty(),
-                                    ).onSuccess { pdfFile ->
-                                        onMessage("PDF Report yakozwe: ${pdfFile.name}")
-                                        DocumentReportHelper.shareReportPdf(context, pdfFile)
-                                    }.onFailure { err ->
-                                        onMessage("PDF error: ${err.localizedMessage}")
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("doc_export_pdf_button"),
-                            ) {
-                                Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Bika & Sangira PDF Report")
-                            }
-                        }
                     }
                 }
             }

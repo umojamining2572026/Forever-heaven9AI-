@@ -38,9 +38,11 @@ object DolphinMemoryStore {
         prefs(context).edit().putBoolean(KEY_ENABLED, enabled).apply()
     }
 
+    private val SECRET_TOKEN_REGEX = Regex("(?i)\\b(?:sk-[a-z0-9]{16,}|ghp_[a-z0-9]{20,}|aiza[0-9a-z_-]{20,})\\b")
+
     fun containsSensitiveSecret(text: String): Boolean {
         val low = text.lowercase(Locale.ROOT)
-        return BLOCKED_SECRET_PATTERNS.any { low.contains(it) }
+        return BLOCKED_SECRET_PATTERNS.any { low.contains(it) } || SECRET_TOKEN_REGEX.containsMatchIn(text)
     }
 
     fun getAll(context: Context): List<MemoryEntry> {
@@ -124,10 +126,63 @@ object DolphinMemoryStore {
         if (list.firstOrNull()?.content == entryText) return
         list.add(0, MemoryEntry(category = "Conversation", content = entryText))
 
-        // Keep up to 40 approved non-conversation items + 40 most recent conversation turns
-        val approved = list.filter { it.category != "Conversation" }.take(40)
-        val convos = list.filter { it.category == "Conversation" }.take(40)
-        save(context, approved + convos)
+        saveTrimmed(context, list)
+    }
+
+    fun recordUserInstruction(context: Context, instruction: String) {
+        if (!isEnabled(context)) return
+        val clean = instruction.trim().take(280)
+        if (clean.length < 6 || containsSensitiveSecret(clean)) return
+        val list = getAll(context).toMutableList()
+        if (list.any { it.category == "Instruction" && it.content.equals(clean, ignoreCase = true) }) return
+        list.add(0, MemoryEntry(category = "Instruction", content = clean))
+        saveTrimmed(context, list)
+    }
+
+    fun recordTaskResult(context: Context, goal: String, statusLabel: String, summary: String) {
+        if (!isEnabled(context)) return
+        val g = goal.trim().take(120)
+        val s = summary.trim().take(200)
+        if (g.isBlank() || containsSensitiveSecret(g) || containsSensitiveSecret(s)) return
+        val entryText = "[$statusLabel] $g -> $s".take(340)
+        val list = getAll(context).toMutableList()
+        if (list.firstOrNull()?.content == entryText) return
+        list.add(0, MemoryEntry(category = "TaskResult", content = entryText))
+        saveTrimmed(context, list)
+    }
+
+    fun recordLearnedRule(context: Context, rule: String) {
+        if (!isEnabled(context)) return
+        val clean = rule.trim().take(260)
+        if (clean.length < 6 || containsSensitiveSecret(clean)) return
+        val list = getAll(context).toMutableList()
+        if (list.any { it.category == "LearnedRule" && it.content.equals(clean, ignoreCase = true) }) return
+        list.add(0, MemoryEntry(category = "LearnedRule", content = clean))
+        saveTrimmed(context, list)
+    }
+
+    fun findResumableContext(context: Context, query: String): List<MemoryEntry> {
+        if (!isEnabled(context)) return emptyList()
+        val tokens = query.lowercase(Locale.ROOT)
+            .split(Regex("[^\\p{L}\\p{N}]+"))
+            .filter { it.length >= 3 }
+            .toSet()
+        return getAll(context)
+            .filter { it.category == "Project" || it.category == "TaskResult" || it.category == "Instruction" }
+            .let { candidates ->
+                if (tokens.isEmpty()) candidates.take(4)
+                else candidates.sortedByDescending { entry ->
+                    val low = entry.content.lowercase(Locale.ROOT)
+                    tokens.count { low.contains(it) }
+                }.take(5)
+            }
+    }
+
+    private fun saveTrimmed(context: Context, list: List<MemoryEntry>) {
+        val approved = list.filter { it.category != "Conversation" && it.category != "TaskResult" }.take(80)
+        val taskResults = list.filter { it.category == "TaskResult" }.take(30)
+        val convos = list.filter { it.category == "Conversation" }.take(50)
+        save(context, approved + taskResults + convos)
     }
 
     fun search(context: Context, query: String, category: String? = null): List<MemoryEntry> {
@@ -176,9 +231,13 @@ object DolphinMemoryStore {
             return queryTokens.count { text.contains(it) }
         }
 
-        val approved = items.filter { it.category != "Conversation" }
+        val approved = items.filter { it.category != "Conversation" && it.category != "TaskResult" }
             .sortedWith(compareByDescending<MemoryEntry> { score(it) }.thenByDescending { it.updatedAtMs })
-            .take(10)
+            .take(12)
+
+        val recentTaskResults = items.filter { it.category == "TaskResult" }
+            .sortedWith(compareByDescending<MemoryEntry> { score(it) }.thenByDescending { it.updatedAtMs })
+            .take(5)
 
         val recentConvos = items.filter { it.category == "Conversation" }
             .let { list ->
@@ -192,8 +251,12 @@ object DolphinMemoryStore {
 
         return buildString {
             if (approved.isNotEmpty()) {
-                appendLine("Owner-approved facts & instructions (ALWAYS follow these):")
+                appendLine("Owner-approved facts, instructions & learned rules (ALWAYS follow these):")
                 approved.forEach { appendLine("- [${it.category}] ${it.content}") }
+            }
+            if (recentTaskResults.isNotEmpty()) {
+                appendLine("Previous task execution results (use for continuity & recovery):")
+                recentTaskResults.forEach { appendLine("- ${it.content}") }
             }
             if (recentConvos.isNotEmpty()) {
                 appendLine("Relevant conversation memory (remember and follow everything discussed):")
@@ -204,7 +267,7 @@ object DolphinMemoryStore {
 
     private fun save(context: Context, list: List<MemoryEntry>) {
         val arr = JSONArray()
-        list.take(100).forEach { m ->
+        list.take(160).forEach { m ->
             arr.put(
                 JSONObject().apply {
                     put("id", m.id)

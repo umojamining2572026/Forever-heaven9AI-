@@ -78,6 +78,28 @@ object SocialAppActionHelper {
         return cues.any { low.contains(it) }
     }
 
+    /**
+     * Detects read/check requests about incoming WhatsApp messages/notifications on the phone,
+     * such as "mbwira ibintu biri kuri Whatsapp yanje", while excluding general "how does WhatsApp work" questions.
+     */
+    fun isWhatsAppInboxReadCommand(rawText: String): Boolean {
+        val text = rawText.trim()
+        if (text.isBlank()) return false
+        val low = text.lowercase(Locale.ROOT)
+        val mentionsWa = low.contains("whatsapp") || low.contains("watsap") || low.contains("whatsap") || low.contains("wasap")
+        if (!mentionsWa) return false
+        // Sending/replying/calling a specific person belongs to parseContactAction
+        if (parseContactAction(text) != null) return false
+
+        val readCues = listOf(
+            "ibintu biri", "biri kuri", "biri muri", "ubutumwa", "banyandikiye", "yanyandikiye",
+            "reka ndabe", "nyereka", "soma", "notifications", "messages", "inbox", "chats",
+            "unread", "check", "read", "yanje", "yangu", "my whatsapp", "mon whatsapp", "ujumbe",
+            "habari", "zije", "raje",
+        )
+        return readCues.any { low.contains(it) }
+    }
+
     fun isFacebookPhotoShareCommand(rawText: String): Boolean {
         val low = rawText.trim().lowercase(Locale.ROOT)
         if (!low.contains("facebook") && !low.contains(" fb")) return false

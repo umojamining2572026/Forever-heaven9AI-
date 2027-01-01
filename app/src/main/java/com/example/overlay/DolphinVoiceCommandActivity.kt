@@ -221,7 +221,11 @@ class DolphinVoiceCommandActivity : Activity() {
                     if (partial.isNotBlank()) {
                         lastPartial = partial
                         lastActivityMs = System.currentTimeMillis()
-                        // Do NOT display or write partial spoken transcript on screen.
+                        DolphinPermissionsHelper.updateVoiceStateInOverlay(
+                            applicationContext,
+                            listening = true,
+                            transcript = partial,
+                        )
                     }
                 }
 

@@ -7,10 +7,13 @@ import android.util.Log
 import com.example.BuildConfig
 import com.example.data.AppSettingsStore
 import java.io.ByteArrayOutputStream
+import java.net.ConnectException
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
+import java.net.UnknownHostException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -63,11 +66,25 @@ class RenderBackendClient(
         }
     }
 
+    private suspend fun <T> withTransientNetworkRetry(block: suspend () -> T): T {
+        return try {
+            block()
+        } catch (e: Exception) {
+            if (e is UnknownHostException || e is ConnectException) {
+                delay(650L)
+                block()
+            } else {
+                throw e
+            }
+        }
+    }
+
     suspend fun postJson(
         endpointPath: String,
         payload: JSONObject,
         readTimeoutMs: Int = DEFAULT_READ_TIMEOUT_MS,
     ): String = withContext(Dispatchers.IO) {
+        withTransientNetworkRetry {
         val baseUrl = requireValidHttpsBaseUrl()
         val path = if (endpointPath.startsWith("/")) endpointPath else "/$endpointPath"
         val targetUrl = "$baseUrl$path"
@@ -104,6 +121,7 @@ class RenderBackendClient(
         } finally {
             conn.disconnect()
         }
+        }
     }
 
     suspend fun postChatStream(
@@ -111,6 +129,7 @@ class RenderBackendClient(
         readTimeoutMs: Int = DEFAULT_READ_TIMEOUT_MS,
         onDelta: (accumulatedText: String) -> Unit,
     ): StreamChatResult = withContext(Dispatchers.IO) {
+        withTransientNetworkRetry {
         val baseUrl = requireValidHttpsBaseUrl()
         val targetUrl = "$baseUrl$STREAM_CHAT_ENDPOINT"
         val startMs = android.os.SystemClock.elapsedRealtime()
@@ -181,12 +200,14 @@ class RenderBackendClient(
         } finally {
             conn.disconnect()
         }
+        }
     }
 
     suspend fun getJson(
         endpointPath: String,
         readTimeoutMs: Int = DEFAULT_READ_TIMEOUT_MS,
     ): String = withContext(Dispatchers.IO) {
+        withTransientNetworkRetry {
         val baseUrl = requireValidHttpsBaseUrl()
         val path = if (endpointPath.startsWith("/")) endpointPath else "/$endpointPath"
         val targetUrl = "$baseUrl$path"
@@ -212,6 +233,7 @@ class RenderBackendClient(
             body
         } finally {
             conn.disconnect()
+        }
         }
     }
 

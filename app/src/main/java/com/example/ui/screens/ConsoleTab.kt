@@ -102,8 +102,11 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.ai.AgentTaskPlan
 import com.example.ai.AiImageGenerator
+import com.example.ai.ClarificationPrompt
 import com.example.ai.GeneratedImageAspect
+import com.example.ai.PendingConfirmationRequest
 import com.example.ai.RICH_MEDIA_BLOCK_LANGUAGE
 import com.example.ai.RichMediaPayload
 import com.example.ai.WebPhotoItem
@@ -153,6 +156,15 @@ fun ConsoleTab(
     onSaveImageToGallery: (String) -> Unit = {},
     requestContactsEvent: Int = 0,
     onContactsPermissionResult: (Boolean) -> Unit = {},
+    activeAgentPlan: AgentTaskPlan? = null,
+    pendingConfirmation: PendingConfirmationRequest? = null,
+    pendingClarification: ClarificationPrompt? = null,
+    renderBackendUrl: String = "",
+    onCancelActiveTask: () -> Unit = {},
+    onApproveConfirmation: () -> Unit = {},
+    onDenyConfirmation: () -> Unit = {},
+    onSubmitClarification: (String) -> Unit = {},
+    onDismissClarification: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -166,6 +178,7 @@ fun ConsoleTab(
     var previewWebPhoto by remember { mutableStateOf<WebPhotoItem?>(null) }
     var modelMenuExpanded by remember { mutableStateOf(false) }
     var historyMenuExpanded by remember { mutableStateOf(false) }
+    var showToolsSheet by remember { mutableStateOf(false) }
     var speakingMessageId by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
 
@@ -522,6 +535,36 @@ fun ConsoleTab(
                     .fillMaxWidth()
                     .padding(horizontal = 10.dp, vertical = 8.dp),
             ) {
+                AnimatedVisibility(visible = activeAgentPlan != null) {
+                    activeAgentPlan?.let { plan ->
+                        AutonomousPhaseProgressBanner(
+                            plan = plan,
+                            onCancel = onCancelActiveTask,
+                            modifier = Modifier.padding(bottom = 8.dp),
+                        )
+                    }
+                }
+                AnimatedVisibility(visible = pendingConfirmation != null) {
+                    pendingConfirmation?.let { req ->
+                        SecurityConfirmationCard(
+                            request = req,
+                            onApprove = onApproveConfirmation,
+                            onDeny = onDenyConfirmation,
+                            modifier = Modifier.padding(bottom = 8.dp),
+                        )
+                    }
+                }
+                AnimatedVisibility(visible = pendingClarification != null) {
+                    pendingClarification?.let { clar ->
+                        ClarificationPromptCard(
+                            prompt = clar,
+                            onPickSuggestion = onSubmitClarification,
+                            onSubmitReply = onSubmitClarification,
+                            onDismiss = onDismissClarification,
+                            modifier = Modifier.padding(bottom = 8.dp),
+                        )
+                    }
+                }
                 Surface(
                     shape = RoundedCornerShape(26.dp),
                     color = Obsidian850,
@@ -731,6 +774,33 @@ fun ConsoleTab(
                             tint = if (input.isNotBlank()) Emerald400 else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = Obsidian850,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .border(1.dp, Cyan400.copy(alpha = 0.4f), RoundedCornerShape(999.dp))
+                            .clickable { showToolsSheet = true }
+                            .testTag("console_tools_button"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Build,
+                                contentDescription = "Open modular tools and audit logs",
+                                tint = Cyan400,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "Tools (14)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Cyan400,
+                            )
+                        }
+                    }
                 }
 
                 Row(
@@ -844,6 +914,15 @@ fun ConsoleTab(
         FullScreenWebPhotoDialog(
             photo = photo,
             onDismiss = { previewWebPhoto = null },
+        )
+    }
+
+    if (showToolsSheet) {
+        ToolRegistryAndAuditSheet(
+            isOnline = isOnline,
+            renderUrl = renderBackendUrl,
+            onSelectToolStarter = { starter -> input = starter },
+            onDismiss = { showToolsSheet = false },
         )
     }
 }

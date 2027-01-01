@@ -1290,4 +1290,14 @@ class DolphinCoreUpgradeTest {
         assertFalse(com.example.planner.AppCommandLauncher.looksLikePhoneCommand("fungura umubwire ngo ndaje"))
         assertTrue(com.example.planner.AppCommandLauncher.looksLikePhoneCommand("fungura WhatsApp"))
     }
+
+    @Test
+    fun `whatsapp inbox read detector catches local inbox checks without hijacking general questions or sends`() {
+        assertTrue(com.example.planner.SocialAppActionHelper.isWhatsAppInboxReadCommand("mbwira ibintu biri kuri Whatsapp yanje"))
+        assertTrue(com.example.planner.SocialAppActionHelper.isWhatsAppInboxReadCommand("hari ubutumwa bwa whatsapp?"))
+        assertTrue(com.example.planner.SocialAppActionHelper.isWhatsAppInboxReadCommand("check my whatsapp messages"))
+        assertFalse(com.example.planner.SocialAppActionHelper.isWhatsAppInboxReadCommand("mbwira uko whatsapp ikora"))
+        assertFalse(com.example.planner.SocialAppActionHelper.isWhatsAppInboxReadCommand("andikira Jean kuri whatsapp ngo amahoro"))
+        assertTrue(com.example.ai.PhoneAiAgentExecutor.isPhoneRelatedCommand("mbwira ibintu biri kuri Whatsapp yanje"))
+    }
 }

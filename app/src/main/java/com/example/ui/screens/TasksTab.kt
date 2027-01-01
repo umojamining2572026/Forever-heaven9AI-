@@ -53,14 +53,18 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ai.AgentTaskPlan
+import com.example.ai.AgentTaskPriority
 import com.example.ai.AgentTaskRunner
 import com.example.ai.AgentTaskStatus
+import com.example.ai.AutonomousTaskManager
 import com.example.ai.PhoneAiAgentExecutor
 import com.example.data.AppSettingsStore
 import com.example.data.AutomationTask
@@ -69,6 +73,7 @@ import com.example.data.UiState
 import kotlinx.coroutines.launch
 import com.example.ui.theme.Amber400
 import com.example.ui.theme.Amber900
+import com.example.ui.theme.Cyan400
 import com.example.ui.theme.Emerald400
 import com.example.ui.theme.Emerald900
 import com.example.ui.theme.Obsidian850
@@ -87,16 +92,22 @@ fun TasksTab(
     onDeleteTask: (String) -> Unit,
     onCreateTask: (String, String) -> Unit,
     onOpenReports: () -> Unit = {},
+    onLaunchMultiTask: (String, AgentTaskPriority) -> Unit = { _, _ -> },
+    onResumeAgentPlan: (String) -> Unit = {},
+    renderBackendUrl: String = "",
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val settingsStore = remember(context) { AppSettingsStore(context) }
     var showAddDialog by remember { mutableStateOf(false) }
-    var agentPlans by remember { mutableStateOf<List<AgentTaskPlan>>(emptyList()) }
+    var showPriorityGoalDialog by remember { mutableStateOf(false) }
+    var showToolsAuditSheet by remember { mutableStateOf(false) }
+    val agentPlans by AutonomousTaskManager.plans.collectAsStateWithLifecycle()
+    val activeAgentPlan by AutonomousTaskManager.activePlan.collectAsStateWithLifecycle()
     var retryingPlanId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
-        agentPlans = AgentTaskRunner.loadPlans(context)
+        AutonomousTaskManager.refreshFromDisk(context)
     }
 
     fun isOnlineNow(): Boolean {
@@ -152,12 +163,31 @@ fun TasksTab(
                                     Text(stage, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
-                            Button(
-                                onClick = onOpenReports,
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.fillMaxWidth().padding(top = 4.dp).testTag("tasks_view_report_button"),
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text("View Report / Export PDF")
+                                Button(
+                                    onClick = onOpenReports,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.weight(1f).testTag("tasks_view_report_button"),
+                                ) {
+                                    Text("Export PDF", maxLines = 1)
+                                }
+                                Button(
+                                    onClick = { showPriorityGoalDialog = true },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.weight(1f).testTag("tasks_priority_goal_button"),
+                                ) {
+                                    Text("Queue Goal", maxLines = 1)
+                                }
+                            }
+                            activeAgentPlan?.let { live ->
+                                AutonomousPhaseProgressBanner(
+                                    plan = live,
+                                    onCancel = { AutonomousTaskManager.cancelTask(context, live.id) },
+                                    modifier = Modifier.padding(top = 4.dp),
+                                )
                             }
                         }
                     }
@@ -221,15 +251,27 @@ fun TasksTab(
                                         color = MaterialTheme.colorScheme.onBackground,
                                     )
                                 }
-                                IconButton(
-                                    onClick = { agentPlans = AgentTaskRunner.loadPlans(context) },
-                                    modifier = Modifier.testTag("refresh_agent_tasks_button"),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Refresh,
-                                        contentDescription = "Refresh AI Agent tasks",
-                                        tint = Sapphire400,
-                                    )
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    IconButton(
+                                        onClick = { showToolsAuditSheet = true },
+                                        modifier = Modifier.testTag("tasks_tools_audit_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Build,
+                                            contentDescription = "Tools and security audit logs",
+                                            tint = Cyan400,
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { AutonomousTaskManager.refreshFromDisk(context) },
+                                        modifier = Modifier.testTag("refresh_agent_tasks_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Refresh,
+                                            contentDescription = "Refresh AI Agent tasks",
+                                            tint = Sapphire400,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -260,13 +302,15 @@ fun TasksTab(
                                     fallbackNumber = fallbackNum,
                                     isRetrying = retryingPlanId == plan.id,
                                     onPause = {
-                                        agentPlans = AgentTaskRunner.updatePlanStatus(context, plan.id, AgentTaskStatus.PAUSED)
+                                        AgentTaskRunner.updatePlanStatus(context, plan.id, AgentTaskStatus.PAUSED)
+                                        AutonomousTaskManager.refreshFromDisk(context)
                                     },
                                     onResume = {
-                                        agentPlans = AgentTaskRunner.updatePlanStatus(context, plan.id, AgentTaskStatus.PENDING)
+                                        onResumeAgentPlan(plan.id)
+                                        AutonomousTaskManager.refreshFromDisk(context)
                                     },
                                     onCancel = {
-                                        agentPlans = AgentTaskRunner.updatePlanStatus(context, plan.id, AgentTaskStatus.CANCELLED)
+                                        AutonomousTaskManager.cancelTask(context, plan.id)
                                     },
                                     onRetry = {
                                         if (retryingPlanId == null) {
@@ -300,14 +344,15 @@ fun TasksTab(
                                                         )
                                                     }
                                                 } finally {
-                                                    agentPlans = AgentTaskRunner.loadPlans(context)
+                                                    AutonomousTaskManager.refreshFromDisk(context)
                                                     retryingPlanId = null
                                                 }
                                             }
                                         }
                                     },
                                     onDelete = {
-                                        agentPlans = AgentTaskRunner.deletePlan(context, plan.id)
+                                        AgentTaskRunner.deletePlan(context, plan.id)
+                                        AutonomousTaskManager.refreshFromDisk(context)
                                     },
                                 )
                             }
@@ -396,6 +441,103 @@ fun TasksTab(
             },
         )
     }
+
+    if (showPriorityGoalDialog) {
+        QueuePriorityAgentGoalDialog(
+            onDismiss = { showPriorityGoalDialog = false },
+            onLaunch = { goal, priority ->
+                onLaunchMultiTask(goal, priority)
+                showPriorityGoalDialog = false
+            },
+        )
+    }
+
+    if (showToolsAuditSheet) {
+        ToolRegistryAndAuditSheet(
+            isOnline = isOnlineNow(),
+            renderUrl = renderBackendUrl,
+            onSelectToolStarter = { starter ->
+                showToolsAuditSheet = false
+                onLaunchMultiTask(starter, AgentTaskPriority.NORMAL)
+            },
+            onDismiss = { showToolsAuditSheet = false },
+        )
+    }
+}
+
+@Composable
+private fun QueuePriorityAgentGoalDialog(
+    onDismiss: () -> Unit,
+    onLaunch: (String, AgentTaskPriority) -> Unit,
+) {
+    var goal by remember { mutableStateOf("") }
+    var selectedPriority by remember { mutableStateOf(AgentTaskPriority.HIGH) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Obsidian900,
+        title = {
+            Text("Queue Autonomous AI Goal", style = MaterialTheme.typography.titleLarge)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = goal,
+                    onValueChange = { goal = it },
+                    label = { Text("Goal (e.g. Check battery & news)") },
+                    minLines = 2,
+                    modifier = Modifier.fillMaxWidth().testTag("priority_goal_input"),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    AgentTaskPriority.entries.forEach { priority ->
+                        val selected = selectedPriority == priority
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (selected) Sapphire900 else Obsidian850,
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .border(
+                                    1.dp,
+                                    if (selected) Cyan400 else MaterialTheme.colorScheme.outlineVariant,
+                                    RoundedCornerShape(999.dp),
+                                )
+                                .clickable { selectedPriority = priority }
+                                .testTag("priority_chip_${priority.name.lowercase()}"),
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = priority.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) Cyan400 else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onLaunch(goal.trim(), selectedPriority) },
+                enabled = goal.isNotBlank(),
+                modifier = Modifier.testTag("confirm_queue_goal_button"),
+            ) {
+                Text("Run Goal")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.close))
+            }
+        },
+    )
 }
 
 @Composable

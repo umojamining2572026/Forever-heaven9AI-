@@ -19,6 +19,8 @@ import com.example.planner.PhoneSettingsController
 import com.example.planner.SocialAppActionHelper
 import com.example.social.SocialBackendClient
 import java.util.Locale
+import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
 
 data class PhoneAgentExecutionResult(
     val plan: AgentTaskPlan,
@@ -182,6 +184,7 @@ object PhoneAiAgentExecutor {
 
         if (isFacebookPhotosFetchCommand(text)) return true
         if (SocialAppActionHelper.isFacebookNewsCommand(text)) return true
+        if (SocialAppActionHelper.isWhatsAppInboxReadCommand(text)) return true
         if (SocialAppActionHelper.parseContactAction(text) != null) return true
         if (AppCommandLauncher.isDownloadOrVidmateCommand(text)) return true
         if (PhoneSettingsController.looksLikeSettingsCommand(text)) return true
@@ -511,6 +514,18 @@ object PhoneAiAgentExecutor {
                 )
             }
             return when (eyesHandsAction) {
+                DolphinAccessibilityService.Companion.EyesHandsCommand.TakeScreenshot -> {
+                    val outcome = suspendCancellableCoroutine { cont ->
+                        DolphinAccessibilityService.takeAuthorizedScreenshot(context) { res ->
+                            if (cont.isActive) cont.resume(res)
+                        }
+                    }
+                    SingleStepOutcome(
+                        status = if (outcome.succeeded) AgentTaskStatus.COMPLETED else AgentTaskStatus.FAILED,
+                        replyText = outcome.message,
+                        toolName = "screen_control",
+                    )
+                }
                 DolphinAccessibilityService.Companion.EyesHandsCommand.ReadScreen -> {
                     val snapshot = DolphinAccessibilityService.readVisibleScreen()
                     if (snapshot != null) {
@@ -635,6 +650,45 @@ object PhoneAiAgentExecutor {
                 replyText = sb.toString().trim(),
                 toolName = "social_media_agent",
                 actionUrl = "https://m.facebook.com",
+            )
+        }
+
+        // 1b. WhatsApp inbox / notifications summary (100% local on the phone — works offline too!)
+        if (SocialAppActionHelper.isWhatsAppInboxReadCommand(prompt)) {
+            DolphinNotificationStore.hydrate(context)
+            val listenerEnabled = com.example.overlay.DolphinPermissionsHelper.isNotificationListenerEnabled(context)
+            val waNotifs = DolphinNotificationStore.notifications.value.filter {
+                val key = it.appKey.lowercase(Locale.ROOT)
+                val pkg = it.packageName.lowercase(Locale.ROOT)
+                key == "whatsapp" || pkg.contains("whatsapp")
+            }.take(8)
+
+            if (waNotifs.isNotEmpty()) {
+                val lines = waNotifs.joinToString("\n") { n ->
+                    val statusTag = when {
+                        n.wasAutoReplied -> " [Yarasubijwe]"
+                        n.handled -> " [Byasomwe]"
+                        else -> ""
+                    }
+                    "• ${n.senderTitle}: ${n.messageText.take(120)}$statusTag"
+                }
+                return SingleStepOutcome(
+                    status = AgentTaskStatus.COMPLETED,
+                    replyText = "Ngibi ibintu biheruka kuza kuri WhatsApp yawe (vyafashwe na Notification Listener):\n$lines",
+                    toolName = "whatsapp_inbox_reader",
+                )
+            }
+            if (!listenerEnabled) {
+                return SingleStepOutcome(
+                    status = AgentTaskStatus.REQUIRES_AUTHORIZATION,
+                    replyText = "Sinshobora gusoma ubutumwa bwa WhatsApp yawe ubu kuko **Notification Listener** itaremerwa. Genda muri **Settings → Notification Listener → Enable** kugira ndashobore kubona ubutumwa bushasha buza kuri WhatsApp (ata internet bisaba).",
+                    toolName = "whatsapp_inbox_reader",
+                )
+            }
+            return SingleStepOutcome(
+                status = AgentTaskStatus.COMPLETED,
+                replyText = "Notification Listener irakora neza, ariko nta butumwa bushasha bwa WhatsApp burashikira iyi telefone kuva app itanguye. Umuntu nakwandikira kuri WhatsApp ubutaha, nzoca ndabukwereka hano.",
+                toolName = "whatsapp_inbox_reader",
             )
         }
 
