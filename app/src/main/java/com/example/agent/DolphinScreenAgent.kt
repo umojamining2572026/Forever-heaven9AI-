@@ -108,6 +108,8 @@ object DolphinScreenAgent {
         if (low.isBlank()) return false
         val generativeHints = listOf("inkuru", "story", "histoire", "pdf", "wandika", "andika", "nkorera", "shushanya", "tengeneza", "generate", "essay", "poem", "summary", "igice", "igisigo")
         if (generativeHints.any { low.contains(it) }) return false
+        val conversationalHints = listOf("nibiki ushuboye", "ushoboye iki", "what can you do", "que sais-tu faire", "nini ushoboye", "ibiki ushoboye", "ubushobozi", "uri nde", "who are you", "c'est quoi", "mwaramutse", "umeze gute", "amakuru", "hello", "salut", "nibiki", "what is", "c'est quoi")
+        if (conversationalHints.any { low.contains(it) }) return false
         return AUTONOMOUS_GOAL_CUES.any { low.contains(it) }
     }
 

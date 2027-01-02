@@ -53,3 +53,18 @@ val RogGlassNavy = Color(0xFF061B47) // Dark-blue translucent card surface
 val RogBorderBlue = Color(0xFF2B8BFF) // Crisp electric card border
 val RogPdfRed = Color(0xFFEF4444)    // PDF Studio accent red
 val RogSuccessGreen = Color(0xFF22E58B) // Completed task emerald checkmark
+
+// Authentic ChatGPT Dark Mode Surface & Text Tokens
+val GptCanvas = Color(0xFF0D0D0D)        // Pure deep charcoal chat background
+val GptSidebar = Color(0xFF171717)       // History drawer / topbar surface
+val GptSurface = Color(0xFF212121)       // Elevated cards, model pill, code header
+val GptBubbleUser = Color(0xFF2F2F2F)    // User message pill & composer pill
+val GptInputHover = Color(0xFF383838)    // Pressed/active pills & dividers
+val GptBorder = Color(0xFF3A3A3A)        // Hairline subtle border
+val GptTextPrimary = Color(0xFFECECEC)   // Crisp readable light text
+val GptTextSecondary = Color(0xFFB4B4B4) // Muted secondary actions/placeholders
+val GptTextMuted = Color(0xFF8E8E8E)     // Subtle timestamps/hints
+val GptSendBg = Color(0xFFFFFFFF)        // Signature white circular send/stop button
+val GptSendIcon = Color(0xFF0D0D0D)      // Dark arrow/stop icon inside white circle
+val GptAccentGreen = Color(0xFF10A37F)   // Subtle ChatGPT emerald accent for granted/active states
+

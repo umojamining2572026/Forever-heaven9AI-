@@ -93,6 +93,7 @@ import java.net.UnknownHostException
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -147,8 +148,14 @@ class WorkspaceViewModel(
     private val _agentThinking = MutableStateFlow(false)
     val agentThinking: StateFlow<Boolean> = _agentThinking.asStateFlow()
 
+    private val _streamingMessageText = MutableStateFlow<String?>(null)
+    val streamingMessageText: StateFlow<String?> = _streamingMessageText.asStateFlow()
+
     private val _imageGenerating = MutableStateFlow(false)
     val imageGenerating: StateFlow<Boolean> = _imageGenerating.asStateFlow()
+
+    private var activeChatJob: Job? = null
+    private var activeStreamingConvId: String? = null
 
     private val imageGenerator = AiImageGenerator(backendClient)
     private val newsMediaClient = NewsAndMediaClient(backendClient)
@@ -1325,6 +1332,48 @@ class WorkspaceViewModel(
         }.getOrNull()
     }
 
+    fun stopChatGeneration() {
+        val job = activeChatJob
+        val partial = _streamingMessageText.value?.trim().orEmpty()
+        val convId = activeStreamingConvId ?: _activeConversationId.value
+        autonomousStopRequested = true
+        job?.cancel()
+        activeChatJob = null
+        activeStreamingConvId = null
+        _streamingMessageText.value = null
+        _agentThinking.value = false
+        if (partial.isNotBlank() && !convId.isNullOrBlank()) {
+            viewModelScope.launch {
+                repository.addAiMessage(
+                    conversationId = convId,
+                    role = "assistant",
+                    text = "$partial\n\n*(Yahagaritswe)*",
+                    status = "delivered",
+                    model = _selectedModel.value.modelId,
+                )
+            }
+        }
+    }
+
+    fun regenerateMessage(assistantMessageId: String) {
+        if (_agentThinking.value || _imageGenerating.value) return
+        val convId = _activeConversationId.value ?: return
+        val messages = (activeMessages.value as? UiState.Success)?.data.orEmpty()
+        val idx = messages.indexOfFirst { it.id == assistantMessageId }
+        if (idx <= 0) return
+        val prevUser = messages.subList(0, idx).lastOrNull { it.role == "user" } ?: return
+        val cleanPrompt = prevUser.text.removePrefix("[Ifoto]").trim()
+        if (cleanPrompt.isBlank()) return
+        val historyBefore = messages.subList(0, messages.indexOf(prevUser))
+        runAgentForPrompt(
+            conversationId = convId,
+            history = historyBefore,
+            prompt = cleanPrompt,
+            userMessageId = prevUser.id,
+            attachedImage = null,
+        )
+    }
+
     private fun runAgentForPrompt(
         conversationId: String,
         history: List<AiMessage>,
@@ -1332,8 +1381,12 @@ class WorkspaceViewModel(
         userMessageId: String,
         attachedImage: Bitmap? = null,
     ) {
-        viewModelScope.launch {
+        activeChatJob?.cancel()
+        activeStreamingConvId = conversationId
+        _streamingMessageText.value = null
+        activeChatJob = viewModelScope.launch {
             _agentThinking.value = true
+            val streamBuffer = StringBuilder()
             try {
                 repository.updateAiMessageStatus(
                     messageId = userMessageId,
@@ -1356,6 +1409,12 @@ class WorkspaceViewModel(
                     memoryContext = memoryContext,
                     autoModelRouting = settingsSnap.autoModelRouting,
                     streamingEnabled = settingsSnap.streamingEnabled,
+                    onStreamDelta = { delta ->
+                        if (delta.isNotEmpty()) {
+                            streamBuffer.append(delta)
+                            _streamingMessageText.value = streamBuffer.toString()
+                        }
+                    },
                 )
                 val filteredResultImages = if (visualQuery != null) {
                     result.webImages.filter {
@@ -1514,6 +1573,9 @@ class WorkspaceViewModel(
                 }
             } finally {
                 attachedImage?.recycle()
+                _streamingMessageText.value = null
+                activeStreamingConvId = null
+                activeChatJob = null
                 _agentThinking.value = false
                 dispatchingQueuedIds.remove(userMessageId)
             }

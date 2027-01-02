@@ -237,6 +237,7 @@ fun MainWorkspaceScreen(
     val contactSearchState by viewModel.contactSearchState.collectAsStateWithLifecycle()
     val phoneSaving by viewModel.phoneSaving.collectAsStateWithLifecycle()
     val agentThinking by viewModel.agentThinking.collectAsStateWithLifecycle()
+    val streamingMessageText by viewModel.streamingMessageText.collectAsStateWithLifecycle()
     val imageGenerating by viewModel.imageGenerating.collectAsStateWithLifecycle()
     val appSettings by viewModel.appSettings.collectAsStateWithLifecycle()
     val backendTestStatus by viewModel.backendTestStatus.collectAsStateWithLifecycle()
@@ -663,10 +664,11 @@ fun MainWorkspaceScreen(
         val useRail = maxWidth >= 600.dp
 
         Scaffold(
-            containerColor = Obsidian950,
+            containerColor = if (activeTab == WorkspaceTab.CONSOLE) com.example.ui.theme.GptCanvas else Obsidian950,
             snackbarHost = { SnackbarHost(snackbarHostState) },
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             topBar = {
+                if (activeTab != WorkspaceTab.CONSOLE || useRail) {
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = Obsidian900,
@@ -783,6 +785,7 @@ fun MainWorkspaceScreen(
                         }
                     },
                 )
+                }
             },
             bottomBar = {
                 if (!useRail && activeTab != WorkspaceTab.CONSOLE) {
@@ -881,16 +884,18 @@ fun MainWorkspaceScreen(
                 } ?: GeneratedImageAspect.SQUARE
 
                 Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(1.5.dp)
-                            .background(
-                                Brush.horizontalGradient(
-                                    listOf(Sapphire900, Cyan400.copy(alpha = 0.7f), Sapphire500, Sapphire900)
+                    if (activeTab != WorkspaceTab.CONSOLE) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(1.5.dp)
+                                .background(
+                                    Brush.horizontalGradient(
+                                        listOf(Sapphire900, Cyan400.copy(alpha = 0.7f), Sapphire500, Sapphire900)
+                                    )
                                 )
-                            )
-                    )
+                        )
+                    }
                     AnimatedContent(
                         targetState = activeTab,
                         transitionSpec = {
@@ -919,6 +924,7 @@ fun MainWorkspaceScreen(
                             selectedModel = selectedModel,
                             isOnline = isOnline,
                             agentThinking = agentThinking,
+                            streamingMessageText = streamingMessageText,
                             imageGenerating = imageGenerating,
                             ttsSpeechRate = appSettings.ttsSpeechRate,
                             ttsPitch = appSettings.ttsPitch,
@@ -941,6 +947,10 @@ fun MainWorkspaceScreen(
                             pendingClarification = pendingClarification,
                             renderBackendUrl = appSettings.renderBackendUrl,
                             onCancelActiveTask = viewModel::stopAutonomousPhoneTask,
+                            onStopGeneration = viewModel::stopChatGeneration,
+                            onRegenerateMessage = viewModel::regenerateMessage,
+                            onOpenHome = { showHomeGrid = true },
+                            onOpenSettings = { showSettings = true },
                             onApproveConfirmation = { viewModel.respondToPendingConfirmation(true) },
                             onDenyConfirmation = { viewModel.respondToPendingConfirmation(false) },
                             onSubmitClarification = viewModel::submitClarificationReply,

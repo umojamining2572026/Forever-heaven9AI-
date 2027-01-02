@@ -183,6 +183,11 @@ fun SettingsScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            // One-tap batch permissions grant & checklist
+            item(key = "grant_all_permissions") {
+                GrantAllPermissionsCard()
+            }
+
             // -1. Dolphin Floating Chat Overlay & Notification Listener Setup
             item(key = "overlay_notifications") {
                 SettingsSectionCard(

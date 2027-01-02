@@ -1082,6 +1082,8 @@ class DolphinCoreUpgradeTest {
         assertTrue(agent.isMultiStepAutonomousGoal("Va dans Paramètres puis désactive Wi-Fi"))
         assertTrue(agent.isMultiStepAutonomousGoal("Nenda kwenye mipangilio kisha zima Bluetooth"))
         assertFalse(agent.isMultiStepAutonomousGoal("Mwaramutse, umeze gute?"))
+        assertFalse(agent.isMultiStepAutonomousGoal("none wewe nibiki ushuboye gukora kuri phone yanje"))
+        assertFalse(agent.isMultiStepAutonomousGoal("nkorera inkuru y'urukundo hama uce uyibika kuri pdf"))
     }
 
     @Test
