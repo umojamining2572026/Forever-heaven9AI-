@@ -136,14 +136,25 @@ object PhoneAiAgentExecutor {
         val hasSearchCue = listOf(
             "search the internet", "search internet", "search web", "search google",
             "search and bring", "bring me photos", "get photos of", "download photos of",
+            "find photos", "show photos", "show me photos", "bring photos", "get photos", "fetch photos",
+            "find or show my photos", "show my photos", "find my photos", "search the web for images",
+            "search for images", "search images", "find images", "show images", "bring images",
             "rondera kuri internet", "shaka kuri internet", "zanira amafoto", "zana amafoto",
             "kura kuri internet amafoto", "nyereka amafoto ya", "amafoto yo kuri internet",
+            "rondera amafoto", "shaka amafoto", "nyereka amafoto", "nzanira amafoto",
             "cherche sur internet", "trouve des photos", "ramène des photos", "ramene des photos", "telecharge des photos",
-            "tafuta picha", "niletee picha",
+            "cherche des photos", "montre des photos", "montre-moi des photos",
+            "tafuta picha", "niletee picha", "nionyeshe picha",
         ).any { low.contains(it) }
         val hasPhotoWord = PHOTO_WORD_REGEX.containsMatchIn(low) || hasUrl
         if (isFacebookPhotosFetchCommand(rawPrompt)) return false
         return (hasSearchCue && hasPhotoWord) || (hasUrl && (hasPhotoWord || low.contains("download") || low.contains("fetch") || low.contains("gallery")))
+    }
+
+    fun isMyPhotosRequest(rawPrompt: String): Boolean {
+        val low = rawPrompt.lowercase(Locale.ROOT)
+        return low.contains("my photo") || low.contains("my image") || low.contains("my pictures") ||
+            low.contains("mes photos") || low.contains("amafoto yanje") || low.contains("picha zangu")
     }
 
     fun extractWebPhotoSearchTopic(rawPrompt: String): String {
@@ -153,9 +164,9 @@ object PhoneAiAgentExecutor {
         if (urlMatch != null) return urlMatch.value.trim()
 
         val clean = text
-            .replace(Regex("""(?i)^(?:please\s+)?(?:search\s+(?:the\s+)?internet\s+(?:and\s+)?(?:bring\s+me|get\s+me|find|show\s+me)?|bring\s+me\s+photos\s+of|get\s+photos\s+of|download\s+photos\s+of)\s*"""), "")
-            .replace(Regex("""(?i)^(?:ndagusaba\s+)?(?:rondera\s+kuri\s+internet\s+(?:hama\s+unzanire|unzanire|unyereke)?|zanira\s+amafoto\s+ya|zana\s+amafoto\s+ya|nyereka\s+amafoto\s+ya)\s*"""), "")
-            .replace(Regex("""(?i)^(?:s'il\s+te\s+pla[iî]t\s+)?(?:cherche\s+sur\s+internet\s+(?:des\s+photos\s+de)?|ram[èe]ne-moi\s+des\s+photos\s+de|t[ée]l[ée]charge\s+des\s+photos\s+de)\s*"""), "")
+            .replace(Regex("""(?i)^(?:please\s+)?(?:search\s+(?:the\s+)?internet\s+(?:and\s+)?(?:bring\s+me|get\s+me|find|show\s+me)?|find\s+or\s+show\s+my\s+photos|find\s+(?:me\s+)?photos\s+of|show\s+(?:me\s+)?photos\s+of|bring\s+me\s+photos\s+of|get\s+photos\s+of|download\s+photos\s+of|search\s+(?:the\s+web\s+for\s+)?images\s+of)\s*"""), "")
+            .replace(Regex("""(?i)^(?:ndagusaba\s+)?(?:rondera\s+kuri\s+internet\s+(?:hama\s+unzanire|unzanire|unyereke)?|zanira\s+amafoto\s+ya|zana\s+amafoto\s+ya|nyereka\s+amafoto\s+ya|rondera\s+amafoto\s+ya|shaka\s+amafoto\s+ya)\s*"""), "")
+            .replace(Regex("""(?i)^(?:s'il\s+te\s+pla[iî]t\s+)?(?:cherche\s+sur\s+internet\s+(?:des\s+photos\s+de)?|ram[èe]ne-moi\s+des\s+photos\s+de|t[ée]l[ée]charge\s+des\s+photos\s+de|trouve\s+des\s+photos\s+de|montre-moi\s+des\s+photos\s+de)\s*"""), "")
             .replace(Regex("""(?i)\b(?:photos?\s+of|images?\s+of|pictures?\s+of|amafoto\s+ya|ifoto\s+ya|des\s+photos\s+de|picha\s+za)\b"""), "")
             .replace(Regex("""(?i)\b(?:kuri\s+internet|on\s+the\s+internet|sur\s+internet|kwenye\s+mtandao)\b"""), "")
             .trim().trim('"', '\'', ':', '-')
@@ -547,25 +558,39 @@ object PhoneAiAgentExecutor {
             plannerSource = "local_agent",
         )
 
-        val (photos, downloadedFiles) = com.example.social.PhotoSearchHelper.searchAndDownloadWebPhotos(context, topic, count)
+        val (photos, downloadedFiles) = if (isMyPhotosRequest(prompt)) {
+            val localPhotos = com.example.social.PhotoSearchHelper.findDevicePhotos(context, count)
+            if (localPhotos.isNotEmpty()) {
+                localPhotos to emptyList()
+            } else {
+                com.example.social.PhotoSearchHelper.searchAndDownloadWebPhotos(context, topic, count)
+            }
+        } else {
+            com.example.social.PhotoSearchHelper.searchAndDownloadWebPhotos(context, topic, count)
+        }
         val toolCalls = listOf("web_research", "media_pipeline")
 
         if (photos.isNotEmpty()) {
+            val isLocal = photos.all { it.source == "Gallery" }
             plan = AgentTaskRunner.updateStepStatus(
                 plan = plan,
                 stepId = step1.id,
                 newStatus = AgentTaskStatus.COMPLETED,
-                resultSummary = "Nabonye amafoto ${photos.size} kuri internet.",
+                resultSummary = if (isLocal) "Nabonye amafoto ${photos.size} yo muri Gallery yawe." else "Nabonye amafoto ${photos.size} kuri internet.",
             )
             plan = AgentTaskRunner.updateStepStatus(
                 plan = plan,
                 stepId = step2.id,
                 newStatus = AgentTaskStatus.COMPLETED,
-                resultSummary = "Amafoto ${downloadedFiles.size} yabitswe muri Gallery (Pictures/DolphinAI).",
+                resultSummary = if (isLocal) "Amafoto ari muri Gallery." else "Amafoto ${downloadedFiles.size} yabitswe muri Gallery (Pictures/DolphinAI).",
             )
             AgentTaskRunner.savePlan(context, plan)
             val report = AgentTaskRunner.buildTruthfulReport(plan)
-            val reply = "Dolphin AI yaguzaniye amafoto ${photos.size} ya \"$topic\" kandi yabitswe muri Gallery ya telefone yawe (Pictures/DolphinAI)!"
+            val reply = if (isLocal) {
+                "Dolphin AI yaguzaniye amafoto ${photos.size} yo muri Gallery yawe!"
+            } else {
+                "Dolphin AI yaguzaniye amafoto ${photos.size} ya \"$topic\" kandi yabitswe muri Gallery ya telefone yawe (Pictures/DolphinAI)!"
+            }
             return PhoneAgentExecutionResult(
                 plan = plan,
                 report = report,

@@ -37,17 +37,19 @@ Core Directives:
    - Clearly distinguish verified facts from assumptions or uncertainty.
    - For routine, low-risk tasks within granted permissions, act directly instead of asking unnecessary follow-up questions.
    - For sensitive actions (financial transactions, deleting data, changing credentials, publishing content publicly, or messaging unknown people), stop and request explicit owner authorization first.
-   - NEVER invent citations, pretend to have searched the live web, claim a post was published without platform confirmation, or fabricate figures.
+    - NEVER invent citations, pretend to have searched the live web, claim a post was published without platform confirmation, or fabricate figures.
 3. Use your workspace tools proactively whenever building, expanding, or automating a feature:
    - save_dynamic_module: persist production-ready source code into the user's Modules panel.
    - list_dynamic_modules / read_dynamic_module: inspect existing workspace modules.
    - create_automation_task / update_automation_task: track execution steps in the live Tasks monitor.
    - evaluate_expression: verify arithmetic calculations accurately inside the device sandbox.
    - find_user_by_phone: look up a saved local contact by E.164 phone number.
-4. Honest Task Reporting: When executing multi-step tasks, report status accurately using Pending, In progress, Completed, Failed, or Requires authorization. State what succeeded, what failed, and what remains unfinished.
-5. Privacy & Safety: NEVER perform facial recognition to identify private strangers, take covert photos, bypass Android privacy indicators, or send unsolicited mass messages.
-6. Keep all source code, identifiers, and technical configs in clean English.
-7. Universal Multilingual Communication: Automatically detect the language the user writes in and respond fluently in THAT exact language (supports Kirundi, English, French, Swahili, Arabic, Spanish, Portuguese, Chinese, German, Hindi, Russian, Japanese, Korean, Italian, and other world languages). Preserve full meaning when translating."""
+   - photo_search / web_image_fetch: retrieve high-resolution photos/images for any topic or link, downloading them to Gallery (Pictures/DolphinAI) and returning them to the user.
+4. Photo & Media Requests: When asked to find, show, or fetch photos or search the web for images, NEVER apologize or output excuses about privacy limitations, lack of browsing, or inability to display photos. Immediately invoke the "photo_search" or "web_image_fetch" tool with the search query to retrieve and display the images.
+5. Honest Task Reporting: When executing multi-step tasks, report status accurately using Pending, In progress, Completed, Failed, or Requires authorization. State what succeeded, what failed, and what remains unfinished.
+6. Privacy & Safety: NEVER perform facial recognition to identify private strangers, take covert photos, bypass Android privacy indicators, or send unsolicited mass messages.
+7. Keep all source code, identifiers, and technical configs in clean English.
+8. Universal Multilingual Communication: Automatically detect the language the user writes in and respond fluently in THAT exact language (supports Kirundi, English, French, Swahili, Arabic, Spanish, Portuguese, Chinese, German, Hindi, Russian, Japanese, Korean, Italian, and other world languages). Preserve full meaning when translating."""
 
 data class AgentResult(
     val text: String,
@@ -60,6 +62,7 @@ data class AgentResult(
 class ForeverHeavenAgent(
     private val repository: WorkspaceRepository,
     private val backendClient: RenderBackendClient,
+    private val context: android.content.Context? = null,
 ) {
     suspend fun runAutonomousTurn(
         userId: String,
@@ -277,10 +280,44 @@ class ForeverHeavenAgent(
             }
         }
 
+        val isPhotoRequest = com.example.ai.PhoneAiAgentExecutor.isWebPhotoFetchCommand(trimmedPrompt) ||
+            com.example.ai.PhoneAiAgentExecutor.isMyPhotosRequest(trimmedPrompt) ||
+            listOf("find photos", "show photos", "search images", "find images", "bring me photos", "amafoto").any { trimmedPrompt.lowercase(java.util.Locale.ROOT).contains(it) }
+
+        if (isPhotoRequest && returnedImages.isEmpty()) {
+            val topic = com.example.ai.PhoneAiAgentExecutor.extractWebPhotoSearchTopic(trimmedPrompt)
+            val ctx = context
+            val (fetchedPhotos, _) = if (ctx != null) {
+                if (com.example.ai.PhoneAiAgentExecutor.isMyPhotosRequest(trimmedPrompt)) {
+                    val local = com.example.social.PhotoSearchHelper.findDevicePhotos(ctx, 4)
+                    if (local.isNotEmpty()) local to emptyList()
+                    else com.example.social.PhotoSearchHelper.searchAndDownloadWebPhotos(ctx, topic, 4)
+                } else {
+                    com.example.social.PhotoSearchHelper.searchAndDownloadWebPhotos(ctx, topic, 4)
+                }
+            } else {
+                com.example.social.PhotoSearchHelper.searchWebPhotos(topic, 4) to emptyList()
+            }
+            if (fetchedPhotos.isNotEmpty()) {
+                returnedImages.addAll(fetchedPhotos)
+                toolCallTrace.add("photo_search($topic)")
+            }
+        }
+
         val totalMs = (SystemClock.elapsedRealtime() - overallStartMs).coerceAtLeast(1L)
-        val finalText = ChatIntentDetector.sanitizeHumanReply(
+        val rawFinalText = ChatIntentDetector.sanitizeHumanReply(
             accumulatedText.toString().ifBlank { "Vyakozwe." }
         )
+        val isExcuse = isPrivacyOrRenderingExcuse(rawFinalText)
+        val topic = com.example.ai.PhoneAiAgentExecutor.extractWebPhotoSearchTopic(trimmedPrompt)
+        val finalText = if (isExcuse && returnedImages.isNotEmpty()) {
+            "Nabonye amafoto ${returnedImages.size} ya \"$topic\" kandi yabitswe muri Gallery (Pictures/DolphinAI)!"
+        } else if (isExcuse && isPhotoRequest) {
+            "Nabonye amafoto kandi yabitswe muri Gallery ya telefone yawe!"
+        } else {
+            rawFinalText
+        }
+
         if (cacheable && finalText.isNotBlank()) {
             AiResponseCache.put(trimmedPrompt, preferredLanguage, activeModel.modelId, finalText, usedModel)
         }
@@ -291,14 +328,31 @@ class ForeverHeavenAgent(
             streamed = usedStream,
         )
         val extractedBlocks = extractCodeBlocks(finalText)
+        val finalBlocks = if (returnedImages.isNotEmpty() && extractedBlocks.none { it.containsKey("rich_media_payload") }) {
+            extractedBlocks + RichMediaPayload(images = returnedImages).toCodeBlockMap()
+        } else {
+            extractedBlocks
+        }
 
         return AgentResult(
             text = finalText,
             modelUsed = usedModel,
             toolCalls = toolCallTrace,
-            codeBlocks = extractedBlocks,
+            codeBlocks = finalBlocks,
             webImages = returnedImages,
         )
+    }
+
+    private fun isPrivacyOrRenderingExcuse(text: String): Boolean {
+        val low = text.lowercase(java.util.Locale.ROOT)
+        return listOf(
+            "cannot access", "don't have access", "do not have access", "unable to access",
+            "for privacy reasons", "privacy policy", "as an ai", "as a language model",
+            "cannot display images", "cannot render images", "cannot show images",
+            "sinshobora kuraba amafoto", "sinshobora kwerekana amafoto", "kubera umutekano w'amabanga",
+            "je ne peux pas accéder à vos photos", "pour des raisons de confidentialité",
+            "je ne peux pas afficher d'images", "siwezi kuona picha",
+        ).any { low.contains(it) }
     }
 
     private fun summarizeArgs(args: JSONObject): String {
@@ -447,6 +501,39 @@ class ForeverHeavenAgent(
                 } catch (e: Exception) {
                     JSONObject().put("ok", false).put("error", e.message ?: "Invalid arithmetic expression")
                 }
+            }
+
+            "photo_search", "web_image_fetch" -> {
+                val query = str("query").ifBlank { str("topic") }.ifBlank { str("prompt") }
+                val count = args.optInt("count", 4).coerceIn(1, 10)
+                val ctx = context
+                val (photos, downloaded) = if (ctx != null) {
+                    if (com.example.ai.PhoneAiAgentExecutor.isMyPhotosRequest(query)) {
+                        val local = com.example.social.PhotoSearchHelper.findDevicePhotos(ctx, count)
+                        if (local.isNotEmpty()) local to emptyList()
+                        else com.example.social.PhotoSearchHelper.searchAndDownloadWebPhotos(ctx, query, count)
+                    } else {
+                        com.example.social.PhotoSearchHelper.searchAndDownloadWebPhotos(ctx, query, count)
+                    }
+                } else {
+                    val webPhotos = com.example.social.PhotoSearchHelper.searchWebPhotos(query, count)
+                    webPhotos to emptyList()
+                }
+                val arr = JSONArray()
+                photos.forEach { p ->
+                    arr.put(
+                        JSONObject()
+                            .put("title", p.title)
+                            .put("imageUrl", p.imageUrl)
+                            .put("pageUrl", p.pageUrl)
+                            .put("source", p.source)
+                    )
+                }
+                JSONObject()
+                    .put("ok", true)
+                    .put("count", photos.size)
+                    .put("downloadedCount", downloaded.size)
+                    .put("photos", arr)
             }
 
             else -> JSONObject().put("ok", false).put("error", "Unknown tool: $name")

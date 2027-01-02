@@ -1300,4 +1300,59 @@ class DolphinCoreUpgradeTest {
         assertFalse(com.example.planner.SocialAppActionHelper.isWhatsAppInboxReadCommand("andikira Jean kuri whatsapp ngo amahoro"))
         assertTrue(com.example.ai.PhoneAiAgentExecutor.isPhoneRelatedCommand("mbwira ibintu biri kuri Whatsapp yanje"))
     }
+
+    @Test
+    fun `contact name extraction strictly strips kirundi verbs and extracts clean recipient and message`() {
+        val action = com.example.planner.SocialAppActionHelper.parseContactAction(
+            "ja kuri WhatsApp yanje wandikire Nade UTI; bite wewe"
+        )
+        assertNotNull(action)
+        assertEquals(com.example.planner.ContactActionKind.WHATSAPP_MESSAGE, action?.kind)
+        assertEquals("Nade UTI", action?.targetQuery)
+        assertEquals("bite wewe", action?.messageBody)
+
+        val actionColon = com.example.planner.SocialAppActionHelper.parseContactAction(
+            "wandikire Nade UTI: bite wewe"
+        )
+        assertNotNull(actionColon)
+        assertEquals("Nade UTI", actionColon?.targetQuery)
+        assertEquals("bite wewe", actionColon?.messageBody)
+
+        val stripped = com.example.ai.ChatIntentDetector.stripContactCommandPrefixes(
+            "ja kuri WhatsApp yanje wandikire Nade UTI"
+        )
+        assertEquals("Nade UTI", stripped)
+    }
+
+    @Test
+    fun `whatsapp missing contact fallback opens whatsapp and returns in-app search report`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val action = com.example.planner.ParsedContactAction(
+            kind = com.example.planner.ContactActionKind.WHATSAPP_MESSAGE,
+            targetQuery = "Nade UTI",
+            messageBody = "bite wewe",
+        )
+        val res = com.example.planner.SocialAppActionHelper.executeContactAction(context, action)
+        assertTrue(res.handled)
+        assertTrue(res.replyText.contains("Nade UTI"))
+        assertFalse(res.replyText.contains("Sinabonye izina \"Nade UTI\" muri Contacts zawe. Reba neza"))
+    }
+
+    @Test
+    fun `photo requests are detected without refusal and topic is stripped cleanly`() {
+        assertTrue(com.example.ai.PhoneAiAgentExecutor.isWebPhotoFetchCommand("search the internet and bring me photos of cars"))
+        assertTrue(com.example.ai.PhoneAiAgentExecutor.isWebPhotoFetchCommand("find photos of flowers"))
+        assertTrue(com.example.ai.PhoneAiAgentExecutor.isWebPhotoFetchCommand("find or show my photos"))
+        assertTrue(com.example.ai.PhoneAiAgentExecutor.isWebPhotoFetchCommand("search the web for images of lion"))
+
+        val topic = com.example.ai.PhoneAiAgentExecutor.extractWebPhotoSearchTopic("find photos of Bujumbura")
+        assertEquals("Bujumbura", topic)
+    }
+
+    @Test
+    fun `visual search query never extracts kirundi greeting bite into spider bite query`() {
+        val query = com.example.ai.ChatIntentDetector.extractVisualSearchQuery("ja kuri WhatsApp yanje wandikire Nade UTI; bite wewe")
+        // Should not query "Spider bite" or "bite"
+        assertNull(query)
+    }
 }

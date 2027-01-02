@@ -254,7 +254,7 @@ private fun AppContent(
                     val db = LocalWorkspaceDatabase.getInstance(app)
                     val repository = WorkspaceRepository(dao = db.dao())
                     val backendClient = RenderBackendClient(settingsStore = appSettingsStore)
-                    val agent = ForeverHeavenAgent(repository = repository, backendClient = backendClient)
+                    val agent = ForeverHeavenAgent(repository = repository, backendClient = backendClient, context = app)
                     val networkMonitor = NetworkMonitor(context = app)
                     val prefsStore = PlannerPreferencesStore(context = app)
                     WorkspaceViewModel(

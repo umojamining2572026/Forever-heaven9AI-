@@ -14,6 +14,10 @@ import com.example.overlay.DolphinNotificationStore
 import java.net.URLEncoder
 import java.text.Normalizer
 import java.util.Locale
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 enum class ContactActionKind {
     WHATSAPP_VOICE_CALL,
@@ -195,26 +199,38 @@ object SocialAppActionHelper {
 
         if (!isCallVerb && !isMessageVerb) return null
 
-        // Extract optional message body after "ngo " / "umubwire " / "saying " / "kuwa " / "akisema " / "that "
+        // Extract optional message body after ';' / ':' / ' - ' or keywords like "ngo " / "umubwire " / "saying " / "dis-lui "
         var mainPart = text
         var messageBody = ""
         if (isMessageVerb) {
-            val bodySplit = Regex(
-                """(?i)\s+(?:umubwire\s+ngo|ubwire\s+ngo|ngo|umubwire|ubwire|saying|that|kuwa|kwamba|akisema|mwambie|dis[- ]lui|msg|message)\s+"""
-            ).find(text)
-            if (bodySplit != null) {
-                mainPart = text.substring(0, bodySplit.range.first).trim()
-                messageBody = text.substring(bodySplit.range.last + 1)
+            val punctSplit = Regex("""\s*;\s*|\s*:\s*|\s+-\s+""").find(text)
+            if (punctSplit != null) {
+                mainPart = text.substring(0, punctSplit.range.first).trim()
+                messageBody = text.substring(punctSplit.range.last + 1)
+                    .replace(Regex("""(?i)^(?:umubwire\s+ngo|ubwire\s+ngo|ngo|umubwire|ubwire|saying|that|kuwa|kwamba|akisema|mwambie|dis[- ]lui|msg|message)\s+"""), "")
                     .replace(Regex("""(?i)\s+(?:hama|hanyuma|maze|ugaca|igaca)\s+(?:unsubize|impa|umpa|ubwire|umbwire).*$"""), "")
+                    .trim('"', '\'')
                     .trim()
+            } else {
+                val bodySplit = Regex(
+                    """(?i)\s+(?:umubwire\s+ngo|ubwire\s+ngo|ngo|umubwire|ubwire|saying|that|kuwa|kwamba|akisema|mwambie|dis[- ]lui|msg|message)\s+"""
+                ).find(text)
+                if (bodySplit != null) {
+                    mainPart = text.substring(0, bodySplit.range.first).trim()
+                    messageBody = text.substring(bodySplit.range.last + 1)
+                        .replace(Regex("""(?i)\s+(?:hama|hanyuma|maze|ugaca|igaca)\s+(?:unsubize|impa|umpa|ubwire|umbwire).*$"""), "")
+                        .trim('"', '\'')
+                        .trim()
+                }
             }
         }
 
-        // Remove known platform names, verbs, and Kirundi/French/English/Swahili filler words
+        // Remove known command verbs, Kirundi phrases ("ja kuri", "wandikire", "hamagara", "bwira"), platform names, and filler words
         var target = mainPart
+            .replace(Regex("""(?i)\b(ja\s+kuri|jya\s+kuri|genda\s+kuri|va\s+kuri|go\s+to|navigate\s+to)\s+"""), " ")
             .replace(
                 Regex(
-                    """(?i)\b(please|tafadhali|ndagusaba|kora|go|genda|kuri|ku|on|via|using|with|kwa|na|wa|mu|muri|yanje|yangu|yacu|yawe|uyu|uno|uyo|urya|nawe|mwijwi|face\s*book|facebook|fb|messenger|mesenger|messenja|whatsapp|watsap|whatsap|wasap|ntelephone|ntelefone|nterefone|terefona|telefone|telephone|mumpamagarire|mpamagarire|hamagara|duhamagare|call|dial|ring|video|voice|audio|piga|mpigie|pigia|simu|andikira|andikire|andikite|wandikire|wandikite|wandikira|mwandikire|umwandikire|mumwandikire|ndamwandikire|nyandikira|nyandikire|rundikira|rungikira|umurungikire|ndungikira|runkikira|mwandikie|andikia|subiza|musubize|umwishure|ishura|ishure|reply|repondre|répondre|repond|jibu|mjibu|tuma|ubutumwa|ujumbe|message|msg|text|dm|inbox|chat|send|write|ecris|écris|envoie|to|for|my|inshuti|umuntu|umunywanyi|open|fungura|ugurura|fungua|gaca|igaca|ugaca|ubikora|ibikora|maze|unsubize|impa|inyishu|ko|yabikoze|ngo|umubwire|ubwire)\b"""
+                    """(?i)\b(ja|jya|genda|go|va|kuri|ku|muri|mu|kwa|wa|na|yanje|yangu|yacu|yawe|mon|ma|mes|my|uyu|uno|uyo|urya|nawe|mwijwi|face\s*book|facebook|fb|messenger|mesenger|messenja|whatsapp|watsap|whatsap|wasap|ntelephone|ntelefone|nterefone|terefona|telefone|telephone|mumpamagarire|mpamagarire|hamagara|duhamagare|call|dial|ring|video|voice|audio|piga|mpigie|pigia|simu|andikira|andikire|andikite|wandikire|wandikite|wandikira|mwandikire|umwandikire|mumwandikire|ndamwandikire|nyandikira|nyandikire|rundikira|rungikira|umurungikire|ndungikira|runkikira|mwandikie|andikia|subiza|musubize|umwishure|ishura|ishure|reply|repondre|répondre|repond|jibu|mjibu|bwira|mbwira|umbwire|ubwire|umubwire|mwambie|dis[- ]lui|tuma|ubutumwa|ujumbe|message|msg|text|dm|inbox|chat|send|write|ecris|écris|envoie|to|for|inshuti|umuntu|umunywanyi|open|fungura|ugurura|fungua|gaca|igaca|ugaca|ubikora|ibikora|maze|unsubize|impa|inyishu|ko|yabikoze|ngo|please|tafadhali|ndagusaba|kora|on|via|using|with)\b"""
                 ),
                 " "
             )
@@ -327,10 +343,20 @@ object SocialAppActionHelper {
         }
 
         val match = findBestContact(context, action.targetQuery)
-            ?: return ContactActionResult(
+        if (match == null) {
+            // Fallback: If contact is not found in Android Contacts, fall back to opening WhatsApp
+            // and using WhatsApp's in-app search bar to find targetQuery and send messageBody
+            if (action.kind == ContactActionKind.WHATSAPP_MESSAGE ||
+                action.kind == ContactActionKind.WHATSAPP_VOICE_CALL ||
+                action.kind == ContactActionKind.WHATSAPP_VIDEO_CALL
+            ) {
+                return executeWhatsAppSearchFallback(context, action)
+            }
+            return ContactActionResult(
                 handled = true,
                 replyText = "Sinabonye izina \"${action.targetQuery}\" muri Contacts zawe. Reba neza uko ryanditse canke uvuge inomero ya telefone."
             )
+        }
 
         return executeWithPhoneNumber(
             context = context,
@@ -338,6 +364,73 @@ object SocialAppActionHelper {
             phoneNumber = match.phoneNumber,
             contactId = match.contactId,
             action = action,
+        )
+    }
+
+    /**
+     * Fallback when contact is not found in Android Contacts:
+     * Opens WhatsApp, stages the message body in clipboard, and triggers in-app search via accessibility.
+     */
+    private fun executeWhatsAppSearchFallback(context: Context, action: ParsedContactAction): ContactActionResult {
+        val targetName = action.targetQuery
+        val body = action.messageBody
+
+        if (body.isNotBlank()) {
+            runCatching {
+                val cm = context.getSystemService(ClipboardManager::class.java)
+                cm?.setPrimaryClip(ClipData.newPlainText("Dolphin WhatsApp Message", body))
+            }
+        }
+
+        val pm = context.packageManager
+        val waPkg = listOf(WA_PKG, WA_BIZ_PKG).firstOrNull { pm.getLaunchIntentForPackage(it) != null }
+        val openIntent = waPkg?.let { pm.getLaunchIntentForPackage(it) }?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val opened = openIntent?.let {
+            runCatching { context.startActivity(it); true }.getOrDefault(false)
+        } ?: false
+
+        if (opened && com.example.agent.DolphinAccessibilityService.isRunning()) {
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+                kotlinx.coroutines.delay(800)
+                val searchClicked = com.example.agent.DolphinAccessibilityService.clickVisibleControl("Search") ||
+                    com.example.agent.DolphinAccessibilityService.clickVisibleControl("Rechercher") ||
+                    com.example.agent.DolphinAccessibilityService.clickVisibleControl("Rondera") ||
+                    com.example.agent.DolphinAccessibilityService.clickVisibleControl("Shaka")
+                if (searchClicked) {
+                    kotlinx.coroutines.delay(400)
+                    com.example.agent.DolphinAccessibilityService.typeText(targetName)
+                    kotlinx.coroutines.delay(600)
+                    val contactClicked = com.example.agent.DolphinAccessibilityService.clickVisibleControl(targetName)
+                    if (contactClicked && body.isNotBlank()) {
+                        kotlinx.coroutines.delay(400)
+                        com.example.agent.DolphinAccessibilityService.typeText(body)
+                        kotlinx.coroutines.delay(300)
+                        com.example.agent.DolphinAccessibilityService.clickVisibleControl("Send") ||
+                            com.example.agent.DolphinAccessibilityService.clickVisibleControl("Envoyer") ||
+                            com.example.agent.DolphinAccessibilityService.clickVisibleControl("Tuma") ||
+                            com.example.agent.DolphinAccessibilityService.pressImeEnter()
+                    }
+                }
+            }
+        }
+
+        val replyMsg = if (opened) {
+            if (body.isNotBlank()) {
+                "Sinabonye \"$targetName\" muri Contacts za telefone, ariko nafunguye WhatsApp nshakisha \"$targetName\" mu bashakiro bwa WhatsApp kugira ndungike: \"$body\"!"
+            } else {
+                "Sinabonye \"$targetName\" muri Contacts za telefone, ariko nafunguye WhatsApp nshakisha \"$targetName\" mu bashakiro bwa WhatsApp!"
+            }
+        } else {
+            "Sinabonye izina \"$targetName\" muri Contacts zawe kandi sinashoboye gufungura WhatsApp. Suzuma ko WhatsApp iri kuri iyi telefone."
+        }
+
+        return ContactActionResult(
+            handled = true,
+            replyText = replyMsg,
+            actionUrl = "https://wa.me/",
+            shouldNotifyConfirmation = false,
         )
     }
 

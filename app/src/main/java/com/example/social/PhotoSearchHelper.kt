@@ -448,9 +448,51 @@ object PhotoSearchHelper {
         }.getOrDefault(emptyList())
     }
 
+    /**
+     * Finds local photos stored on the device's external storage / MediaStore.
+     */
+    fun findDevicePhotos(context: Context, limit: Int = 4): List<com.example.ai.WebPhotoItem> {
+        val list = mutableListOf<com.example.ai.WebPhotoItem>()
+        runCatching {
+            val projection = arrayOf(
+                android.provider.MediaStore.Images.Media._ID,
+                android.provider.MediaStore.Images.Media.DISPLAY_NAME,
+            )
+            val sortOrder = "${android.provider.MediaStore.Images.Media.DATE_ADDED} DESC"
+            context.contentResolver.query(
+                android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                projection,
+                null,
+                null,
+                sortOrder,
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(android.provider.MediaStore.Images.Media._ID)
+                val nameCol = cursor.getColumnIndexOrThrow(android.provider.MediaStore.Images.Media.DISPLAY_NAME)
+                while (cursor.moveToNext() && list.size < limit) {
+                    val id = cursor.getLong(idCol)
+                    val name = cursor.getString(nameCol) ?: "Gallery Photo"
+                    val contentUri = android.content.ContentUris.withAppendedId(
+                        android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        id,
+                    )
+                    list.add(
+                        com.example.ai.WebPhotoItem(
+                            title = name,
+                            imageUrl = contentUri.toString(),
+                            pageUrl = contentUri.toString(),
+                            source = "Gallery",
+                        )
+                    )
+                }
+            }
+        }
+        return list
+    }
+
     private fun queryWikipediaPhotos(query: String, limit: Int): List<com.example.ai.WebPhotoItem> {
         return runCatching {
-            val enc = URLEncoder.encode(query.trim(), "UTF-8")
+            val cleanQuery = query.trim()
+            val enc = URLEncoder.encode(cleanQuery, "UTF-8")
             val url = "https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=$enc&gsrlimit=$limit&prop=pageimages&pithumbsize=1024&format=json&origin=*"
             val conn = (URL(url).openConnection() as java.net.HttpURLConnection).apply {
                 requestMethod = "GET"
@@ -463,10 +505,13 @@ object PhotoSearchHelper {
             val pagesObj = JSONObject(body).optJSONObject("query")?.optJSONObject("pages") ?: return emptyList()
             val list = mutableListOf<com.example.ai.WebPhotoItem>()
             val keys = pagesObj.keys()
+            val allowSpider = cleanQuery.contains("spider", ignoreCase = true)
             while (keys.hasNext()) {
                 val page = pagesObj.optJSONObject(keys.next()) ?: continue
                 val thumb = page.optJSONObject("thumbnail")?.optString("source").orEmpty().trim()
                 val title = page.optString("title").trim()
+                // Filter out unrelated "spider bite" or placeholder cards unless user queried for spider
+                if (!allowSpider && title.contains("spider bite", ignoreCase = true)) continue
                 if (thumb.startsWith("https://")) {
                     list.add(
                         com.example.ai.WebPhotoItem(

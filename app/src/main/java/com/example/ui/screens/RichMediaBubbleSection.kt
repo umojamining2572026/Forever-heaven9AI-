@@ -83,7 +83,11 @@ fun InlineStoryWithPhotos(
             .filter { it.isNotBlank() }
     }
 
-    if (photos.isEmpty()) {
+    val validPhotos = remember(photos) {
+        photos.filter { isValidDisplayPhoto(it) }
+    }
+
+    if (validPhotos.isEmpty()) {
         Text(
             text = text,
             style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp),
@@ -99,27 +103,27 @@ fun InlineStoryWithPhotos(
         if (paragraphs.size >= 2) {
             var photoIdx = 0
             // Place a crisp hero photo right after paragraph 1, then weave the rest naturally
-            val interval = if (photos.size >= paragraphs.size) 1 else maxOf(1, paragraphs.size / photos.size)
+            val interval = if (validPhotos.size >= paragraphs.size) 1 else maxOf(1, paragraphs.size / validPhotos.size)
             paragraphs.forEachIndexed { pIdx, paragraph ->
                 Text(
                     text = paragraph,
                     style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp),
                     color = textColor,
                 )
-                val shouldInsertPhoto = photoIdx < photos.size && (
+                val shouldInsertPhoto = photoIdx < validPhotos.size && (
                     pIdx == 0 || ((pIdx + 1) % interval == 0 && pIdx < paragraphs.lastIndex)
                 )
                 if (shouldInsertPhoto) {
                     EditorialStoryPhotoCard(
-                        photo = photos[photoIdx],
+                        photo = validPhotos[photoIdx],
                         testTag = "story_inline_photo_${messageId}_$photoIdx",
-                        onClick = { onOpenPhoto(photos[photoIdx]) },
+                        onClick = { onOpenPhoto(validPhotos[photoIdx]) },
                     )
                     photoIdx++
                 }
             }
-            if (photoIdx < photos.size) {
-                val remaining = photos.subList(photoIdx, photos.size)
+            if (photoIdx < validPhotos.size) {
+                val remaining = validPhotos.subList(photoIdx, validPhotos.size)
                 if (remaining.size == 1) {
                     EditorialStoryPhotoCard(
                         photo = remaining.first(),
@@ -151,18 +155,18 @@ fun InlineStoryWithPhotos(
                 color = textColor,
             )
             EditorialStoryPhotoCard(
-                photo = photos.first(),
+                photo = validPhotos.first(),
                 testTag = "story_inline_photo_${messageId}_0",
-                onClick = { onOpenPhoto(photos.first()) },
+                onClick = { onOpenPhoto(validPhotos.first()) },
             )
-            if (photos.size > 1) {
+            if (validPhotos.size > 1) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    photos.drop(1).forEachIndexed { idx, photo ->
+                    validPhotos.drop(1).forEachIndexed { idx, photo ->
                         WebPhotoCard(
                             photo = photo,
                             testTag = "web_photo_${messageId}_${idx + 1}",
@@ -241,6 +245,41 @@ private fun EditorialStoryPhotoCard(
     }
 }
 
+private fun isValidDisplayPhoto(photo: WebPhotoItem): Boolean {
+    val url = photo.imageUrl.trim()
+    if (!url.startsWith("https://") && !url.startsWith("http://") && !url.startsWith("content://")) {
+        return false
+    }
+    val low = url.lowercase(java.util.Locale.ROOT)
+    val titleLow = photo.title.lowercase(java.util.Locale.ROOT)
+    val junkPatterns = listOf(
+        "placeholder", "blank", "1x1", "pixel", "favicon", "no_image", "noimage",
+        "default_image", "spider bite", "spider_bite", "spider-bite", "disambig",
+        ".svg", "commons-logo", "wikimedia-logo", "wiki-logo"
+    )
+    if (junkPatterns.any { low.contains(it) || titleLow.contains(it) }) {
+        return false
+    }
+    return true
+}
+
+private fun isValidDisplayArticle(article: NewsArticleItem): Boolean {
+    val url = article.imageUrl.trim()
+    if (!url.startsWith("https://") && !url.startsWith("http://")) {
+        return false
+    }
+    val low = url.lowercase(java.util.Locale.ROOT)
+    val titleLow = article.title.lowercase(java.util.Locale.ROOT)
+    val junkPatterns = listOf(
+        "placeholder", "blank", "1x1", "pixel", "favicon", "no_image",
+        "spider bite", "spider_bite", "spider-bite", "disambig", ".svg"
+    )
+    if (junkPatterns.any { low.contains(it) || titleLow.contains(it) }) {
+        return false
+    }
+    return true
+}
+
 @Composable
 fun RichMediaBubbleSection(
     media: RichMediaPayload,
@@ -250,19 +289,30 @@ fun RichMediaBubbleSection(
 ) {
     val context = LocalContext.current
 
+    val validImages = remember(media.images) {
+        media.images.filter { isValidDisplayPhoto(it) }
+    }
+    val validArticles = remember(media.articles) {
+        media.articles.filter { isValidDisplayArticle(it) }
+    }
+
+    if (validImages.isEmpty() && validArticles.isEmpty() && media.videoSearchUrl.isBlank()) {
+        return
+    }
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // Horizontal scrollable photo strip (only when photos were not already woven inline)
-        if (includePhotos && media.images.isNotEmpty()) {
+        // Horizontal scrollable photo strip (only when valid photos are available)
+        if (includePhotos && validImages.isNotEmpty()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                media.images.forEachIndexed { idx, photo ->
+                validImages.forEachIndexed { idx, photo ->
                     WebPhotoCard(
                         photo = photo,
                         testTag = "web_photo_${messageId}_$idx",
@@ -279,10 +329,10 @@ fun RichMediaBubbleSection(
             }
         }
 
-        // Structured news article cards with thumbnail + Read & Video buttons
-        if (media.articles.isNotEmpty()) {
+        // Structured news article cards with thumbnail + Read & Video buttons (only valid articles with images)
+        if (validArticles.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                media.articles.forEachIndexed { idx, article ->
+                validArticles.forEachIndexed { idx, article ->
                     NewsArticleCard(
                         article = article,
                         testTag = "news_article_${messageId}_$idx",
@@ -299,9 +349,11 @@ fun RichMediaBubbleSection(
         }
 
         // General video search CTA
-        if (media.videoSearchUrl.isNotBlank()) {
+        val videoUrl = media.videoSearchUrl.trim()
+        val isValidVideo = videoUrl.startsWith("https://") && !videoUrl.contains("spider+bite", ignoreCase = true)
+        if (isValidVideo && (validImages.isNotEmpty() || validArticles.isNotEmpty())) {
             Button(
-                onClick = { NewsAndMediaClient.openExternalUrl(context, media.videoSearchUrl) },
+                onClick = { NewsAndMediaClient.openExternalUrl(context, videoUrl) },
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = Sapphire500,
@@ -319,7 +371,7 @@ fun RichMediaBubbleSection(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = if (media.articles.isNotEmpty()) "Reba Ama Video y'Amakuru" else "Reba Video Zijanye n'Ibi",
+                    text = if (validArticles.isNotEmpty()) "Reba Ama Video y'Amakuru" else "Reba Video Zijanye n'Ibi",
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )

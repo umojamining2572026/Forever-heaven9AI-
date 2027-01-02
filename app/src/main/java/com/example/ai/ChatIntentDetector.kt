@@ -161,21 +161,22 @@ object ChatIntentDetector {
         val low = text.lowercase(Locale.ROOT).trimEnd('?', '!', '.')
         if (low in GREETING_OR_SKIP_WORDS) return null
 
-        // Skip pure code/programming or math tasks
+        // Skip pure code/programming, math tasks, or messaging/contact commands
         val skipHints = listOf(
             "kotlin", "python", "javascript", "typescript", "html", "css", "sql",
             "json", "xml", "gradle", "code", "bug", "error", "compile", "function",
             "class ", "algorithm", "module", "api ", "server", "invoice", "calculate",
             "bahindure", "tradui", "translate", "soma iyi", "andika ubutumwa", "draft ",
-            "sms ", "whatsapp", "email", "ibaruwa", "urwandiko"
+            "sms ", "whatsapp", "email", "ibaruwa", "urwandiko", "wandikire ", "andikire ",
+            "hamagara ", "bite wewe",
         )
         if (skipHints.any { low.contains(it) }) return null
         if (Regex("""^[0-9+\-*/().\s=]+$""").matches(text)) return null
 
-        // Clean common question, history, and story prefixes across Kirundi, English, French, Swahili
+        // Clean common question, history, story prefixes, and Kirundi greetings across Kirundi, English, French, Swahili
         val cleaned = text
             .replace(
-                Regex("""(?i)\b(ni\s+iki|niki|ndagusaba|mbwira|umbwire|mbwire|sobanura|nsobanurira|nyereka|impa|mpa|umpa|nzana|zanira|unzanire|nzanire|duhe|nshaka|ndabe|urabe|kuraba|ni\s+ande|ni\s+hehe|amateka|inkuru|ubuzima|ibyerekeye|vyerekeye|ijanye|ajanye|bijanye|namafoto|n'?amafoto|amafoto|ifoto|ishiramo|ushiramwo|hamwe|arikumwe|what\s+is|who\s+is|where\s+is|tell\s+me\s+about|explain|show\s+me|give\s+me|history\s+of|story\s+of|biography\s+of|with\s+photos?|with\s+images?|c'est\s+quoi|qui\s+est|parle[- ]moi\s+de|explique|histoire\s+de|histoire\s+d'|vie\s+de|biographie\s+de|avec\s+photos?|ni\s+nini|nieleze|eleza|historia\s+ya|hadithi\s+ya|maisha\s+ya|kuhusu|about|kuri|ibijyanye\s+na|iby'|ibya|vy'|vya|y'|bw'|by'|bwa|bya|rya|rwa|wa|w'|ya|yo|yu|za|z'|ku|mu|muri|na|no|ngo|ko|kuko|ubu|none|ejo|canke|ariko|gusa|la|le|les|de|du|des|et|the|for|and|from)\b"""),
+                Regex("""(?i)\b(ni\s+iki|niki|ndagusaba|mbwira|umbwire|mbwire|bwira|sobanura|nsobanurira|nyereka|impa|mpa|umpa|nzana|zanira|unzanire|nzanire|duhe|nshaka|ndabe|urabe|kuraba|ni\s+ande|ni\s+hehe|amateka|inkuru|ubuzima|ibyerekeye|vyerekeye|ijanye|ajanye|bijanye|namafoto|n'?amafoto|amafoto|ifoto|ishiramo|ushiramwo|hamwe|arikumwe|bite\s+wewe|bite|uraho|umeze|umeze\s+gute|mwaramutse|mwiriwe|bwakeye|amahoro|amakuru|what\s+is|who\s+is|where\s+is|tell\s+me\s+about|explain|show\s+me|give\s+me|history\s+of|story\s+of|biography\s+of|with\s+photos?|with\s+images?|c'est\s+quoi|qui\s+est|parle[- ]moi\s+de|explique|histoire\s+de|histoire\s+d'|vie\s+de|biographie\s+de|avec\s+photos?|ni\s+nini|nieleze|eleza|historia\s+ya|hadithi\s+ya|maisha\s+ya|kuhusu|about|kuri|ibijyanye\s+na|iby'|ibya|vy'|vya|y'|bw'|by'|bwa|bya|rya|rwa|wa|w'|ya|yo|yu|za|z'|ku|mu|muri|na|no|ngo|ko|kuko|ubu|none|ejo|canke|ariko|gusa|la|le|les|de|du|des|et|the|for|and|from)\b"""),
                 " "
             )
             .replace(Regex("""(?i)\by(?=(?:ubuzima|amateka|umubumbe|isi|ukwezi|izuba|inyenyeri|ikiyaga|afrika|afurika|amerika|iburundi|irwanda)\b)"""), "")
@@ -185,7 +186,28 @@ object ChatIntentDetector {
 
         val words = cleaned.split(" ").filter { it.length >= 3 }
         if (words.isEmpty()) return null
-        return normalizeVisualTopic(words.take(5).joinToString(" "))
+        val queryCandidate = words.take(5).joinToString(" ")
+        // Prevent pure greeting or noise tokens from querying Wikipedia/Wikimedia (e.g. "bite" returning "Spider bite")
+        if (queryCandidate.equals("bite", ignoreCase = true) || queryCandidate.equals("wewe", ignoreCase = true)) {
+            return null
+        }
+        return normalizeVisualTopic(queryCandidate)
+    }
+
+    /**
+     * Strips Kirundi/French/English command prefixes ("ja kuri", "wandikire", "hamagara", "bwira")
+     * from a recipient name string so the contact name is strictly the person's name (e.g. "Nade UTI").
+     */
+    fun stripContactCommandPrefixes(raw: String): String {
+        return raw.trim()
+            .replace(Regex("""(?i)\b(ja\s+kuri|jya\s+kuri|genda\s+kuri|va\s+kuri|go\s+to|navigate\s+to)\s+"""), " ")
+            .replace(
+                Regex("""(?i)\b(ja|jya|genda|go|va|kuri|ku|muri|mu|kwa|wa|na|yanje|yangu|yawe|yacu|mon|ma|mes|my|uyu|uno|uyo|urya|nawe|mwijwi|whatsapp|watsap|whatsap|wasap|facebook|fb|messenger|mesenger|messenja|wandikire|wandikite|wandikira|andikire|andikira|andikite|mwandikire|umwandikire|mumwandikire|ndamwandikire|nyandikira|nyandikire|rundikira|rungikira|umurungikire|ndungikira|subiza|musubize|ishura|ishure|reply|repondre|répondre|repond|jibu|mjibu|bwira|mbwira|umbwire|ubwire|umubwire|dis[- ]lui|mwambie|hamagara|mpamagarire|mumpamagarire|duhamagare|call|dial|ring|piga|mpigie|pigia|tuma|ubutumwa|ujumbe|message|msg|text|dm|inbox|chat|send|write|ecris|écris|envoie|to|for|inshuti|umuntu|umunywanyi|open|fungura|ugurura|fungua|please|tafadhali|ndagusaba|kora|on|via|using|with)\b"""),
+                " "
+            )
+            .replace(Regex("""[?!.,;:"']+"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
     }
 
     /**
