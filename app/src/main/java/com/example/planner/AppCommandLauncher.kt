@@ -1,5 +1,6 @@
 package com.example.planner
 
+import android.app.SearchManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -87,10 +88,79 @@ object AppCommandLauncher {
             (low.contains("kuramo") && (low.contains("ururirimbo") || low.contains("indirimbo") || low.contains("video")))
     }
 
+    fun isVlcPlaybackCommand(rawText: String): Boolean {
+        val low = rawText.trim().lowercase(Locale.ROOT)
+        return low.contains("vlc") || low.contains("org.videolan.vlc")
+    }
+
+    fun tryExecuteVlcCommand(context: Context, rawText: String): PhoneCommandResult? {
+        if (!isVlcPlaybackCommand(rawText)) return null
+        val query = extractVlcSongQuery(rawText)
+        val vlcPkg = "org.videolan.vlc"
+        val pm = context.packageManager
+
+        val intentsToTry = listOf(
+            Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+                setPackage(vlcPkg)
+                putExtra("android.intent.extra.media.SEARCH_QUERY", query)
+                putExtra(SearchManager.QUERY, query)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+            Intent(Intent.ACTION_VIEW).apply {
+                setPackage(vlcPkg)
+                setDataAndType(Uri.parse("content://media/external/audio/media"), "audio/*")
+                putExtra("android.intent.extra.media.SEARCH_QUERY", query)
+                putExtra(SearchManager.QUERY, query)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+            pm.getLaunchIntentForPackage(vlcPkg)?.apply {
+                putExtra(SearchManager.QUERY, query)
+                putExtra("query", query)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        ).filterNotNull()
+
+        var opened = false
+        for (intent in intentsToTry) {
+            if (safeStart(context, intent)) {
+                opened = true
+                break
+            }
+        }
+
+        if (!opened) {
+            copyToClipboard(context, "Dolphin VLC Song", query)
+            val launchFallback = pm.getLaunchIntentForPackage(vlcPkg)?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (launchFallback != null) {
+                opened = safeStart(context, launchFallback)
+            }
+        }
+
+        return PhoneCommandResult(
+            handled = true,
+            replyText = if (opened) {
+                "Nafunguye VLC ngo ndagurangire \"$query\"!"
+            } else {
+                "VLC ntiraba iri kuri iyi telefone, ariko izina ry'indirimbo \"$query\" ryashizwe muri clipboard."
+            }
+        )
+    }
+
+    private fun extractVlcSongQuery(rawText: String): String {
+        var cleaned = rawText.trim()
+            .replace(Regex("""(?i)\b(shira|ururirimbo|indirimbo|akaririmbo|song|music|play|muri\s+vlc|kuri\s+vlc|vlc|org\.videolan\.vlc)\b"""), " ")
+            .replace(Regex("""(?i)\b(ya|rwa|rya|y'|rw'|bya|kwa|from|by)\b"""), " ")
+            .replace(Regex("""[",.:;!?]+"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        return cleaned.ifBlank { rawText }
+    }
+
     fun looksLikePhoneCommand(rawText: String): Boolean {
         val text = rawText.trim()
         if (text.isBlank()) return false
         val low = text.lowercase(Locale.ROOT)
+        if (isVlcPlaybackCommand(text)) return true
         if (isDownloadOrVidmateCommand(text)) return true
         val asksAppList = (low.contains("apps") || low.contains("applications") || low.contains("ama app") || low.contains("ma app")) &&
             (low.contains("ziri") || low.contains("list") || low.contains("reka") || low.contains("nyereka") || low.contains("show") || low.contains("all") || low.contains("zose") || low == "apps")
@@ -106,6 +176,11 @@ object AppCommandLauncher {
         val text = rawText.trim()
         if (text.isBlank()) return null
         val low = text.lowercase(Locale.ROOT)
+
+        // 0. VLC playback command
+        if (isVlcPlaybackCommand(text)) {
+            return tryExecuteVlcCommand(context, text)
+        }
 
         // 1. VidMate / Download song or video command
         if (isDownloadOrVidmateCommand(text)) {

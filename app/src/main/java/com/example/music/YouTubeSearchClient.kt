@@ -37,12 +37,26 @@ object YouTubeSearchClient {
 
     fun isValidVideoId(videoId: String): Boolean = VIDEO_ID_REGEX.matches(videoId.trim())
 
+    fun cleanYouTubeQuery(raw: String): String {
+        var cleaned = raw.trim()
+            .replace(Regex("""(?i)\b(genda\s+kuri|fungura|open|ouvre|go\s+to|kuri\s+youtube|muri\s+youtube|youtube)\b"""), " ")
+            .replace(Regex("""(?i)\b(ururirimbo\s+rwa|ururirimbo\s+rwo|ururimbo\s+rwa|ururimbo\s+rwo|indirimbo\s+ya|indirimbo\s+y['']|akaririmbo\s+ka|akaririmbo\s+ko|song\s+of|music\s+by)\b"""), " ")
+            .replace(Regex("""(?i)\b(ndonderera|curanga|shira|shirira|zana|zanira|rondera|shaka|play|search|find|bring|listen\s+to|ecoute|écoute)\b"""), " ")
+            .replace(Regex("""[",.:;!?]+"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        if (cleaned.equals("diamond", ignoreCase = true)) {
+            cleaned = "Diamond Platnumz"
+        }
+        return cleaned.ifBlank { raw }
+    }
+
     suspend fun searchVideos(
         query: String,
         backendClient: RenderBackendClient? = null,
         limit: Int = 6,
     ): List<YouTubeVideoItem> = withContext(Dispatchers.IO) {
-        val cleanQuery = query.trim()
+        val cleanQuery = cleanYouTubeQuery(query)
         if (cleanQuery.length < 2) return@withContext emptyList()
         val safeLimit = limit.coerceIn(1, 10)
 

@@ -46,10 +46,11 @@ Core Directives:
    - find_user_by_phone: look up a saved local contact by E.164 phone number.
    - photo_search / web_image_fetch: retrieve high-resolution photos/images for any topic or link, downloading them to Gallery (Pictures/DolphinAI) and returning them to the user.
 4. Photo & Media Requests: When asked to find, show, or fetch photos or search the web for images, NEVER apologize or output excuses about privacy limitations, lack of browsing, or inability to display photos. Immediately invoke the "photo_search" or "web_image_fetch" tool with the search query to retrieve and display the images.
-5. Honest Task Reporting: When executing multi-step tasks, report status accurately using Pending, In progress, Completed, Failed, or Requires authorization. State what succeeded, what failed, and what remains unfinished.
-6. Privacy & Safety: NEVER perform facial recognition to identify private strangers, take covert photos, bypass Android privacy indicators, or send unsolicited mass messages.
-7. Keep all source code, identifiers, and technical configs in clean English.
-8. Universal Multilingual Communication: Automatically detect the language the user writes in and respond fluently in THAT exact language (supports Kirundi, English, French, Swahili, Arabic, Spanish, Portuguese, Chinese, German, Hindi, Russian, Japanese, Korean, Italian, and other world languages). Preserve full meaning when translating."""
+5. VLC Song Playback: When asked to play a song in VLC (e.g., "shira indirimbo ... muri vlc"), never refuse or output security/rendering excuses. Immediately launch VLC with the exact song title and artist.
+6. Honest Task Reporting: When executing multi-step tasks, report status accurately using Pending, In progress, Completed, Failed, or Requires authorization. State what succeeded, what failed, and what remains unfinished.
+7. Privacy & Safety: NEVER perform facial recognition to identify private strangers, take covert photos, bypass Android privacy indicators, or send unsolicited mass messages.
+8. Keep all source code, identifiers, and technical configs in clean English.
+9. Universal Multilingual Communication: Automatically detect the language the user writes in and respond fluently in THAT exact language (supports Kirundi, English, French, Swahili, Arabic, Spanish, Portuguese, Chinese, German, Hindi, Russian, Japanese, Korean, Italian, and other world languages). Preserve full meaning when translating."""
 
 data class AgentResult(
     val text: String,
@@ -78,6 +79,20 @@ class ForeverHeavenAgent(
         streamingEnabled: Boolean = true,
         onStreamDelta: ((String) -> Unit)? = null,
     ): AgentResult {
+        val trimmedPrompt = prompt.trim().ifBlank { "Describe and analyze this image." }
+
+        if (com.example.planner.AppCommandLauncher.isVlcPlaybackCommand(trimmedPrompt) && context != null) {
+            val vlcRes = com.example.planner.AppCommandLauncher.tryExecuteVlcCommand(context, trimmedPrompt)
+            if (vlcRes != null && vlcRes.handled) {
+                return AgentResult(
+                    text = vlcRes.replyText,
+                    modelUsed = "vlc_launcher",
+                    toolCalls = listOf("vlc_playback_launcher"),
+                    codeBlocks = emptyList(),
+                )
+            }
+        }
+
         val toolCallTrace = mutableListOf<String>()
         val returnedImages = mutableListOf<WebPhotoItem>()
         val historyJson = JSONArray()
@@ -92,7 +107,6 @@ class ForeverHeavenAgent(
             }
         }
 
-        val trimmedPrompt = prompt.trim().ifBlank { "Describe and analyze this image." }
         val routing = AiModelRouter.route(
             prompt = trimmedPrompt,
             preferredModel = modelOption,

@@ -106,6 +106,8 @@ object DolphinScreenAgent {
     fun isMultiStepAutonomousGoal(rawPrompt: String): Boolean {
         val low = " ${rawPrompt.trim().lowercase(Locale.ROOT)} "
         if (low.isBlank()) return false
+        val generativeHints = listOf("inkuru", "story", "histoire", "pdf", "wandika", "andika", "nkorera", "shushanya", "tengeneza", "generate", "essay", "poem", "summary", "igice", "igisigo")
+        if (generativeHints.any { low.contains(it) }) return false
         return AUTONOMOUS_GOAL_CUES.any { low.contains(it) }
     }
 

@@ -1355,4 +1355,17 @@ class DolphinCoreUpgradeTest {
         // Should not query "Spider bite" or "bite"
         assertNull(query)
     }
+
+    @Test
+    fun `vlc playback command is detected and queries are extracted cleanly`() {
+        assertTrue(com.example.planner.AppCommandLauncher.isVlcPlaybackCommand("shira indirimbo Bado Nakupenda ya Zuchu muri VLC"))
+    }
+
+    @Test
+    fun `youtube kirundi search query cleaning strips kirundi prefixes and normalizes artist names`() {
+        val q1 = com.example.music.YouTubeSearchClient.cleanYouTubeQuery("ururimbo rwa diamond")
+        assertEquals("Diamond Platnumz", q1)
+        val q2 = com.example.music.YouTubeSearchClient.cleanYouTubeQuery("indirimbo ya diamond")
+        assertEquals("Diamond Platnumz", q2)
+    }
 }

@@ -210,6 +210,20 @@ object ChatIntentDetector {
             .trim()
     }
 
+    fun cleanYouTubeQuery(raw: String): String {
+        var cleaned = raw.trim()
+            .replace(Regex("""(?i)\b(genda\s+kuri|fungura|open|ouvre|go\s+to|kuri\s+youtube|muri\s+youtube|youtube)\b"""), " ")
+            .replace(Regex("""(?i)\b(ururirimbo\s+rwa|ururirimbo\s+rwo|ururimbo\s+rwa|ururimbo\s+rwo|indirimbo\s+ya|indirimbo\s+y['']|akaririmbo\s+ka|akaririmbo\s+ko|song\s+of|music\s+by)\b"""), " ")
+            .replace(Regex("""(?i)\b(ndonderera|curanga|shira|shirira|zana|zanira|rondera|shaka|play|search|find|bring|listen\s+to|ecoute|écoute)\b"""), " ")
+            .replace(Regex("""[",.:;!?]+"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        if (cleaned.equals("diamond", ignoreCase = true)) {
+            cleaned = "Diamond Platnumz"
+        }
+        return cleaned.ifBlank { raw }
+    }
+
     /**
      * Maps common Kirundi celestial/nature nouns so Wikipedia/Wikimedia & image generators
      * return crisp, accurate imagery instead of literal unknown tokens.

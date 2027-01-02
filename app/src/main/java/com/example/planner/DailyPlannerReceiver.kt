@@ -117,6 +117,14 @@ class DailyPlannerReceiver : BroadcastReceiver() {
 
             DailyPlannerScheduler.ACTION_WEATHER_CHECK -> {
                 if (!WeatherForecastClient.isAlertsEnabled(appContext)) return
+                val currentHour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+                // Restrict news/weather notifications to morning only (mu gatondo gusa: 5 AM to 11 AM)
+                if (currentHour !in 5..11) {
+                    if (WeatherForecastClient.isAlertsEnabled(appContext)) {
+                        DailyPlannerScheduler.scheduleWeatherCheck(appContext, intervalHours = 3L)
+                    }
+                    return
+                }
                 val pendingResult = goAsync()
                 CoroutineScope(Dispatchers.IO).launch {
                     try {
