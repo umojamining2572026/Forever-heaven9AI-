@@ -324,10 +324,31 @@ class DolphinNotificationListener : NotificationListenerService() {
             }
         }
 
+        val awayModeActive = com.example.data.BusinessStore.isAwayAutoRespondEnabled(this) && settings.autoReplyWhileAwayEnabled
+        val isSensitiveReq = com.example.ai.AgentTaskRunner.isSensitiveCustomerRequest(text)
+
+        if (isSensitiveReq) {
+            val msg = "Igenzura: ${captured.senderTitle} yasabye igikorwa gikeneye kwemezwa n'umwami (refund/discount) — byarahagaritswe."
+            DolphinNotificationStore.updateAutoReplyStatus(this, captured.id, msg)
+            DolphinNotificationStore.setAutoReplyDiagnostic(msg)
+            if (!fromActiveScan && settings.proactiveOverlayEnabled && DolphinPermissionsHelper.canDrawOverlays(this)) {
+                DolphinPermissionsHelper.showProactivePopup(
+                    context = this,
+                    message = "Escalation: ${captured.senderTitle} kuri $appLabel yasabye ibintu bisaba kwemezwa (refund/discount). Shyira ku mwami!",
+                    actionLabel = "Fungura $appLabel",
+                    targetPackage = captured.packageName,
+                    notifId = captured.id,
+                    notifSender = captured.senderTitle,
+                    notifAppLabel = appLabel,
+                )
+            }
+            return false
+        }
+
         if (
             !emergencyStopped &&
             !captureNonReplyable &&
-            settings.autoReplyWhileAwayEnabled &&
+            awayModeActive &&
             appAllowed &&
             replyHandle != null &&
             text.isNotBlank()
@@ -686,6 +707,16 @@ class DolphinNotificationListener : NotificationListenerService() {
                 put(JSONObject().put("role", role).put("text", text.take(240)))
             }
         }
+        val bizProfile = com.example.data.BusinessStore.getBusinessProfile(this)
+        val bizContext = buildString {
+            if (bizProfile.businessName.isNotBlank()) append("Business Name: ${bizProfile.businessName}\n")
+            if (bizProfile.servicesSummary.isNotBlank()) append("Services offered: ${bizProfile.servicesSummary}\n")
+            if (bizProfile.pricingFaq.isNotBlank()) append("Pricing & FAQ: ${bizProfile.pricingFaq}\n")
+            if (bizProfile.workingHours.isNotBlank()) append("Working hours: ${bizProfile.workingHours}\n")
+            if (bizProfile.tone.isNotBlank()) append("Communication tone: ${bizProfile.tone}\n")
+            if (bizProfile.customAwayNote.isNotBlank()) append("Away note: ${bizProfile.customAwayNote}\n")
+        }.trim()
+
         val memoryCtx = DolphinMemoryStore.buildContextPrompt(this, "$sender $message")
         val systemPrompt = buildString {
             append("You are replying directly on $appLabel messages AS Delphine herself (owner of this phone). NEVER say or hint that you are an AI, bot, assistant, or automated reply.\n")
@@ -697,6 +728,9 @@ class DolphinNotificationListener : NotificationListenerService() {
             append("- Read the chat history carefully so your reply matches the exact topic and never repeats or contradicts earlier messages.\n")
             append("- ZERO GUESSING: NEVER invent prices, times, dates, locations, promises, names, or facts not present in the chat history, away note, or memory below.\n")
             append("- If you lack the exact info to answer accurately (price, exact time, location, decision, payment), politely say you will check and reply shortly.$extraNote\n")
+            if (bizContext.isNotBlank()) {
+                append("BUSINESS KNOWLEDGE & FAQ PROFILE:\n$bizContext\n")
+            }
             if (memoryCtx.isNotBlank()) {
                 append("Known context:\n").append(memoryCtx.take(550)).append("\n")
             }

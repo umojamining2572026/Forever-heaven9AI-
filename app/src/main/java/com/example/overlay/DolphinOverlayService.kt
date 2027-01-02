@@ -322,11 +322,13 @@ class DolphinOverlayService : Service() {
                         }
                         // Understand EVERYTHING spoken — commands, screen reading, OR natural conversation —
                         // show the reply cleanly and answer aloud.
+                        val settings = AppSettingsStore(this).current()
+                        val shouldSpeak = settings.speakCommandReplies
                         sendQuickReply(
                             rawPrompt = spoken,
-                            speakResult = true,
-                            silentVoice = false,
-                            forceSpeak = true,
+                            speakResult = shouldSpeak,
+                            silentVoice = !shouldSpeak,
+                            forceSpeak = false,
                             showUserLine = true,
                         )
                     }

@@ -255,6 +255,17 @@ object AgentTaskRunner {
         return SENSITIVE_KEYWORDS.any { low.contains(it) }
     }
 
+    fun isSensitiveCustomerRequest(text: String): Boolean {
+        val low = text.lowercase(Locale.ROOT)
+        val sensitiveCustomerKeywords = listOf(
+            "refund", "remboursement", "kutwishura", "subira amafaranga",
+            "discount", "gabanya igiciro", "remise", "rabat", "cheaper",
+            "password", "pin", "otp", "secret", "ijambo ryibanga", "mot de passe",
+            "account details", "bank account", "credit card", "amafaranga",
+        )
+        return sensitiveCustomerKeywords.any { low.contains(it) } || isSensitiveAction(text)
+    }
+
     fun inferServiceForStep(stepText: String): String {
         val low = stepText.lowercase(Locale.ROOT)
         return when {

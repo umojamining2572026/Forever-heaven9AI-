@@ -12,6 +12,8 @@ import com.example.ai.RenderBackendClient
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.net.URLEncoder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -257,5 +259,226 @@ object PhotoSearchHelper {
             return runCatching { context.startActivity(launch); true }.getOrDefault(false)
         }
         return false
+    }
+
+    /**
+     * Downloads an image directly into the user's phone Gallery (Pictures/DolphinAI)
+     * and triggers MediaScannerConnection so the photo appears immediately in Gallery apps.
+     */
+    suspend fun downloadImageToGallery(
+        context: Context,
+        imageUrl: String,
+        title: String = "photo",
+    ): File? = withContext(Dispatchers.IO) {
+        runCatching {
+            val url = URL(imageUrl.trim())
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 12_000
+                readTimeout = 15_000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Android; Mobile; rv:120.0) Gecko/120.0 Firefox/120.0")
+                setRequestProperty("Accept", "image/*,*/*;q=0.8")
+            }
+            if (conn.responseCode !in 200..299) return@withContext null
+            val bytes = conn.inputStream.use { it.readBytes() }
+            if (bytes.isEmpty()) return@withContext null
+
+            val picturesDir = runCatching {
+                android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_PICTURES)
+            }.getOrNull()?.takeIf { it.exists() || it.mkdirs() }
+                ?: context.getExternalFilesDir(android.os.Environment.DIRECTORY_PICTURES)
+                ?: File(context.filesDir, "Pictures")
+            val dolphinDir = File(picturesDir, "DolphinAI").apply { mkdirs() }
+            val safeTitle = title.replace(Regex("""[^a-zA-Z0-9_-]"""), "_").take(30).ifBlank { "photo" }
+            val ext = when {
+                imageUrl.contains(".png", ignoreCase = true) -> "png"
+                imageUrl.contains(".webp", ignoreCase = true) -> "webp"
+                else -> "jpg"
+            }
+            val outFile = File(dolphinDir, "${safeTitle}_${System.currentTimeMillis()}.$ext")
+            FileOutputStream(outFile).use { it.write(bytes) }
+
+            android.media.MediaScannerConnection.scanFile(
+                context,
+                arrayOf(outFile.absolutePath),
+                arrayOf("image/$ext"),
+                null,
+            )
+            outFile
+        }.getOrNull()
+    }
+
+    /**
+     * Searches the web or direct URL for matching high-resolution photos.
+     */
+    suspend fun searchWebPhotos(
+        queryOrUrl: String,
+        limit: Int = 4,
+    ): List<com.example.ai.WebPhotoItem> = withContext(Dispatchers.IO) {
+        val clean = queryOrUrl.trim()
+        if (clean.isBlank()) return@withContext emptyList()
+
+        if (clean.startsWith("http://", ignoreCase = true) || clean.startsWith("https://", ignoreCase = true)) {
+            val isDirectImage = listOf(".jpg", ".jpeg", ".png", ".webp", ".gif").any { clean.contains(it, ignoreCase = true) }
+            if (isDirectImage) {
+                return@withContext listOf(
+                    com.example.ai.WebPhotoItem(
+                        title = "Web Photo",
+                        imageUrl = clean,
+                        pageUrl = clean,
+                        source = "Direct URL",
+                    )
+                )
+            }
+            val pageImages = extractImagesFromWebPage(clean, limit)
+            if (pageImages.isNotEmpty()) return@withContext pageImages
+            return@withContext listOf(
+                com.example.ai.WebPhotoItem(
+                    title = "Web Link",
+                    imageUrl = clean,
+                    pageUrl = clean,
+                    source = "Web Link",
+                )
+            )
+        }
+
+        val results = mutableListOf<com.example.ai.WebPhotoItem>()
+        val commonsPhotos = queryWikimediaCommons(clean, limit)
+        results.addAll(commonsPhotos)
+
+        if (results.size < limit) {
+            val wikiPhotos = queryWikipediaPhotos(clean, limit - results.size)
+            results.addAll(wikiPhotos)
+        }
+
+        results.take(limit)
+    }
+
+    /**
+     * Searches web photos and automatically downloads them into Pictures/DolphinAI.
+     */
+    suspend fun searchAndDownloadWebPhotos(
+        context: Context,
+        queryOrUrl: String,
+        count: Int = 4,
+    ): Pair<List<com.example.ai.WebPhotoItem>, List<File>> = withContext(Dispatchers.IO) {
+        val photos = searchWebPhotos(queryOrUrl, count)
+        val downloadedFiles = mutableListOf<File>()
+        for (photo in photos) {
+            val file = downloadImageToGallery(context, photo.imageUrl, photo.title)
+            if (file != null) {
+                downloadedFiles.add(file)
+            }
+        }
+        photos to downloadedFiles
+    }
+
+    private fun extractImagesFromWebPage(pageUrl: String, limit: Int): List<com.example.ai.WebPhotoItem> {
+        return runCatching {
+            val conn = (URL(pageUrl).openConnection() as java.net.HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10_000
+                readTimeout = 10_000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Android; Mobile; rv:120.0) Gecko/120.0 Firefox/120.0")
+                setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            }
+            if (conn.responseCode !in 200..299) return emptyList()
+            val html = conn.inputStream.bufferedReader().use { it.readText() }
+
+            val found = mutableListOf<com.example.ai.WebPhotoItem>()
+            val ogRegex = Regex("""<meta\s+property=["']og:image["']\s+content=["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE)
+            val twitterRegex = Regex("""<meta\s+name=["']twitter:image["']\s+content=["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE)
+            ogRegex.find(html)?.groupValues?.get(1)?.let { imgUrl ->
+                found.add(com.example.ai.WebPhotoItem(title = "Web Photo", imageUrl = imgUrl, pageUrl = pageUrl, source = "Web Media"))
+            }
+            twitterRegex.find(html)?.groupValues?.get(1)?.let { imgUrl ->
+                if (found.none { it.imageUrl == imgUrl }) {
+                    found.add(com.example.ai.WebPhotoItem(title = "Social Photo", imageUrl = imgUrl, pageUrl = pageUrl, source = "Social Media"))
+                }
+            }
+            val imgRegex = Regex("""<img[^>]+src=["'](https?://[^"']+\.(?:jpg|jpeg|png|webp))["']""", RegexOption.IGNORE_CASE)
+            imgRegex.findAll(html).forEach { m ->
+                val src = m.groupValues[1]
+                if (found.none { it.imageUrl == src } && !src.contains("icon", ignoreCase = true) && !src.contains("logo", ignoreCase = true)) {
+                    found.add(com.example.ai.WebPhotoItem(title = "Page Photo", imageUrl = src, pageUrl = pageUrl, source = "Webpage"))
+                }
+            }
+            found.take(limit)
+        }.getOrDefault(emptyList())
+    }
+
+    private fun queryWikimediaCommons(query: String, limit: Int): List<com.example.ai.WebPhotoItem> {
+        return runCatching {
+            val enc = URLEncoder.encode(query.trim(), "UTF-8")
+            val searchLimit = (limit * 3).coerceIn(6, 12)
+            val url = "https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrsearch=$enc&gsrlimit=$searchLimit&prop=imageinfo&iiprop=url|mime&iiurlwidth=1280&format=json&origin=*"
+            val conn = (URL(url).openConnection() as java.net.HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10_000
+                readTimeout = 10_000
+                setRequestProperty("User-Agent", "DolphinAI/1.0 (Android)")
+            }
+            if (conn.responseCode !in 200..299) return emptyList()
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val pagesObj = JSONObject(body).optJSONObject("query")?.optJSONObject("pages") ?: return emptyList()
+            val list = mutableListOf<com.example.ai.WebPhotoItem>()
+            val keys = pagesObj.keys()
+            while (keys.hasNext()) {
+                val page = pagesObj.optJSONObject(keys.next()) ?: continue
+                val info = page.optJSONArray("imageinfo")?.optJSONObject(0) ?: continue
+                val mime = info.optString("mime").lowercase(java.util.Locale.ROOT)
+                if (!mime.startsWith("image/jpeg") && !mime.startsWith("image/png") && !mime.startsWith("image/webp")) continue
+                val thumb = info.optString("thumburl").ifBlank { info.optString("url") }.trim()
+                val rawTitle = page.optString("title").removePrefix("File:").substringBeforeLast('.').replace('_', ' ').trim()
+                val pageUrl = info.optString("descriptionurl").trim()
+                if (thumb.startsWith("https://")) {
+                    list.add(
+                        com.example.ai.WebPhotoItem(
+                            title = rawTitle.take(80),
+                            imageUrl = thumb,
+                            pageUrl = pageUrl.ifBlank { thumb },
+                            source = "Wikimedia Commons",
+                        )
+                    )
+                }
+            }
+            list.take(limit)
+        }.getOrDefault(emptyList())
+    }
+
+    private fun queryWikipediaPhotos(query: String, limit: Int): List<com.example.ai.WebPhotoItem> {
+        return runCatching {
+            val enc = URLEncoder.encode(query.trim(), "UTF-8")
+            val url = "https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=$enc&gsrlimit=$limit&prop=pageimages&pithumbsize=1024&format=json&origin=*"
+            val conn = (URL(url).openConnection() as java.net.HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10_000
+                readTimeout = 10_000
+                setRequestProperty("User-Agent", "DolphinAI/1.0 (Android)")
+            }
+            if (conn.responseCode !in 200..299) return emptyList()
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val pagesObj = JSONObject(body).optJSONObject("query")?.optJSONObject("pages") ?: return emptyList()
+            val list = mutableListOf<com.example.ai.WebPhotoItem>()
+            val keys = pagesObj.keys()
+            while (keys.hasNext()) {
+                val page = pagesObj.optJSONObject(keys.next()) ?: continue
+                val thumb = page.optJSONObject("thumbnail")?.optString("source").orEmpty().trim()
+                val title = page.optString("title").trim()
+                if (thumb.startsWith("https://")) {
+                    list.add(
+                        com.example.ai.WebPhotoItem(
+                            title = title,
+                            imageUrl = thumb,
+                            pageUrl = "https://en.wikipedia.org/wiki/${URLEncoder.encode(title.replace(' ', '_'), "UTF-8")}",
+                            source = "Wikipedia",
+                        )
+                    )
+                }
+            }
+            list.take(limit)
+        }.getOrDefault(emptyList())
     }
 }

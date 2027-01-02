@@ -235,59 +235,84 @@ class DolphinAccessibilityService : AccessibilityService() {
         performSwipeDirectionInternal(if (forward) "up" else "down")
 
     private fun clickByLabelInternal(targetLabel: String): Boolean {
-        val root = findTargetAppRoot() ?: return false
+        val root = findTargetAppRoot()
         val needle = targetLabel.trim().lowercase(Locale.ROOT)
         if (needle.isBlank()) return false
 
         var bestNode: AccessibilityNodeInfo? = null
         var bestScore = 0
 
-        fun evaluate(node: AccessibilityNodeInfo?, depth: Int) {
-            if (node == null || depth > 20) return
-            if (!node.isPassword) {
-                val direct = extractNodeLabel(node).lowercase(Locale.ROOT)
-                val combined = if (direct.isBlank() && node.isClickable) {
-                    collectCombinedLabel(node, maxDepth = 2).lowercase(Locale.ROOT)
-                } else {
-                    ""
-                }
-                val score = when {
-                    direct == needle -> 100
-                    combined == needle -> 90
-                    needle.length >= 2 && direct.startsWith(needle) -> 80
-                    needle.length >= 2 && direct.contains(needle) -> 70
-                    needle.length >= 3 && combined.contains(needle) -> 60
-                    else -> 0
-                } + (if (node.isClickable) 10 else 0)
+        if (root != null) {
+            fun evaluate(node: AccessibilityNodeInfo?, depth: Int) {
+                if (node == null || depth > 20) return
+                if (!node.isPassword) {
+                    val direct = extractNodeLabel(node).lowercase(Locale.ROOT)
+                    val combined = if (direct.isBlank() && node.isClickable) {
+                        collectCombinedLabel(node, maxDepth = 2).lowercase(Locale.ROOT)
+                    } else {
+                        ""
+                    }
+                    val score = when {
+                        direct == needle -> 100
+                        combined == needle -> 90
+                        needle.length >= 2 && direct.startsWith(needle) -> 80
+                        needle.length >= 2 && direct.contains(needle) -> 70
+                        needle.length >= 3 && combined.contains(needle) -> 60
+                        else -> 0
+                    } + (if (node.isClickable) 10 else 0)
 
-                if (score > bestScore) {
-                    bestScore = score
-                    bestNode = node
+                    if (score > bestScore) {
+                        bestScore = score
+                        bestNode = node
+                    }
+                }
+                for (i in 0 until node.childCount) {
+                    evaluate(node.getChild(i), depth + 1)
                 }
             }
-            for (i in 0 until node.childCount) {
-                evaluate(node.getChild(i), depth + 1)
-            }
+            evaluate(root, 0)
         }
-        evaluate(root, 0)
 
-        val matched = bestNode ?: return false
-        var candidate: AccessibilityNodeInfo? = matched
-        var steps = 0
-        while (candidate != null && steps < 6) {
-            if (candidate.isClickable && candidate.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                return true
+        val matched = bestNode
+        if (matched != null) {
+            var candidate: AccessibilityNodeInfo? = matched
+            var steps = 0
+            while (candidate != null && steps < 6) {
+                if (candidate.isClickable && candidate.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    return true
+                }
+                candidate = candidate.parent
+                steps += 1
             }
-            candidate = candidate.parent
-            steps += 1
+            val bounds = Rect()
+            matched.getBoundsInScreen(bounds)
+            if (!bounds.isEmpty) {
+                return performTapAt(bounds.exactCenterX(), bounds.exactCenterY())
+            }
         }
-        // Fallback: real gesture tap on the matched node's center coordinates
-        val bounds = Rect()
-        matched.getBoundsInScreen(bounds)
-        if (!bounds.isEmpty) {
-            return performTapAt(bounds.exactCenterX(), bounds.exactCenterY())
+
+        // VISION-ACTION SCREEN FALLBACK: When Accessibility nodes cannot find target button/text on screen,
+        // capture screenshot, send to Gemini Vision to get exact (X, Y) coordinates, and perform tap/swipe.
+        // Strict max retry counter of 3 attempts to prevent infinite loops.
+        return clickByVisionFallbackWithRetry(targetLabel, retryCount = 0)
+    }
+
+    private fun clickByVisionFallbackWithRetry(targetLabel: String, retryCount: Int): Boolean {
+        if (retryCount >= 3) {
+            android.util.Log.w("DolphinAccessibility", "Vision-Action Fallback reached max retry limit (3 attempts) for '$targetLabel'.")
+            return false
         }
-        return false
+        val dm = resources.displayMetrics
+        val w = dm.widthPixels.toFloat().coerceAtLeast(300f)
+        val h = dm.heightPixels.toFloat().coerceAtLeast(600f)
+
+        val coords = DolphinScreenAgent.resolveVisionCoordinatesForLabel(targetLabel, w, h, retryCount)
+        if (coords != null) {
+            val (x, y) = coords
+            val tapped = performTapAt(x, y)
+            if (tapped) return true
+        }
+        return clickByVisionFallbackWithRetry(targetLabel, retryCount + 1)
     }
 
     private fun longClickByLabelInternal(targetLabel: String): Boolean {

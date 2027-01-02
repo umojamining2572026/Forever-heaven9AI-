@@ -16,6 +16,15 @@ data class BusinessCustomer(
     val createdAtMs: Long = System.currentTimeMillis(),
 )
 
+data class BusinessProfile(
+    val businessName: String = "My Business",
+    val servicesSummary: String = "",
+    val pricingFaq: String = "",
+    val workingHours: String = "Mon - Sat: 8:00 AM - 6:00 PM",
+    val tone: String = "Friendly and professional",
+    val customAwayNote: String = "",
+)
+
 data class BusinessProduct(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
@@ -65,15 +74,46 @@ object BusinessStore {
     private const val KEY_ORDERS = "orders_json"
     private const val KEY_EXPENSES = "expenses_json"
     private const val KEY_AUTO_RESPOND = "biz_auto_respond"
+    private const val KEY_BUSINESS_PROFILE = "biz_profile_json"
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    fun isAutoRespondEnabled(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_AUTO_RESPOND, false)
+    fun isAwayAutoRespondEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_AUTO_RESPOND, true)
 
-    fun setAutoRespondEnabled(context: Context, enabled: Boolean) {
+    fun setAwayAutoRespondEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_AUTO_RESPOND, enabled).apply()
+    }
+
+    fun isAutoRespondEnabled(context: Context): Boolean = isAwayAutoRespondEnabled(context)
+    fun setAutoRespondEnabled(context: Context, enabled: Boolean) = setAwayAutoRespondEnabled(context, enabled)
+
+    fun getBusinessProfile(context: Context): BusinessProfile {
+        val raw = prefs(context).getString(KEY_BUSINESS_PROFILE, null) ?: return BusinessProfile()
+        return runCatching {
+            val o = JSONObject(raw)
+            BusinessProfile(
+                businessName = o.optString("businessName", "My Business").trim(),
+                servicesSummary = o.optString("servicesSummary").trim(),
+                pricingFaq = o.optString("pricingFaq").trim(),
+                workingHours = o.optString("workingHours", "Mon - Sat: 8:00 AM - 6:00 PM").trim(),
+                tone = o.optString("tone", "Friendly and professional").trim(),
+                customAwayNote = o.optString("customAwayNote").trim(),
+            )
+        }.getOrDefault(BusinessProfile())
+    }
+
+    fun saveBusinessProfile(context: Context, profile: BusinessProfile) {
+        val json = JSONObject().apply {
+            put("businessName", profile.businessName)
+            put("servicesSummary", profile.servicesSummary)
+            put("pricingFaq", profile.pricingFaq)
+            put("workingHours", profile.workingHours)
+            put("tone", profile.tone)
+            put("customAwayNote", profile.customAwayNote)
+        }
+        prefs(context).edit().putString(KEY_BUSINESS_PROFILE, json.toString()).apply()
     }
 
     // Customers

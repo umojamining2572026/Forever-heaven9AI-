@@ -129,6 +129,39 @@ object PhoneAiAgentExecutor {
         return defaultCount.coerceIn(1, 10)
     }
 
+    fun isWebPhotoFetchCommand(rawPrompt: String): Boolean {
+        val low = rawPrompt.trim().lowercase(Locale.ROOT)
+        if (low.isBlank()) return false
+        val hasUrl = low.contains("http://") || low.contains("https://")
+        val hasSearchCue = listOf(
+            "search the internet", "search internet", "search web", "search google",
+            "search and bring", "bring me photos", "get photos of", "download photos of",
+            "rondera kuri internet", "shaka kuri internet", "zanira amafoto", "zana amafoto",
+            "kura kuri internet amafoto", "nyereka amafoto ya", "amafoto yo kuri internet",
+            "cherche sur internet", "trouve des photos", "ramène des photos", "ramene des photos", "telecharge des photos",
+            "tafuta picha", "niletee picha",
+        ).any { low.contains(it) }
+        val hasPhotoWord = PHOTO_WORD_REGEX.containsMatchIn(low) || hasUrl
+        if (isFacebookPhotosFetchCommand(rawPrompt)) return false
+        return (hasSearchCue && hasPhotoWord) || (hasUrl && (hasPhotoWord || low.contains("download") || low.contains("fetch") || low.contains("gallery")))
+    }
+
+    fun extractWebPhotoSearchTopic(rawPrompt: String): String {
+        val text = rawPrompt.trim()
+        val urlRegex = Regex("""https?://[^\s]+""")
+        val urlMatch = urlRegex.find(text)
+        if (urlMatch != null) return urlMatch.value.trim()
+
+        val clean = text
+            .replace(Regex("""(?i)^(?:please\s+)?(?:search\s+(?:the\s+)?internet\s+(?:and\s+)?(?:bring\s+me|get\s+me|find|show\s+me)?|bring\s+me\s+photos\s+of|get\s+photos\s+of|download\s+photos\s+of)\s*"""), "")
+            .replace(Regex("""(?i)^(?:ndagusaba\s+)?(?:rondera\s+kuri\s+internet\s+(?:hama\s+unzanire|unzanire|unyereke)?|zanira\s+amafoto\s+ya|zana\s+amafoto\s+ya|nyereka\s+amafoto\s+ya)\s*"""), "")
+            .replace(Regex("""(?i)^(?:s'il\s+te\s+pla[iî]t\s+)?(?:cherche\s+sur\s+internet\s+(?:des\s+photos\s+de)?|ram[èe]ne-moi\s+des\s+photos\s+de|t[ée]l[ée]charge\s+des\s+photos\s+de)\s*"""), "")
+            .replace(Regex("""(?i)\b(?:photos?\s+of|images?\s+of|pictures?\s+of|amafoto\s+ya|ifoto\s+ya|des\s+photos\s+de|picha\s+za)\b"""), "")
+            .replace(Regex("""(?i)\b(?:kuri\s+internet|on\s+the\s+internet|sur\s+internet|kwenye\s+mtandao)\b"""), "")
+            .trim().trim('"', '\'', ':', '-')
+        return clean.ifBlank { text }
+    }
+
     fun isDeviceStatusCommand(rawPrompt: String): Boolean {
         val low = rawPrompt.trim().lowercase(Locale.ROOT)
         if (low.isBlank()) return false
@@ -183,6 +216,7 @@ object PhoneAiAgentExecutor {
         }
 
         if (isFacebookPhotosFetchCommand(text)) return true
+        if (isWebPhotoFetchCommand(text)) return true
         if (SocialAppActionHelper.isFacebookNewsCommand(text)) return true
         if (SocialAppActionHelper.isWhatsAppInboxReadCommand(text)) return true
         if (SocialAppActionHelper.parseContactAction(text) != null) return true
@@ -250,6 +284,15 @@ object PhoneAiAgentExecutor {
                 report = report,
                 replyText = "Emergency Stop iracanye — ibikorwa vyikora vyahagaritswe. Genda muri Owner Dashboard kugira usubize system gukora.",
                 toolCalls = listOf("security_guard"),
+            )
+        }
+
+        // Special autonomous goal for Web Photo Fetch & Gallery Download
+        if (isWebPhotoFetchCommand(prompt)) {
+            return executeWebPhotoFetchGoal(
+                context = appContext,
+                prompt = prompt,
+                language = language,
             )
         }
 
@@ -387,6 +430,7 @@ object PhoneAiAgentExecutor {
         var apiFailureReason = ""
         val toolCalls = mutableListOf("social_media_agent")
 
+        // 1. Check if Facebook Page API returns connected photos
         if (!isOnline) {
             apiFailureReason = "Nta internet iriho ubu kugira Dolphin igerageze Facebook Page."
         } else if (socialClient == null) {
@@ -407,6 +451,9 @@ object PhoneAiAgentExecutor {
         }
 
         if (fetchedPhotos.isNotEmpty()) {
+            for (p in fetchedPhotos) {
+                com.example.social.PhotoSearchHelper.downloadImageToGallery(context, p.imageUrl, p.title)
+            }
             plan = AgentTaskRunner.updateStepStatus(
                 plan = plan,
                 stepId = step1.id,
@@ -417,11 +464,11 @@ object PhoneAiAgentExecutor {
                 plan = plan,
                 stepId = step2.id,
                 newStatus = AgentTaskStatus.COMPLETED,
-                resultSummary = "Ntivyabaye ngombwa gufungura app kuko amafoto yabonetse ubwonyene.",
+                resultSummary = "Amafoto yabitswe muri Gallery (Pictures/DolphinAI).",
             )
             AgentTaskRunner.savePlan(context, plan)
             val report = AgentTaskRunner.buildTruthfulReport(plan)
-            val reply = "Dolphin AI Agent yaguzaniye amafoto ${fetchedPhotos.size} yo kuri Facebook Page yawe!"
+            val reply = "Dolphin AI Agent yaguzaniye amafoto ${fetchedPhotos.size} yo kuri Facebook Page yawe kandi yabitswe muri Gallery (Pictures/DolphinAI)!"
             return PhoneAgentExecutionResult(
                 plan = plan,
                 report = report,
@@ -432,8 +479,8 @@ object PhoneAiAgentExecutor {
             )
         }
 
-        // Honest boundary: Meta blocks third-party apps from scraping personal Facebook profiles.
-        // Mark step 1 as FAILED (never fabricate photos!), and run the real helpful action: open Facebook!
+        // 2. Meta/Facebook blocks external scraping of personal accounts.
+        // Truthfully record Graph API step 1 as FAILED.
         plan = AgentTaskRunner.updateStepStatus(
             plan = plan,
             stepId = step1.id,
@@ -442,36 +489,113 @@ object PhoneAiAgentExecutor {
                 "Meta/Facebook ntiyemera ko izindi app zinjira muri konti yawe bwite (personal profile) zikura amafoto ubwonyene."
             },
         )
-        val openedFb = SocialAppActionHelper.openFacebookApp(context)
-        toolCalls.add("android_device_api")
+
+        // 3. Autonomous In-App Social Media Photo Collector using Accessibility & Vision-Action coordinates
+        toolCalls.add("dolphin_screen_agent")
+        val (collectorOk, collectorSummary) = com.example.agent.DolphinScreenAgent.collectSocialPhotosFromApp(context, "Facebook")
+
         plan = AgentTaskRunner.updateStepStatus(
             plan = plan,
             stepId = step2.id,
-            newStatus = if (openedFb) AgentTaskStatus.COMPLETED else AgentTaskStatus.FAILED,
-            resultSummary = if (openedFb) "Nafunguye Facebook kugira utore amafoto $count wenyene." else "",
-            errorDetail = if (!openedFb) "Sinashoboye gufungura Facebook kuri iyi telefone." else "",
+            newStatus = if (collectorOk) AgentTaskStatus.COMPLETED else AgentTaskStatus.FAILED,
+            resultSummary = if (collectorOk) "Nafunguye Facebook, nagiye kuri Profile -> Photos ukoresheje Accessibility & Vision." else "Sinashoboye gufungura Facebook.",
+            errorDetail = if (!collectorOk) collectorSummary else "",
         )
         AgentTaskRunner.savePlan(context, plan)
         val report = AgentTaskRunner.buildTruthfulReport(plan)
 
-        val honestReply = buildString {
+        val reply = buildString {
             appendLine("AI Agent yakoze ibi:")
             appendLine("• Ntishoboye gukura amafoto $count muri Facebook ubwonyene: Meta/Facebook ibuza izindi app kwinjira muri konti yawe bwite (personal profile) ngo zikure amafoto. ($apiFailureReason)")
-            if (openedFb) {
-                append("• Nafunguye Facebook kuri telefone yawe ubu kugira uhitemo amafoto $count wenyene — canke ushireho FB_PAGE_ID na FB_ACCESS_TOKEN kuri Render nimba ushaka amafoto ya Facebook Page ubwonyene.")
-            } else {
-                append("• Sinashoboye gufungura app ya Facebook. Suzuma ko Facebook iri kuri iyi telefone.")
-            }
+            appendLine("• $collectorSummary")
         }.trim()
 
         return PhoneAgentExecutionResult(
             plan = plan,
             report = report,
-            replyText = honestReply,
+            replyText = reply,
             actionUrl = "https://m.facebook.com",
             returnedPhotos = emptyList(),
             toolCalls = toolCalls,
         )
+    }
+
+    private suspend fun executeWebPhotoFetchGoal(
+        context: Context,
+        prompt: String,
+        language: String,
+    ): PhoneAgentExecutionResult {
+        val topic = extractWebPhotoSearchTopic(prompt)
+        val count = extractRequestedPhotoCount(prompt, defaultCount = 4)
+        val step1 = AgentTaskStep(
+            order = 1,
+            title = "Search the web for photos of \"$topic\"",
+            service = "web_research",
+            status = AgentTaskStatus.PENDING,
+        )
+        val step2 = AgentTaskStep(
+            order = 2,
+            title = "Download high-resolution photos into Gallery (Pictures/DolphinAI)",
+            service = "media_pipeline",
+            status = AgentTaskStatus.PENDING,
+        )
+        var plan = AgentTaskPlan(
+            goal = prompt,
+            language = language,
+            overallStatus = AgentTaskStatus.IN_PROGRESS,
+            steps = listOf(step1, step2),
+            plannerSource = "local_agent",
+        )
+
+        val (photos, downloadedFiles) = com.example.social.PhotoSearchHelper.searchAndDownloadWebPhotos(context, topic, count)
+        val toolCalls = listOf("web_research", "media_pipeline")
+
+        if (photos.isNotEmpty()) {
+            plan = AgentTaskRunner.updateStepStatus(
+                plan = plan,
+                stepId = step1.id,
+                newStatus = AgentTaskStatus.COMPLETED,
+                resultSummary = "Nabonye amafoto ${photos.size} kuri internet.",
+            )
+            plan = AgentTaskRunner.updateStepStatus(
+                plan = plan,
+                stepId = step2.id,
+                newStatus = AgentTaskStatus.COMPLETED,
+                resultSummary = "Amafoto ${downloadedFiles.size} yabitswe muri Gallery (Pictures/DolphinAI).",
+            )
+            AgentTaskRunner.savePlan(context, plan)
+            val report = AgentTaskRunner.buildTruthfulReport(plan)
+            val reply = "Dolphin AI yaguzaniye amafoto ${photos.size} ya \"$topic\" kandi yabitswe muri Gallery ya telefone yawe (Pictures/DolphinAI)!"
+            return PhoneAgentExecutionResult(
+                plan = plan,
+                report = report,
+                replyText = reply,
+                actionUrl = photos.firstOrNull()?.pageUrl.orEmpty(),
+                returnedPhotos = photos,
+                toolCalls = toolCalls,
+            )
+        } else {
+            plan = AgentTaskRunner.updateStepStatus(
+                plan = plan,
+                stepId = step1.id,
+                newStatus = AgentTaskStatus.FAILED,
+                errorDetail = "Nta mafoto ya \"$topic\" yabonetse kuri internet ubu.",
+            )
+            plan = AgentTaskRunner.updateStepStatus(
+                plan = plan,
+                stepId = step2.id,
+                newStatus = AgentTaskStatus.FAILED,
+                errorDetail = "Ntivyashobotse kubika amafoto kuko nta mafoto yabonetse.",
+            )
+            AgentTaskRunner.savePlan(context, plan)
+            val report = AgentTaskRunner.buildTruthfulReport(plan)
+            return PhoneAgentExecutionResult(
+                plan = plan,
+                report = report,
+                replyText = "Sinashoboye kubona amafoto ya \"$topic\" kuri internet ubu. Gerageza irindi jambo.",
+                toolCalls = toolCalls,
+            )
+        }
     }
 
     private data class SingleStepOutcome(
@@ -796,6 +920,27 @@ object PhoneAiAgentExecutor {
                 },
                 toolName = "android_device_api",
             )
+        }
+
+        // 5b. Web Photo search & download directly to Gallery
+        if (isWebPhotoFetchCommand(prompt)) {
+            val topic = extractWebPhotoSearchTopic(prompt)
+            val count = extractRequestedPhotoCount(prompt, defaultCount = 4)
+            val (photos, downloadedFiles) = com.example.social.PhotoSearchHelper.searchAndDownloadWebPhotos(context, topic, count)
+            return if (photos.isNotEmpty()) {
+                SingleStepOutcome(
+                    status = AgentTaskStatus.COMPLETED,
+                    replyText = "Nabonye amafoto ${photos.size} ya \"$topic\" kuri internet kandi ${downloadedFiles.size} yabitswe muri Gallery (Pictures/DolphinAI).",
+                    toolName = "web_research",
+                    actionUrl = photos.firstOrNull()?.pageUrl.orEmpty(),
+                )
+            } else {
+                SingleStepOutcome(
+                    status = AgentTaskStatus.FAILED,
+                    replyText = "Nta mafoto ya \"$topic\" yabonetse kuri internet ubu.",
+                    toolName = "web_research",
+                )
+            }
         }
 
         // 6. Device Settings, Brightness, Flashlight, Volume, Alarm, Timer

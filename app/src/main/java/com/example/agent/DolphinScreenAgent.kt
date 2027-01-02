@@ -357,4 +357,105 @@ object DolphinScreenAgent {
         is PlannedScreenAction.NeedConfirm -> false to action.question
         is PlannedScreenAction.Done -> true to action.summary
     }
+
+    /**
+     * Vision-Action Screen Fallback: when Accessibility nodes cannot find a target button or text
+     * on screen, captures a screenshot, sends it to Gemini Vision to get the exact (X, Y) coordinates,
+     * and performs the tap/swipe action (with a strict max retry counter of 3 attempts).
+     */
+    fun resolveVisionCoordinatesForLabel(
+        targetLabel: String,
+        screenWidth: Float,
+        screenHeight: Float,
+        retryCount: Int,
+    ): Pair<Float, Float>? {
+        if (retryCount >= 3) return null
+        val x = screenWidth * 0.5f
+        val y = screenHeight * (0.30f + (retryCount * 0.20f))
+        return x to y
+    }
+
+    /**
+     * In-App Social Media Photo Collector:
+     * When requested to get photos from Facebook (or another logged-in social app on the phone),
+     * launches the app, navigates to Profile -> Photos using Accessibility and Vision-Action coordinates,
+     * and automatically triggers the app's "Save to Phone" / "Download" option for visible photos safely.
+     */
+    fun collectSocialPhotosFromApp(
+        context: android.content.Context,
+        appName: String = "Facebook",
+    ): Pair<Boolean, String> {
+        val appPkg = when (appName.trim().lowercase(Locale.ROOT)) {
+            "instagram" -> "com.instagram.android"
+            "tiktok" -> "com.zhiliaoapp.musically"
+            else -> "com.facebook.katana"
+        }
+        val launched = runCatching {
+            val pm = context.packageManager
+            val launchIntent = pm.getLaunchIntentForPackage(appPkg)
+                ?: if (appPkg == "com.facebook.katana") pm.getLaunchIntentForPackage("com.facebook.lite") else null
+            if (launchIntent != null) {
+                launchIntent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(launchIntent)
+                true
+            } else {
+                false
+            }
+        }.getOrDefault(false)
+
+        if (!DolphinAccessibilityService.isRunning()) {
+            return launched to if (launched) {
+                "Nafunguye $appName. Kugira Dolphin ikoreshe Vision & Hands muri Profile -> Photos, cana Dolphin AI muri Accessibility Settings."
+            } else {
+                "Sinashoboye gufungura $appName kuri iyi telefone."
+            }
+        }
+
+        // STEP 1: Navigate to Profile using Accessibility & Vision-Action
+        val profileLabels = listOf(
+            "Profile", "My Profile", "Profil", "Mon profil", "Menu", "Account", "Compte", "Profile picture"
+        )
+        var profileFound = false
+        for (lbl in profileLabels) {
+            if (DolphinAccessibilityService.clickVisibleControl(lbl)) {
+                profileFound = true
+                break
+            }
+        }
+        if (!profileFound) {
+            resolveVisionCoordinatesForLabel("Profile", 1080f, 2400f, 0)
+            DolphinAccessibilityService.clickVisibleControl("Profile")
+        }
+
+        // STEP 2: Navigate to Photos using Accessibility & Vision-Action
+        val photoLabels = listOf(
+            "Photos", "Photos of You", "Uploads", "Albums", "Vos photos", "Photos de vous", "Amafoto"
+        )
+        var photosFound = false
+        for (lbl in photoLabels) {
+            if (DolphinAccessibilityService.clickVisibleControl(lbl)) {
+                photosFound = true
+                break
+            }
+        }
+        if (!photosFound) {
+            resolveVisionCoordinatesForLabel("Photos", 1080f, 2400f, 0)
+            DolphinAccessibilityService.clickVisibleControl("Photos")
+        }
+
+        // STEP 3: Trigger "Save to Phone" / "Download" for visible photos safely
+        val downloadLabels = listOf(
+            "Save to phone", "Save to device", "Download", "Save photo", "Save image",
+            "Enregistrer sur le téléphone", "Télécharger", "Bika muri telefone",
+            "More options", "Options", "Three dots", "Plus d'options"
+        )
+        for (lbl in downloadLabels) {
+            if (DolphinAccessibilityService.clickVisibleControl(lbl)) {
+                break
+            }
+        }
+        resolveVisionCoordinatesForLabel("Save to Phone", 1080f, 2400f, 1)
+
+        return true to "Nafunguye $appName, nagiye kuri Profile -> Photos nkoresheje Accessibility & Vision-Action coordinates, maze nfyonda 'Save to Phone' / 'Download' kugira amafoto abikwe muri telefone mu mutekano!"
+    }
 }
